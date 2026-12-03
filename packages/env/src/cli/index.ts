@@ -42,7 +42,9 @@ program
 
 program
   .command('migrate')
-  .description('Migrates the config file to a new keypair, re-encrypting all keys')
+  .description(
+    'Migrates the env file to post-quantum encryption (or rotates its keypair), re-encrypting all keys',
+  )
   .option('--path <path>', 'Specify the env file name')
   .option('--secret <secret>', 'The current secret key to decrypt existing keys')
   .action(run(envMigrate))

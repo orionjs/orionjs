@@ -15,7 +15,7 @@
   "dependencies": {
     "@orion-js/services": "4.5.0",
     "bcryptjs": "^2.4.3",
-    "tweetnacl-es6": "^1.0.3"
+    "tweetnacl": "^1.0.3"
   },
   "peerDependencies": {
     "@orion-js/logger": "4.5.0"

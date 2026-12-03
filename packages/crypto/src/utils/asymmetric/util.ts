@@ -18,7 +18,7 @@ export const decodeUTF8 = (s: string | number | boolean) => {
   return b
 }
 
-export const encodeUTF8 = (arr: string | any[]) => {
+export const encodeUTF8 = (arr: ArrayLike<number>) => {
   let i: number
   const s = []
   for (i = 0; i < arr.length; i++) s.push(String.fromCharCode(arr[i]))

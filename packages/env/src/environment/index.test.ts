@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, mock} from 'bun:test'
-import {generateKeys} from '../crypto'
+import {encrypt, generateKeys, generateLegacyKeys} from '../crypto'
 import {getDts} from './getDts'
 import {getVariables} from './getVariables'
 
@@ -53,7 +53,7 @@ describe('Environment', () => {
     }
 
     try {
-      const key = generateKeys().decryptKey
+      const key = generateLegacyKeys().decryptKey
       getVariables(data, key)
     } catch (error) {
       expect(error.message).toEqual(
@@ -61,6 +61,34 @@ describe('Environment', () => {
       )
     }
     expect.assertions(1)
+  })
+
+  it('should define post-quantum encrypted variables', () => {
+    const keys = generateKeys()
+    const data = {
+      version: '2.0',
+      publicKey: keys.encryptKey,
+      cleanKeys: {a_key: 'a_value'},
+      encryptedKeys: {secret1: encrypt(keys.encryptKey, 'this_is_secret')},
+    }
+
+    const env = getVariables(data, keys.decryptKey)
+
+    expect(env).toEqual({a_key: 'a_value', secret1: 'this_is_secret'})
+  })
+
+  it('should explain when a legacy secret key is used with a post-quantum file', () => {
+    const keys = generateKeys()
+    const data = {
+      version: '2.0',
+      publicKey: keys.encryptKey,
+      cleanKeys: {},
+      encryptedKeys: {secret1: encrypt(keys.encryptKey, 'this_is_secret')},
+    }
+
+    expect(() => getVariables(data, 'QShwQT1+d5wk/F6FVpT5VmZFXm50aFRt9/LaDbwSEGo=')).toThrow(
+      'The env file uses post-quantum encryption but the secret key is a legacy key',
+    )
   })
 
   it('should read the decyrpt key from the secret', () => {

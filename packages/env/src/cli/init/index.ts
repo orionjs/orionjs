@@ -1,6 +1,6 @@
 import YAML from 'yaml'
 import {generateKeys} from '../../crypto'
-import {Config} from '../../environment/getVariables'
+import {Config, CURRENT_CONFIG_VERSION} from '../../environment/getVariables'
 import {writeFile} from '../../files'
 
 export default async function envInit({path}) {
@@ -11,7 +11,7 @@ export default async function envInit({path}) {
   const keypair = generateKeys()
 
   const envFile: Config = {
-    version: '1.0',
+    version: CURRENT_CONFIG_VERSION,
     publicKey: keypair.encryptKey,
     cleanKeys: {},
     encryptedKeys: {},

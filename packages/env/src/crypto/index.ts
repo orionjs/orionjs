@@ -1,37 +1,52 @@
-import {generateKeyPair, encrypt as tweetEncrypt, decrypt as tweetDecrypt} from './tweetnacl'
-import {encodeBase64, decodeBase64} from './util'
+import {decryptLegacy, encryptLegacy, generateLegacyKeys, getLegacyEncryptKey} from './legacy'
+import {
+  decryptPostQuantum,
+  encryptPostQuantum,
+  generatePostQuantumKeys,
+  getPostQuantumEncryptKey,
+  isPostQuantum,
+} from './postQuantum'
 
+export {generateLegacyKeys, isPostQuantum}
+
+/**
+ * Generates a post-quantum keypair (X-Wing: ML-KEM-768 + X25519).
+ */
 export function generateKeys() {
-  const {publicKey, secretKey} = generateKeyPair()
-
-  const encryptKeyHex = encodeBase64(publicKey)
-  const decryptKeyHex = encodeBase64(secretKey)
-
-  return {
-    encryptKey: encryptKeyHex,
-    decryptKey: decryptKeyHex,
-  }
+  return generatePostQuantumKeys()
 }
 
 /**
- * Creates a temporal keypair just to encrypt one message.
- * Saves the public key in the result so that the message can be decrypted.
+ * Returns the encrypt (public) key that corresponds to the given decrypt (secret) key.
+ */
+export function getEncryptKey(decryptKey: string) {
+  if (isPostQuantum(decryptKey)) return getPostQuantumEncryptKey(decryptKey)
+  return getLegacyEncryptKey(decryptKey)
+}
+
+/**
+ * Encrypts a message with the scheme of the given encrypt key (post-quantum or legacy).
  */
 export function encrypt(encryptKey: string, message: string) {
-  const encryptPublicKey = decodeBase64(encryptKey)
-  const tempPair = generateKeyPair()
-  const encrypted = tweetEncrypt(tempPair.secretKey, encryptPublicKey, message)
-  const hexTempPublic = encodeBase64(tempPair.publicKey)
-  return `${hexTempPublic}:${encrypted}`
+  if (isPostQuantum(encryptKey)) return encryptPostQuantum(encryptKey, message)
+  return encryptLegacy(encryptKey, message)
 }
 
 /**
- * Ecrypts a message using the decrypt key
+ * Decrypts a message using the decrypt key. Supports post-quantum and legacy messages.
  */
 export function decrypt(decryptKey: string, encrypted: string) {
-  const decryptSecretKey = decodeBase64(decryptKey)
-  const [messagePubKeyHex, encryptedMessage] = encrypted.split(':')
-  const messagePubKey = decodeBase64(messagePubKeyHex)
+  assertSameScheme(decryptKey, encrypted)
+  if (isPostQuantum(encrypted)) return decryptPostQuantum(decryptKey, encrypted)
+  return decryptLegacy(decryptKey, encrypted)
+}
 
-  return tweetDecrypt(decryptSecretKey, messagePubKey, encryptedMessage)
+function assertSameScheme(decryptKey: string, encrypted: string) {
+  if (isPostQuantum(decryptKey) === isPostQuantum(encrypted)) return
+
+  const messageScheme = isPostQuantum(encrypted) ? 'post-quantum' : 'legacy'
+  const keyScheme = isPostQuantum(decryptKey) ? 'post-quantum' : 'legacy'
+  throw new Error(
+    `The message uses ${messageScheme} encryption but the secret key is a ${keyScheme} key`,
+  )
 }

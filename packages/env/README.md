@@ -1,6 +1,6 @@
 # Orion Env
 
-Orion Env is a utility for managing a collection of secrets in source control. The secrets are encrypted using public key, elliptic curve cryptography.
+Orion Env is a utility for managing a collection of secrets in source control. The secrets are encrypted using hybrid post-quantum public key cryptography (X-Wing: ML-KEM-768 + X25519, with AES-256-GCM).
 
 > This package works as standlaone package. It does not depend on any other orionjs package.
 
@@ -17,6 +17,14 @@ Run the following script in a project that has the package installed. Save the p
 Run the following script in a project that has the package installed and you will be prompted for the variable name and value.
 
     yarn orion-env add --path=<path>
+
+## Migrating to post-quantum encryption
+
+Env files created with older versions (`version: "1.0"`) use X25519 only. They can still be read, but you should migrate them:
+
+    yarn orion-env migrate --path=<path> --secret=<current secret>
+
+This re-encrypts every value with a new post-quantum keypair and prints the new secret key. The old secret key stops working, so update `ORION_ENV_SECRET_KEY` wherever it is used. Running it on a post-quantum file rotates the keypair.
 
 ## Using in your app
 
