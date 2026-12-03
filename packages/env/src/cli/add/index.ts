@@ -1,4 +1,5 @@
 import YAML from 'yaml'
+import {isPostQuantum} from '../../crypto'
 import {writeFile} from '../../files'
 import {encryptValue} from './encryptValue'
 import {getConfig} from './getConfig'
@@ -7,11 +8,9 @@ import {getParams} from './getParams'
 const sortObjectByKeys = (object: any) => {
   if (!object) return {}
   const sorted = {}
-  Object.keys(object)
-    .sort()
-    .forEach(key => {
-      sorted[key] = object[key]
-    })
+  for (const key of Object.keys(object).sort()) {
+    sorted[key] = object[key]
+  }
   return sorted
 }
 
@@ -33,4 +32,10 @@ export default async function envAdd({path, key: optKey, value: optValue}) {
 
   const text = YAML.stringify(config)
   writeFile(path, text)
+
+  if (!isPostQuantum(config.publicKey)) {
+    console.warn(
+      'This env file uses legacy encryption. Run "orion-env migrate" to upgrade it to post-quantum encryption.',
+    )
+  }
 }

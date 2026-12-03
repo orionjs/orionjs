@@ -7,6 +7,8 @@ export default defineConfig({
   splitting: false,
   sourcemap: true,
   clean: true,
+  // @noble/post-quantum is ESM-only, bundle it so the CJS build works on every Node version
+  noExternal: [/^@noble\//],
   target: 'node16',
   outDir: 'dist',
   outExtension({format}) {

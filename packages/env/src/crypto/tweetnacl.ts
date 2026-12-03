@@ -1,8 +1,10 @@
-import nacl from 'tweetnacl-es6'
-import {decodeUTF8, encodeUTF8, encodeBase64, decodeBase64} from './util'
+import nacl from 'tweetnacl'
+import {decodeBase64, decodeUTF8, encodeBase64, encodeUTF8} from './util'
 
 const newNonce = () => nacl.randomBytes(nacl.box.nonceLength)
 export const generateKeyPair = () => nacl.box.keyPair()
+export const getKeyPairFromSecretKey = (secretKey: Uint8Array) =>
+  nacl.box.keyPair.fromSecretKey(secretKey)
 
 export const encrypt = (bSecretKey: Uint8Array, aPublicKey: Uint8Array, message: string) => {
   const nonce = newNonce()
