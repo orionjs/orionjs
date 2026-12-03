@@ -1,5 +1,11 @@
 # @orion-js/dogs
 
+## 4.6.11
+
+### Patch Changes
+
+- @orion-js/mongodb@4.5.3
+
 ## 4.6.10
 
 ### Patch Changes

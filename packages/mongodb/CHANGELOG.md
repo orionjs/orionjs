@@ -1,5 +1,12 @@
 # @orion-js/mongodb
 
+## 4.5.3
+
+### Patch Changes
+
+- Updated dependencies [2b638c9]
+  - @orion-js/env@4.5.1
+
 ## 4.5.2
 
 ### Patch Changes

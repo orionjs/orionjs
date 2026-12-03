@@ -1,5 +1,16 @@
 # @orion-js/components
 
+## 4.5.11
+
+### Patch Changes
+
+- @orion-js/graphql@4.5.1
+- @orion-js/http@4.5.1
+- @orion-js/mongodb@4.5.3
+- @orion-js/echoes-orion@4.5.1
+- @orion-js/trpc@4.5.1
+- @orion-js/dogs@4.6.11
+
 ## 4.5.10
 
 ### Patch Changes

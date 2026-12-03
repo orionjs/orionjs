@@ -1,5 +1,12 @@
 # @orion-js/file-manager
 
+## 4.5.3
+
+### Patch Changes
+
+- @orion-js/mongodb@4.5.3
+- @orion-js/paginated-mongodb@4.5.3
+
 ## 4.5.2
 
 ### Patch Changes

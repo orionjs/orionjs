@@ -1,5 +1,12 @@
 # @orion-js/paginated-mongodb
 
+## 4.5.3
+
+### Patch Changes
+
+- @orion-js/graphql@4.5.1
+- @orion-js/mongodb@4.5.3
+
 ## 4.5.2
 
 ### Patch Changes

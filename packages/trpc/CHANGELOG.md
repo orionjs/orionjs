@@ -1,5 +1,11 @@
 # @orion-js/trpc
 
+## 4.5.1
+
+### Patch Changes
+
+- @orion-js/http@4.5.1
+
 ## 4.5.0
 
 ### Minor Changes

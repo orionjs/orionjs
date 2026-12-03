@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/dogs",
-  "version": "4.6.10",
+  "version": "4.6.11",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -37,11 +37,11 @@
   },
   "peerDependencies": {
     "@orion-js/logger": "4.5.0",
-    "@orion-js/mongodb": "4.5.2"
+    "@orion-js/mongodb": "4.5.3"
   },
   "devDependencies": {
     "@orion-js/logger": "4.5.0",
-    "@orion-js/mongodb": "4.5.2",
+    "@orion-js/mongodb": "4.5.3",
     "mongodb-memory-server": "^10.1.4",
     "tsup": "^8.0.1",
     "typescript": "^7.0.2"
