@@ -43,6 +43,11 @@ export class ExampleRepository {
     return await this.exampleCollection.countDocuments(query)
   }
 
+  /** Raw BSON buffers, for Rust code that decodes them off the JS thread. */
+  async getAllExamplesRaw(): Promise<Uint8Array[]> {
+    return await this.exampleCollection.rawCollection.find<Buffer>({}, {raw: true}).toArray()
+  }
+
   async createExample(name: string): Promise<string> {
     return await this.exampleCollection.insertOne({name, createdAt: new Date()})
   }

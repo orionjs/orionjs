@@ -1,0 +1,4 @@
+rust/target
+test/fixture/target
+test/fixture/fixture.node
+test/fixture/bindings

@@ -102,7 +102,7 @@
       },
       {
         "tab": "Guides",
-        "pages": ["guides/bun", "guides/repl", "guides/v4"]
+        "pages": ["guides/bun", "guides/repl", "guides/rust", "guides/v4"]
       },
       {
         "tab": "Blog",

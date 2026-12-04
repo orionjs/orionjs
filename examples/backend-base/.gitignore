@@ -16,3 +16,4 @@ proxy.sh
 coverage
 dist
 .env
+rust/target
