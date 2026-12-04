@@ -146,5 +146,5 @@ export async function watchAndBundle(
   })
   watcher.on('error', error => console.error(`Unable to watch application files: ${error.message}`))
 
-  return {context, watcher}
+  return {context, watcher, rebuild}
 }

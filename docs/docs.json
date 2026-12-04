@@ -102,11 +102,12 @@
       },
       {
         "tab": "Guides",
-        "pages": ["guides/bun", "guides/repl", "guides/v4"]
+        "pages": ["guides/bun", "guides/repl", "guides/rust", "guides/v4"]
       },
       {
         "tab": "Blog",
         "pages": [
+          "blog/rust-libraries",
           "blog/env-post-quantum-encryption",
           "blog/dogs-concurrent-lock-renewals",
           "blog/dogs-partitioned-job-claims",

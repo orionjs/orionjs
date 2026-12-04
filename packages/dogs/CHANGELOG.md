@@ -1,5 +1,11 @@
 # @orion-js/dogs
 
+## 4.6.12
+
+### Patch Changes
+
+- Align this package with the coordinated OrionJS 4.6 release, which adds Rust libraries: each folder in ./rust becomes an injectable async service (new @orion-js/native package, `orion rust new|build`, and Rust support in `orion dev` and `orion build`).
+
 ## 4.6.11
 
 ### Patch Changes
