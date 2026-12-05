@@ -5,6 +5,12 @@ description: 'Write parts of your app in Rust and call them as async services'
 
 Orionjs apps can call Rust in the same process. Each folder in `./rust` is a small library; each one becomes a service you inject like any other. Every exported function returns a Promise and runs on a separate thread pool, so it never blocks the event loop.
 
+<Note>
+  Orionjs supports two ways to use Rust:
+  - **Rust libraries (`@orion-js/native`, this page)**: Node or Bun stays the host process and calls Rust functions as async services for CPU-heavy work.
+  - **Rust host (`orionrs`, introduced in v5)**: A Rust binary becomes the host process—owning the HTTP port, job scheduler, and Pulse consumers—and runs your Orionjs app as a worker behind a unix socket. See the [Orion v5 guide](/guides/v5).
+</Note>
+
 You need a Rust toolchain ([rustup](https://rustup.rs)) on the machines that build the app, and `@orion-js/native` in your dependencies.
 
 ## Create a library

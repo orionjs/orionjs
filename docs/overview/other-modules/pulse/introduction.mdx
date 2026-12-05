@@ -131,6 +131,33 @@ const pulse = connect<AppEvents>({
 
 The name should describe the responsibility, not the host, pod, or deployment replica.
 
+## Rust port (`orionrs-pulse`)
+
+Orion v5 includes `orionrs-pulse` (also re-exported as `orionrs::pulse`), a Rust port of
+`@orion-js/pulse`. It uses the same MongoDB collections (`orionjs.pulse.*` by default), documents,
+indexes, leases, and delivery states as the JavaScript package, so JS and Rust publishers and
+consumers—even in the same consumer group—can run side by side during a rolling deploy.
+
+```rust
+use orionrs_pulse::{ConnectOptions, Pulse, SubscribeOptions};
+
+let pulse = Pulse::connect(ConnectOptions::new(database, "billing")).await?;
+pulse
+    .subscribe("order.created", SubscribeOptions::default(), |event| async move {
+        let data: serde_json::Value = event.data_as()?;
+        println!("{} {data}", event.id);
+        Ok::<_, orionrs_pulse::HandlerError>(())
+    })
+    .await?;
+
+pulse.publish("order.created", serde_json::json!({"orderId": "ord_123", "total": 2990})).await?;
+pulse.close().await;
+```
+
+You can also connect from a connection string with `ConnectOptions::from_url(url, "billing")` (which
+defaults to `max_pool_size` of `1` and `max_idle_time` of 30 seconds, matching JS Pulse). When using
+the [Orion v5 Rust host](/guides/v5#echoes), `orionrs-echoes` uses `orionrs-pulse` under the hood.
+
 ## Next steps
 
 - [Publish typed events](/overview/other-modules/pulse/publishing)
