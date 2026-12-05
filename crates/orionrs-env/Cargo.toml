@@ -1,0 +1,20 @@
+[package]
+name = "orionrs-env"
+description = "Reads Orionjs encrypted env files (orion-env) from Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+crypto_box.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+x-wing.workspace = true

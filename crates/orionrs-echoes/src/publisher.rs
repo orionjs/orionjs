@@ -1,0 +1,28 @@
+use std::sync::{Arc, OnceLock};
+
+use orionrs_core::Error;
+use orionrs_pulse::bson::{self, doc};
+use orionrs_pulse::{PublishedEvent, Pulse};
+use serde::Serialize;
+
+/// Publishes echoes events (`publish` in JS). Cheap to clone; works once echoes started.
+#[derive(Clone, Default)]
+pub struct Publisher {
+    pulse: Arc<OnceLock<Pulse>>,
+}
+
+impl Publisher {
+    pub(crate) fn set(&self, pulse: Pulse) {
+        let _ = self.pulse.set(pulse);
+    }
+
+    /// Publishes `{params}` to the topic, like `publish({topic, params})` in JS.
+    pub async fn publish(&self, topic: &str, params: impl Serialize) -> Result<PublishedEvent, Error> {
+        let pulse = self
+            .pulse
+            .get()
+            .ok_or_else(|| Error::internal("You must start echoes (with Pulse) to publish events"))?;
+        let params = bson::to_bson(&params).map_err(|error| Error::internal(error.to_string()))?;
+        Ok(pulse.publish(topic, doc! {"params": params}).await?)
+    }
+}

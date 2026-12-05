@@ -102,11 +102,12 @@
       },
       {
         "tab": "Guides",
-        "pages": ["guides/bun", "guides/repl", "guides/rust", "guides/v4"]
+        "pages": ["guides/v5", "guides/bun", "guides/repl", "guides/rust", "guides/v4"]
       },
       {
         "tab": "Blog",
         "pages": [
+          "blog/orion-v5-rust-host",
           "blog/rust-libraries",
           "blog/env-post-quantum-encryption",
           "blog/dogs-concurrent-lock-renewals",

@@ -7,13 +7,15 @@
     "build": "orion build",
     "dev": "orion dev",
     "typecheck": "tsc --noEmit",
-    "test": "jest"
+    "test": "jest",
+    "e2e": "orion build && cargo build --manifest-path server/Cargo.toml && bun test server/e2e"
   },
   "dependencies": {
     "@orion-js/components": "^4.6.0",
     "@orion-js/crypto": "^4.6.0",
     "@orion-js/dogs": "^4.6.12",
     "@orion-js/echoes": "^4.6.0",
+    "@orion-js/echoes-orion": "^4.6.0",
     "@orion-js/env": "^4.6.0",
     "@orion-js/graphql": "^4.6.0",
     "@orion-js/helpers": "^4.6.0",
@@ -29,7 +31,7 @@
     "@orion-js/services": "^4.6.0",
     "@orion-js/trpc": "^4.6.0",
     "@orion-js/typed-model": "^4.6.0",
-    "@trpc/server": "^11.10.0",
+    "@trpc/server": "~11.18.0",
     "graphql": "^16.10.0",
     "lodash-es": "^4.17.21",
     "superjson": "^2.2.2"
@@ -63,6 +65,7 @@
     "@orion-js/mongodb": "file:../../packages/mongodb",
     "@orion-js/native": "file:../../packages/native",
     "@orion-js/paginated-mongodb": "file:../../packages/paginated-mongodb",
+    "@orion-js/pulse": "file:../../packages/pulse",
     "@orion-js/resolvers": "file:../../packages/resolvers",
     "@orion-js/schema": "file:../../packages/schema",
     "@orion-js/services": "file:../../packages/services",

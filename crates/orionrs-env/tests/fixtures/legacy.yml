@@ -1,0 +1,10 @@
+version: "1.0"
+publicKey: J2uA0Ny28YcPXOtj11pm5RaBhQC35SCj/ex1Bylw+ig=
+cleanKeys:
+  http_port: 3010
+  debug: true
+  mongo_url: mongodb://localhost:3003/example
+encryptedKeys:
+  api_secret: 9gO+fH9Wg0GCAV5V+NJf54NMnE6ebARfjahzwzEtW3U=:VldBnnQtqBlJx3YEE8RWdnL7fUAPG+LYyiiAOdOr9b2VsXPCC5fIQXs4MJb0Hai1Jve96qkT5P9GTFYY
+  jwt_secret: sUSmj0PN9gg15bQG0E5hQjqJ5+Rh5bPT7buZhS9enSI=:FYNK50ipBALjl2hrH0tU3bFB/eeK3QBwkWAjvhc46XunDprgrRov8+vQvGjDCCh5cvT1udmU660slkZOrMkDVmmdvVmnWED2eUuxYPjRw1pXzg8RaJ0faBSlHQe54kOXXJnUYH1a/CPrx23zzj9wVQ5wqUYGZc3l2VzaDK4GJXjrSdv6fOMbaCBRdF6L0826zxFCwz/JBj0IehbWRmouo1OHcLq2jgOI/YJPVfneDV7QqsglWV4bf8u74bTP2Mw/J2XoO7P2/TTLcxdoZPzMbC+LaeygZKQACFhTDuqAQS53KpNmeNm17vJR9FbLKpTcM8KbnGdDK649E92Ze+J9fxPq3o8jHTU2lM4hsKfrO3VuwCu/3pl9OfhzxQAui55hBg8An6NTaaRS7kuLXZX1AHm1efOUXg8/dTPnFeLBfRvkXljYQJNDDyafX9CBVgmrh6/HvA==
+readFromSecret: {}

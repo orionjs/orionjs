@@ -1,0 +1,27 @@
+[package]
+name = "orionrs-echoes"
+description = "Orionjs echoes in Rust: event and request handlers over Pulse and the echoes HTTP protocol, with the rest handled by the Orionjs app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+futures-util = "0.3"
+hmac = "0.12"
+orionrs-core.workspace = true
+orionrs-env.workspace = true
+orionrs-pulse.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.10"
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

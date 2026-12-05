@@ -1,0 +1,23 @@
+[package]
+name = "orionrs-pulse"
+description = "A Rust port of @orion-js/pulse: distributed, recoverable pub/sub backed by MongoDB, wire-compatible with the JS package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+futures-util = "0.3"
+mongodb.workspace = true
+rand.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+futures-util = "0.3"

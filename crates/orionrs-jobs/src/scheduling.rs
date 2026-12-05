@@ -1,0 +1,155 @@
+use std::time::Duration;
+
+use orionrs_core::Result;
+use orionrs_mongo::bson::{self, Bson, DateTime};
+use orionrs_mongo::mongodb::Database;
+use rand::Rng;
+use serde::Serialize;
+
+use crate::definition::{EventJob, add};
+use crate::repo::{EventRecord, JobsRepo};
+
+/// When and how an event runs, like the options of `job.schedule()` in dogs.
+#[derive(Clone, Debug, Default)]
+pub struct ScheduleOptions {
+    run_in: Option<Duration>,
+    run_at: Option<DateTime>,
+    priority: Option<i32>,
+    unique_identifier: Option<String>,
+}
+
+impl ScheduleOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Run after this delay. Takes precedence over `run_at`.
+    pub fn run_in(mut self, delay: Duration) -> Self {
+        self.run_in = Some(delay);
+        self
+    }
+
+    pub fn run_at(mut self, date: DateTime) -> Self {
+        self.run_at = Some(date);
+        self
+    }
+
+    /// Higher runs first. Default 100.
+    pub fn priority(mut self, priority: i32) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// Only one pending event can have this identifier; scheduling another one is skipped.
+    pub fn unique_identifier(mut self, unique_identifier: impl Into<String>) -> Self {
+        self.unique_identifier = Some(unique_identifier.into());
+        self
+    }
+
+    fn next_run_at(&self) -> DateTime {
+        match (self.run_in, self.run_at) {
+            (Some(delay), _) if !delay.is_zero() => add(DateTime::now(), delay),
+            (_, Some(date)) => date,
+            _ => DateTime::now(),
+        }
+    }
+}
+
+/// What `schedule_many` did, like `ScheduleJobsResult` in dogs.
+#[derive(Debug, Default)]
+pub struct ScheduleManyResult {
+    pub scheduled_count: usize,
+    /// Events whose `unique_identifier` already existed.
+    pub skipped_count: usize,
+    /// The index of the failed event and why.
+    pub errors: Vec<(usize, String)>,
+}
+
+/// Schedules event jobs, for jobs defined in Rust or in Node. Records are the same as the
+/// ones `job.schedule()` writes in JS, so whoever runs the job picks them up.
+///
+/// ```no_run
+/// # async fn run(db: orionrs_mongo::mongodb::Database) -> orionrs_core::Result<()> {
+/// use std::time::Duration;
+/// use orionrs_jobs::{ScheduleOptions, Scheduler};
+///
+/// let scheduler = Scheduler::new(db, 1);
+/// let options = ScheduleOptions::new().run_in(Duration::from_secs(10)).unique_identifier("welcome-1");
+/// scheduler.schedule_named("sendWelcomeEmail", serde_json::json!({"userId": "1"}), options).await?;
+/// # Ok(()) }
+/// ```
+#[derive(Clone)]
+pub struct Scheduler {
+    repo: JobsRepo,
+    n_partitions: u32,
+}
+
+impl Scheduler {
+    /// `n_partitions` must be the one the workers use.
+    pub fn new(db: Database, n_partitions: u32) -> Self {
+        Self::from_repo(JobsRepo::new(db), n_partitions)
+    }
+
+    pub(crate) fn from_repo(repo: JobsRepo, n_partitions: u32) -> Self {
+        Self { repo, n_partitions: n_partitions.max(1) }
+    }
+
+    /// Returns `false` if an event with the same `unique_identifier` already exists.
+    pub async fn schedule<P: Serialize>(
+        &self,
+        job: &EventJob<P>,
+        params: P,
+        options: ScheduleOptions,
+    ) -> Result<bool> {
+        self.schedule_named(job.name(), params, options).await
+    }
+
+    /// Schedules a job by name, for example one defined in Node.
+    pub async fn schedule_named(
+        &self,
+        name: impl Into<String>,
+        params: impl Serialize,
+        options: ScheduleOptions,
+    ) -> Result<bool> {
+        let record = self.record(name.into(), bson::to_bson(&params)?, options);
+        self.repo.insert_event(record).await
+    }
+
+    pub async fn schedule_many<P: Serialize>(
+        &self,
+        job: &EventJob<P>,
+        events: impl IntoIterator<Item = (P, ScheduleOptions)>,
+    ) -> ScheduleManyResult {
+        let mut errors = Vec::new();
+        let mut records = Vec::new();
+        let mut indexes = Vec::new();
+        for (index, (params, options)) in events.into_iter().enumerate() {
+            match bson::to_bson(&params) {
+                Ok(params) => {
+                    indexes.push(index);
+                    records.push(self.record(job.name().to_string(), params, options));
+                }
+                Err(error) => errors.push((index, error.to_string())),
+            }
+        }
+        let counts = self.repo.insert_events(records).await;
+        errors.extend(counts.errors.into_iter().map(|(index, error)| (indexes[index], error)));
+        errors.sort_by_key(|(index, _)| *index);
+        ScheduleManyResult {
+            scheduled_count: counts.inserted,
+            skipped_count: counts.skipped,
+            errors,
+        }
+    }
+
+    fn record(&self, name: String, params: Bson, options: ScheduleOptions) -> EventRecord {
+        EventRecord {
+            name,
+            params,
+            next_run_at: options.next_run_at(),
+            priority: options.priority.unwrap_or(100),
+            unique_identifier: options.unique_identifier,
+            partition: rand::thread_rng().gen_range(0..self.n_partitions),
+        }
+    }
+}

@@ -1,0 +1,180 @@
+---
+title: 'Orion v5'
+description: 'Rust becomes the host: move routes, jobs and echoes to Rust one at a time'
+---
+
+In v5 a Rust binary can be the process that runs your app. It owns the public port, claims the
+jobs and consumes the events. Routes, jobs and echoes declared in Rust run in Rust; everything
+else goes to your Orionjs app, which runs as a worker behind a private unix socket. Move a
+controller to Rust and it stops reaching Node, with no other change.
+
+```
+            ┌──────────────── Rust host (orionrs) ───────────────┐
+ HTTP  ───► │ Rust routes        → handled here                  │
+            │ everything else    → proxied to Node ───────────┐  │
+ Mongo ◄──► │ job scheduler      → Rust jobs here, JS jobs ───┤  │
+ Pulse ◄──► │ event consumer     → Rust echoes here, JS ones ─┤  │
+            └─────────────────────────────────────────────────┼──┘
+                                                              ▼
+                                        Orionjs app (Node), unix socket
+```
+
+Without the host, v5 apps run exactly like v4 apps. The host is opt-in.
+
+## Breaking changes
+
+- **Echoes: Kafka was removed.** [Pulse](/overview/other-modules/pulse/introduction) is the only
+  event transport, configured as before in `events.pulse`:
+
+  ```ts
+  await startService({
+    echoes,
+    requests: {key: env.echoes_password, services},
+    events: {pulse: {connectionString: env.mongo_url, consumerGroup: 'my-service'}},
+  })
+  ```
+
+  `client`, `producer`, `consumer`, `events.consumeFrom`, `events.publishTo` and `onMessage` are
+  gone, and `publish()` no longer takes `acks` / `timeout`. Request echoes (`/echoes-services`)
+  keep the same wire format, so v4 and v5 services can call each other.
+
+Everything else is compatible with v4: same collections, same job and event protocols. v4 workers
+and v5 hosts can share jobs and Pulse consumer groups during a rolling deploy.
+
+## The Rust host
+
+The crates live in [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
+
+| Crate | What it does |
+| --- | --- |
+| `orionrs` | The host: `App`, axum routes, JWT, the env file |
+| `orionrs-jobs` | Jobs, compatible with `@orion-js/dogs` |
+| `orionrs-echoes` | Echoes (events and requests), compatible with `@orion-js/echoes` |
+| `orionrs-pulse` | A Rust port of `@orion-js/pulse` |
+| `orionrs-mongo` | A thin layer over the official MongoDB driver: connection, ids, dates |
+| `orionrs-env` | Reads the `orion-env` file |
+
+The host is built on [tokio](https://tokio.rs) (the async runtime), [tower](https://docs.rs/tower)
+(middleware) and [axum](https://docs.rs/axum) (the web framework).
+
+Add a `server/` crate next to your app:
+
+```toml
+# server/Cargo.toml
+[dependencies]
+orionrs = "5"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust
+// server/src/main.rs
+use orionrs::mongo;
+use orionrs::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = mongo::connect(env()).await?;
+
+    App::new()
+        .routes(Router::new().route("/hello", get(|| async { "Hello from Rust" })))
+        .node(Node::command("node build/index.js"))
+        .run()
+        .await?;
+    Ok(())
+}
+```
+
+Run it from the app's folder with the same env vars as the app (`ORION_ENV_FILE_PATH`,
+`ORION_ENV_SECRET_KEY`). It listens on `http_port` / `PORT` and starts the app with
+`ORION_HOST=rust`. The app keeps running its jobs and event consumers until you give the host
+`.jobs(...)` or `.echoes(...)`; from then on the host runs them (see below). In development, run the app with `orion dev` instead of the built bundle:
+
+```bash
+ORION_NODE_COMMAND="bun orion dev" cargo run --manifest-path server/Cargo.toml
+```
+
+`orion dev` restarts Node on every change; the host keeps the port open and requests wait until
+Node is back.
+
+On SIGTERM the host stops taking requests, jobs and events, waits for what is running (in Rust and
+in Node) and then stops Node. If Node exits by itself the host exits with an error, so your
+orchestrator restarts both.
+
+### Routes
+
+Rust routes are plain [axum](https://docs.rs/axum) routes. Errors answer with the same JSON as
+`@orion-js/http`, so clients can't tell where a route runs:
+
+```rust
+async fn get_example(
+    State(examples): State<Collection<Example>>,
+    Path(id): Path<String>,
+) -> Result<Json<Example>> {
+    let example = examples
+        .find_one(doc! {"_id": &id})
+        .await?
+        .ok_or_else(|| Error::user("notFound", "Example not found"))?;
+    Ok(Json(example))
+}
+```
+
+`Error::user` and `Error::validation` answer 400, `Error::auth` 401, and any other error
+(with `?`) answers 500 with the same hash as JS. The `Jwt<Claims>` extractor validates
+`Authorization: Bearer` tokens with `jwt_secret` from the env file.
+
+### Jobs
+
+With `.jobs(...)`, the host schedules every job. Jobs defined in Rust run in Rust; jobs defined only in the app are
+claimed by the host and run in Node, with their JS `onError`, `onStale`, `getNextRun` and
+`executionGuard`. Call `startWorkers` in the app as before: with the host it registers the jobs but
+doesn't poll.
+
+```rust
+let jobs = Jobs::new(db.clone())
+    .job(RecurrentJob::every("createExamples", Duration::from_secs(60), |_context| async {
+        Ok(())
+    }))
+    .job(EventJob::new("sendEmail", |params: SendEmail, _context| async move {
+        Ok(())
+    }).max_tries(5));
+
+let scheduler = jobs.scheduler();
+App::new().jobs(jobs) // ...
+
+// Schedule from Rust, also jobs that still run in Node:
+scheduler.schedule_named("processExample", json!({"exampleId": id}), ScheduleOptions::new()).await?;
+```
+
+Events scheduled from JS with `job.schedule()` run wherever the job is defined. A job defined in both
+runs in Rust.
+
+### Echoes
+
+With `.echoes(...)`, the host consumes the Pulse events and answers `POST /echoes-services`. Echoes defined in Rust run
+in Rust; the rest are delivered to the app, with the same retries and dead letters.
+
+```rust
+let echoes = Echoes::new()
+    .pulse(pulse::ConnectOptions::new(db.clone(), "my-service"))
+    .event("example.processed", |params: ExampleProcessed, _context: EventContext| async move {
+        Ok(())
+    })
+    .request("countExamples", |params: CountExamples| async move {
+        Ok(ExamplesCount { count: 0 })
+    });
+
+let publisher = echoes.publisher();
+App::new().echoes(echoes) // ...
+
+publisher.publish("example.created", json!({"exampleId": id})).await?;
+```
+
+Use the same consumer group as the app. The requests password is read from `echoes_password`.
+
+## A full example
+
+[`examples/backend-base`](https://github.com/orionjs/orionjs/tree/master/examples/backend-base)
+runs a flow across both languages: a Rust route publishes `example.created`, a JS echo schedules the
+JS job `processExample`, the host runs it in Node, and it publishes `example.processed`, which a
+Rust echo handles. Its end-to-end tests (`bun run e2e`) start the real host and app.

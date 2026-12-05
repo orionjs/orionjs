@@ -1,0 +1,211 @@
+use std::time::Duration;
+
+use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
+
+use super::{AcquisitionHint, JobsRepo, RECORDS_COLLECTION};
+use crate::definition::add;
+use crate::test_support::{find_one, test_db};
+
+const LOCK: Duration = Duration::from_secs(30);
+
+/// A record the way `JobsRepo.scheduleJob` in dogs inserts it.
+fn js_event(name: &str, priority: i32, next_run_at: DateTime, partition: i32) -> Document {
+    doc! {
+        "_id": uuid::Uuid::now_v7().to_string(),
+        "jobName": name,
+        "type": "event",
+        "priority": priority,
+        "nextRunAt": next_run_at,
+        "partition": partition,
+        "params": {"a": 1},
+    }
+}
+
+fn with(mut record: Document, key: &str, value: impl Into<Bson>) -> Document {
+    record.insert(key, value.into());
+    record
+}
+
+async fn setup(name: &str, sorted: bool) -> (JobsRepo, orionrs_mongo::mongodb::Database) {
+    let db = test_db(&format!("{name}_{sorted}")).await;
+    let repo = JobsRepo::new(db.clone()).force_sorted_update_one(sorted);
+    repo.ensure_indexes().await;
+    (repo, db)
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+async fn claims_by_priority_with_fencing(sorted: bool) {
+    let (repo, db) = setup("claim", sorted).await;
+    let now = DateTime::now();
+    let past = DateTime::from_millis(now.timestamp_millis() - 60_000);
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    let low = js_event("job", 10, past, 0);
+    let high = js_event("job", 200, now, 0);
+    let skipped = [
+        js_event("job", 900, add(now, Duration::from_secs(60)), 0),
+        js_event("job", 900, past, 1),
+        js_event("other", 900, past, 0),
+        with(js_event("job", 900, past, 0), "status", "maxTriesReached"),
+        with(js_event("job", 900, past, 0), "lockedUntil", add(now, Duration::from_secs(60))),
+    ];
+    records.insert_many([low.clone(), high.clone()]).await.unwrap();
+    records.insert_many(skipped).await.unwrap();
+    let job_names = names(&["job"]);
+
+    let first = repo.claim(&job_names, LOCK, AcquisitionHint::ByJobName, 0).await.unwrap().unwrap();
+    let second =
+        repo.claim(&job_names, LOCK, AcquisitionHint::GlobalPriority, 0).await.unwrap().unwrap();
+    let none = repo.claim(&job_names, LOCK, AcquisitionHint::ByJobName, 0).await.unwrap();
+
+    assert_eq!(first.job.job_id, high.get_str("_id").unwrap());
+    assert_eq!(second.job.job_id, low.get_str("_id").unwrap());
+    assert!(none.is_none());
+    assert_eq!((first.job.tries, first.job.was_stale, first.job.priority), (1, false, 200));
+    assert_eq!(first.job.params, Some(Bson::Document(doc! {"a": 1})));
+    let stored = find_one(&db, doc! {"_id": &first.job.job_id}).await.unwrap();
+    assert_eq!(stored.get_str("lockId").unwrap(), first.job.lock_id);
+    assert_eq!(stored.get_datetime("lockedUntil").unwrap(), &first.locked_until);
+    assert_eq!(stored.get_i32("tries").unwrap(), 1);
+
+    // The lock expires: the next claim is stale, counts a try and fences the old execution.
+    records
+        .update_one(doc! {"_id": &first.job.job_id}, doc! {"$set": {"lockedUntil": past}})
+        .await
+        .unwrap();
+    let retry = repo.claim(&job_names, LOCK, AcquisitionHint::ByJobName, 0).await.unwrap().unwrap();
+    assert_eq!(
+        (retry.job.job_id.as_str(), retry.job.tries, retry.job.was_stale),
+        (first.job.job_id.as_str(), 2, true)
+    );
+    assert!(!repo.delete_event_job(&first.job).await.unwrap());
+    assert!(!repo.set_priority(&first.job.job_id, &first.job.lock_id, 0).await.unwrap());
+    assert!(!repo.update_lock_time(&first.job.job_id, &first.job.lock_id, LOCK).await.unwrap());
+    assert!(repo.delete_event_job(&retry.job).await.unwrap());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn claims_with_sorted_update_one() {
+    claims_by_priority_with_fencing(true).await;
+}
+
+#[tokio::test]
+async fn claims_with_find_one_and_update() {
+    claims_by_priority_with_fencing(false).await;
+}
+
+#[tokio::test]
+async fn detects_sorted_update_one_on_mongo_8() {
+    let db = test_db("detect").await;
+    let supported = JobsRepo::new(db.clone()).supports_sorted_update_one().await.unwrap();
+    assert!(supported, "localhost:3003 runs MongoDB 8");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn creates_the_same_indexes_as_dogs() {
+    let (repo, db) = setup("indexes", true).await;
+    let mut records = repo.records.list_index_names().await.unwrap();
+    let mut history = repo.history.list_index_names().await.unwrap();
+    records.sort();
+    history.sort();
+    assert_eq!(
+        records,
+        [
+            "_id_",
+            "jobName_1",
+            "jobs_dogs_records_expires_at_ttl",
+            "jobs_dogs_records_lock_id",
+            "jobs_dogs_records_partition_job_name_priority_next_run",
+            "jobs_dogs_records_partition_priority_next_run",
+            "uniqueIdentifier_1",
+        ]
+    );
+    assert_eq!(history, ["_id_", "executionId_1", "expiresAt_1", "jobName_1_startedAt_1"]);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn releases_only_untouched_claims() {
+    let (repo, db) = setup("release", true).await;
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    records.insert_one(js_event("job", 100, DateTime::now(), 0)).await.unwrap();
+    let job_names = names(&["job"]);
+    let claimed =
+        repo.claim(&job_names, LOCK, AcquisitionHint::ByJobName, 0).await.unwrap().unwrap();
+    let later = add(DateTime::now(), Duration::from_secs(5));
+
+    let touched = repo.release_claim(&claimed.job, later, Some(later)).await.unwrap();
+    let released =
+        repo.release_claim(&claimed.job, later, Some(claimed.locked_until)).await.unwrap();
+
+    assert!(!touched);
+    assert!(released);
+    let stored = find_one(&db, doc! {"_id": &claimed.job.job_id}).await.unwrap();
+    assert_eq!(stored.get_i32("tries").unwrap(), 0);
+    assert!(stored.get("lockId").is_none() && stored.get("lockedUntil").is_none());
+    assert_eq!(stored.get_datetime("nextRunAt").unwrap(), &later);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn marks_max_tries_reached_with_retention() {
+    let (repo, db) = setup("max_tries", true).await;
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    records.insert_one(js_event("job", 100, DateTime::now(), 0)).await.unwrap();
+    let claimed =
+        repo.claim(&names(&["job"]), LOCK, AcquisitionHint::ByJobName, 0).await.unwrap().unwrap();
+
+    assert!(
+        repo.mark_max_tries_reached(&claimed.job, Some(Duration::from_secs(60))).await.unwrap()
+    );
+    let stored = find_one(&db, doc! {"_id": &claimed.job.job_id}).await.unwrap();
+    let reached_at = stored.get_datetime("maxTriesReachedAt").unwrap().timestamp_millis();
+    assert_eq!(stored.get_str("status").unwrap(), "maxTriesReached");
+    assert_eq!(stored.get_datetime("expiresAt").unwrap().timestamp_millis(), reached_at + 60_000);
+    assert!(stored.get("lockId").is_none());
+
+    let other = names(&["other"]);
+    repo.ensure_max_tries_reached_retention(&other, None).await.unwrap();
+    let stored = find_one(&db, doc! {"_id": &claimed.job.job_id}).await.unwrap();
+    assert!(stored.get_datetime("expiresAt").is_ok(), "other jobs keep their retention");
+    let job = names(&["job"]);
+    repo.ensure_max_tries_reached_retention(&job, Some(Duration::from_secs(120))).await.unwrap();
+    let stored = find_one(&db, doc! {"_id": &claimed.job.job_id}).await.unwrap();
+    assert_eq!(stored.get_datetime("expiresAt").unwrap().timestamp_millis(), reached_at + 120_000);
+    repo.ensure_max_tries_reached_retention(&job, None).await.unwrap();
+    let stored = find_one(&db, doc! {"_id": &claimed.job.job_id}).await.unwrap();
+    assert!(stored.get("expiresAt").is_none());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn reconciles_invalid_partitions_of_unlocked_records() {
+    let (repo, db) = setup("reconcile", true).await;
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    let mut legacy = js_event("job", 100, DateTime::now(), 0);
+    legacy.remove("partition");
+    let out_of_range = js_event("job", 100, DateTime::now(), 7);
+    let locked =
+        with(js_event("job", 100, DateTime::now(), 9), "lockedUntil", add(DateTime::now(), LOCK));
+    records.insert_many([legacy.clone(), out_of_range.clone(), locked.clone()]).await.unwrap();
+
+    let modified = repo.reconcile_partitions(&names(&["job"]), 2, 500).await.unwrap();
+
+    assert_eq!(modified, 2);
+    for record in [legacy, out_of_range] {
+        let stored = find_one(&db, doc! {"_id": record.get_str("_id").unwrap()}).await.unwrap();
+        assert!((0..2).contains(&stored.get_i32("partition").unwrap()));
+    }
+    let stored = find_one(&db, doc! {"_id": locked.get_str("_id").unwrap()}).await.unwrap();
+    assert_eq!(stored.get_i32("partition").unwrap(), 9);
+    let time = repo
+        .acquisition_execution_time(&names(&["job"]), AcquisitionHint::GlobalPriority, 0)
+        .await
+        .unwrap();
+    assert!(time >= 0.0);
+    db.drop().await.unwrap();
+}

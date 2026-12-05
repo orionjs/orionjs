@@ -1,0 +1,22 @@
+[package]
+name = "orionrs-mongo"
+description = "A thin layer over the official MongoDB driver for Orionjs apps: connection from env and Orionjs ids"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+mongodb.workspace = true
+orionrs-env.workspace = true
+rand.workspace = true
+serde.workspace = true
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+serde_json.workspace = true

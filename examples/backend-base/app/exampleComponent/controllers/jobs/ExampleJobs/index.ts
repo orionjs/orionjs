@@ -1,31 +1,21 @@
-import {createEventJob, createRecurrentJob, EventJob, Jobs, RecurrentJob} from '@orion-js/dogs'
+import {createEventJob, EventJob, Jobs} from '@orion-js/dogs'
+import {publish} from '@orion-js/echoes'
 import {logger} from '@orion-js/logger'
-import {Inject} from '@orion-js/services'
-import {ExampleService} from 'app/exampleComponent/services/ExampleService'
 
+/**
+ * The recurrent createExamples job moved to the Rust host (server/src/jobs.rs). With the Rust
+ * host, the host claims processExample and runs it here.
+ */
 @Jobs()
 export default class ExampleJobs {
-  @Inject(() => ExampleService)
-  private exampleService!: ExampleService
-
-  @RecurrentJob()
-  createExamples = createRecurrentJob({
-    runEvery: '1m',
-    resolve: async () => {
-      logger.info('Creating example...')
-      await this.exampleService.makeExample()
-    },
-  })
-
   @EventJob()
   processExample = createEventJob({
     params: {
       exampleId: {type: String},
     },
     resolve: async params => {
-      logger.info('Processing example...', {
-        exampleId: params.exampleId,
-      })
+      logger.info('Processing example...', {exampleId: params.exampleId})
+      await publish({topic: 'example.processed', params: {exampleId: params.exampleId}})
     },
   })
 }
