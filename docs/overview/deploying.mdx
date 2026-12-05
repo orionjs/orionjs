@@ -40,6 +40,29 @@ When deploying with Node.js, the CLI will automatically build your app before st
    npx orion prod --node --path ./build
    ```
 
+## Deploying with the Rust host (v5)
+
+When using the optional [v5 Rust host](/guides/v5), the Rust binary is your entrypoint process and starts the Orionjs app as its worker:
+
+1. **Build the Orionjs app** (if running the worker with Node.js):
+   ```bash
+   bunx orion build
+   ```
+
+2. **Build the Rust host binary in release mode**:
+   ```bash
+   cargo build --release --manifest-path server/Cargo.toml
+   ```
+
+3. **Run the host binary** from the app directory with the same environment variables:
+   ```bash
+   ./server/target/release/server
+   ```
+
+The host reads `http_port` / `PORT` from the env file or process environment and spawns the command configured with `Node::command(...)` (overridable via `ORION_NODE_COMMAND`, for example `ORION_NODE_COMMAND="bunx orion prod"`).
+
+On `SIGTERM` or `SIGINT`, the host stops accepting new HTTP requests, jobs, and events, waits for in-flight work in both Rust and Node to finish, and then sends `SIGTERM` to the worker's process group (falling back to `SIGKILL` after 10 seconds). If the worker exits unexpectedly, the host exits with an error so your orchestrator restarts both together.
+
 ## Environment Variables
 
 Remember that you must set the environment variables needed to load the `.env` file before starting the server:

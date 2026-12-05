@@ -391,14 +391,20 @@ To start the HTTP server:
 import {startServer} from '@orion-js/http'
 
 // Start HTTP server
-startServer({
-  port: 3000,
-  path: '/',
-  onStart: () => {
-    console.log('Server started on port 3000')
-  }
-})
+startServer(3000)
 ```
+
+## Running Behind the v5 Rust Host
+
+When your app runs under the optional [Orion v5 Rust host](/guides/v5), the host owns the public TCP port and spawns the Orionjs app with `ORION_HOST=rust`, `ORION_HOST_SOCKET`, and `ORION_HOST_TOKEN`.
+
+In this worker mode, `@orion-js/http` automatically adjusts without requiring changes to your routes:
+
+- `startServer()` binds Express to the private unix socket at `ORION_HOST_SOCKET` instead of a TCP port and sets `trust proxy` to `1` so client IP addresses forwarded by the host are preserved.
+- `getApp()` mounts an internal `POST /__orion/host/:action` endpoint authenticated with `x-orion-host-token` (`ORION_HOST_TOKEN`). The host uses it for service manifests and dispatching jobs or events, and never forwards public requests to `/__orion/host/*`.
+- Routes declared in Rust (with axum) are handled directly by the host. Unmatched paths—and unmatched HTTP methods on paths partially migrated to Rust—are proxied to the Orionjs app over the unix socket.
+
+See the [Orion v5 guide](/guides/v5#routes) for how to define routes in Rust with matching `@orion-js/http` error responses and JWT validation.
 
 ## Best Practices
 

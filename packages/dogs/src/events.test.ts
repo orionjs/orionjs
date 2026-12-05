@@ -171,7 +171,9 @@ describe('Event tests', () => {
         uniqueIdentifier: 'unique',
       }),
     ])
-    await sleep(50)
+    // Wait for the run instead of a fixed delay (slow CI runners), then give a duplicate time to run.
+    for (let waited = 0; ranCount === 0 && waited < 5000; waited += 50) await sleep(50)
+    await sleep(300)
     await instance.stop()
 
     expect(ranCount).toBe(1)

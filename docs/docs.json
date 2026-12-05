@@ -9,117 +9,238 @@
   },
   "favicon": "/logo/light.svg",
   "navigation": {
-    "tabs": [
+    "versions": [
       {
-        "tab": "Overview",
-        "groups": [
+        "version": "v5",
+        "default": true,
+        "tabs": [
           {
-            "group": "Get Started",
-            "pages": [
-              "overview/introduction",
-              "overview/quickstart",
-              "overview/project-structure",
-              "overview/deploying"
-            ]
-          },
-          {
-            "group": "Essentials",
-            "pages": [
-              "overview/essentials/services",
-              "overview/essentials/repositories",
-              "overview/essentials/controllers",
+            "tab": "Overview",
+            "groups": [
               {
-                "group": "Schemas",
+                "group": "Get Started",
                 "pages": [
-                  "overview/essentials/schema/intro",
-                  "overview/essentials/schema/properties",
-                  "overview/essentials/schema/validation",
-                  "overview/essentials/schema/advanced",
-                  "overview/essentials/schema/serialization",
-                  "overview/essentials/schema/types",
-                  "overview/essentials/schema/graphql",
-                  "overview/essentials/schema/mongodb"
+                  "overview/introduction",
+                  "overview/quickstart",
+                  "overview/project-structure",
+                  "overview/deploying"
                 ]
               },
               {
-                "group": "Mongodb",
+                "group": "Essentials",
                 "pages": [
-                  "overview/essentials/mongodb/intro",
-                  "overview/essentials/mongodb/collections",
-                  "overview/essentials/mongodb/operations",
-                  "overview/essentials/mongodb/dataloader",
-                  "overview/essentials/mongodb/indexes",
-                  "overview/essentials/mongodb/transactions",
-                  "overview/essentials/mongodb/connections",
-                  "overview/essentials/mongodb/searchTokens"
+                  "overview/essentials/services",
+                  "overview/essentials/repositories",
+                  "overview/essentials/controllers",
+                  {
+                    "group": "Schemas",
+                    "pages": [
+                      "overview/essentials/schema/intro",
+                      "overview/essentials/schema/properties",
+                      "overview/essentials/schema/validation",
+                      "overview/essentials/schema/advanced",
+                      "overview/essentials/schema/serialization",
+                      "overview/essentials/schema/types",
+                      "overview/essentials/schema/graphql",
+                      "overview/essentials/schema/mongodb"
+                    ]
+                  },
+                  {
+                    "group": "Mongodb",
+                    "pages": [
+                      "overview/essentials/mongodb/intro",
+                      "overview/essentials/mongodb/collections",
+                      "overview/essentials/mongodb/operations",
+                      "overview/essentials/mongodb/dataloader",
+                      "overview/essentials/mongodb/indexes",
+                      "overview/essentials/mongodb/transactions",
+                      "overview/essentials/mongodb/connections",
+                      "overview/essentials/mongodb/searchTokens"
+                    ]
+                  }
+                ]
+              },
+              {
+                "group": "Controllers",
+                "pages": [
+                  "overview/controllers/routes",
+                  "overview/controllers/resolvers",
+                  "overview/controllers/modelResolvers",
+                  {
+                    "group": "tRPC",
+                    "pages": [
+                      "overview/controllers/trpc/intro",
+                      "overview/controllers/trpc/procedures",
+                      "overview/controllers/trpc/server",
+                      "overview/controllers/trpc/paginated"
+                    ]
+                  },
+                  "overview/controllers/jobs",
+                  "overview/controllers/echoes"
+                ]
+              },
+              {
+                "group": "Other Modules",
+                "pages": [
+                  "overview/other-modules/cli",
+                  "overview/other-modules/env",
+                  "overview/other-modules/crypto",
+                  "overview/other-modules/file-manager",
+                  "overview/other-modules/helpers",
+                  "overview/other-modules/logger",
+                  "overview/other-modules/migrations",
+                  {
+                    "group": "Pulse",
+                    "pages": [
+                      "overview/other-modules/pulse/introduction",
+                      "overview/other-modules/pulse/publishing",
+                      "overview/other-modules/pulse/consuming",
+                      "overview/other-modules/pulse/reliability",
+                      "overview/other-modules/pulse/api-reference"
+                    ]
+                  },
+                  "overview/other-modules/vectors"
                 ]
               }
             ]
           },
           {
-            "group": "Controllers",
+            "tab": "Guides",
             "pages": [
-              "overview/controllers/routes",
-              "overview/controllers/resolvers",
-              "overview/controllers/modelResolvers",
-              {
-                "group": "tRPC",
-                "pages": [
-                  "overview/controllers/trpc/intro",
-                  "overview/controllers/trpc/procedures",
-                  "overview/controllers/trpc/server",
-                  "overview/controllers/trpc/paginated"
-                ]
-              },
-              "overview/controllers/jobs",
-              "overview/controllers/echoes"
+              "guides/v5",
+              "guides/upgrading-to-v5",
+              "guides/bun",
+              "guides/repl",
+              "guides/rust",
+              "guides/v4"
             ]
           },
           {
-            "group": "Other Modules",
+            "tab": "Blog",
             "pages": [
-              "overview/other-modules/cli",
-              "overview/other-modules/env",
-              "overview/other-modules/crypto",
-              "overview/other-modules/file-manager",
-              "overview/other-modules/helpers",
-              "overview/other-modules/logger",
-              "overview/other-modules/migrations",
-              {
-                "group": "Pulse",
-                "pages": [
-                  "overview/other-modules/pulse/introduction",
-                  "overview/other-modules/pulse/publishing",
-                  "overview/other-modules/pulse/consuming",
-                  "overview/other-modules/pulse/reliability",
-                  "overview/other-modules/pulse/api-reference"
-                ]
-              },
-              "overview/other-modules/vectors"
+              "blog/orion-v5-rust-host",
+              "blog/rust-libraries",
+              "blog/env-post-quantum-encryption",
+              "blog/dogs-concurrent-lock-renewals",
+              "blog/dogs-partitioned-job-claims",
+              "blog/dogs-adaptive-mongodb-hint",
+              "blog/dogs-central-scheduler",
+              "blog/pulse-batch-receivers",
+              "blog/dogs-max-tries-retention",
+              "blog/pulse-delivery-resident-execution",
+              "blog/orionjs-4-5-migration",
+              "blog/typescript-7",
+              "blog/repl-command"
             ]
           }
         ]
       },
       {
-        "tab": "Guides",
-        "pages": ["guides/v5", "guides/bun", "guides/repl", "guides/rust", "guides/v4"]
-      },
-      {
-        "tab": "Blog",
-        "pages": [
-          "blog/orion-v5-rust-host",
-          "blog/rust-libraries",
-          "blog/env-post-quantum-encryption",
-          "blog/dogs-concurrent-lock-renewals",
-          "blog/dogs-partitioned-job-claims",
-          "blog/dogs-adaptive-mongodb-hint",
-          "blog/dogs-central-scheduler",
-          "blog/pulse-batch-receivers",
-          "blog/dogs-max-tries-retention",
-          "blog/pulse-delivery-resident-execution",
-          "blog/orionjs-4-5-migration",
-          "blog/typescript-7",
-          "blog/repl-command"
+        "version": "v4",
+        "tabs": [
+          {
+            "tab": "Overview",
+            "groups": [
+              {
+                "group": "Get Started",
+                "pages": [
+                  "v4/overview/introduction",
+                  "v4/overview/quickstart",
+                  "v4/overview/project-structure",
+                  "v4/overview/deploying"
+                ]
+              },
+              {
+                "group": "Essentials",
+                "pages": [
+                  "v4/overview/essentials/services",
+                  "v4/overview/essentials/repositories",
+                  "v4/overview/essentials/controllers",
+                  {
+                    "group": "Schemas",
+                    "pages": [
+                      "v4/overview/essentials/schema/intro",
+                      "v4/overview/essentials/schema/properties",
+                      "v4/overview/essentials/schema/validation",
+                      "v4/overview/essentials/schema/advanced",
+                      "v4/overview/essentials/schema/serialization",
+                      "v4/overview/essentials/schema/types",
+                      "v4/overview/essentials/schema/graphql",
+                      "v4/overview/essentials/schema/mongodb"
+                    ]
+                  },
+                  {
+                    "group": "Mongodb",
+                    "pages": [
+                      "v4/overview/essentials/mongodb/intro",
+                      "v4/overview/essentials/mongodb/collections",
+                      "v4/overview/essentials/mongodb/operations",
+                      "v4/overview/essentials/mongodb/dataloader",
+                      "v4/overview/essentials/mongodb/indexes",
+                      "v4/overview/essentials/mongodb/transactions",
+                      "v4/overview/essentials/mongodb/connections",
+                      "v4/overview/essentials/mongodb/searchTokens"
+                    ]
+                  }
+                ]
+              },
+              {
+                "group": "Controllers",
+                "pages": [
+                  "v4/overview/controllers/routes",
+                  "v4/overview/controllers/resolvers",
+                  "v4/overview/controllers/modelResolvers",
+                  {
+                    "group": "tRPC",
+                    "pages": [
+                      "v4/overview/controllers/trpc/intro",
+                      "v4/overview/controllers/trpc/procedures",
+                      "v4/overview/controllers/trpc/server",
+                      "v4/overview/controllers/trpc/paginated"
+                    ]
+                  },
+                  "v4/overview/controllers/jobs",
+                  "v4/overview/controllers/echoes"
+                ]
+              },
+              {
+                "group": "Other Modules",
+                "pages": [
+                  "v4/overview/other-modules/cli",
+                  "v4/overview/other-modules/env",
+                  "v4/overview/other-modules/crypto",
+                  "v4/overview/other-modules/file-manager",
+                  "v4/overview/other-modules/helpers",
+                  "v4/overview/other-modules/logger",
+                  "v4/overview/other-modules/migrations",
+                  {
+                    "group": "Pulse",
+                    "pages": [
+                      "v4/overview/other-modules/pulse/introduction",
+                      "v4/overview/other-modules/pulse/publishing",
+                      "v4/overview/other-modules/pulse/consuming",
+                      "v4/overview/other-modules/pulse/reliability",
+                      "v4/overview/other-modules/pulse/api-reference"
+                    ]
+                  },
+                  "v4/overview/other-modules/vectors"
+                ]
+              }
+            ]
+          },
+          {
+            "tab": "Guides",
+            "pages": [
+              "v4/guides/bun",
+              "v4/guides/repl",
+              "v4/guides/rust",
+              "v4/guides/v4"
+            ]
+          },
+          {
+            "tab": "Blog",
+            "href": "https://orionjs.com/blog/orion-v5-rust-host"
+          }
         ]
       }
     ],

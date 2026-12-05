@@ -10,6 +10,7 @@ An Orionjs application follows a modular, component-based architecture that prom
 ```
 /
 ├── app/              # Main application code
+├── server/           # Optional v5 Rust host crate (orionrs)
 ├── node_modules/     # Project dependencies
 ├── .env.local.yml    # Environment variables for local development
 ├── .gitignore        # Git ignore file
@@ -18,6 +19,8 @@ An Orionjs application follows a modular, component-based architecture that prom
 ├── tsconfig.json     # TypeScript configuration
 └── bun.lock          # Bun dependency lock file
 ```
+
+If you use the optional v5 Rust host, `server/` holds the Rust binary crate that owns the port, job scheduler, and Pulse consumers and spawns `app/` as a worker. See the [Orion v5 guide](/guides/v5).
 
 ## App Directory
 

@@ -281,21 +281,27 @@ handler locks use `events.pulse.lockTimeoutMs`.
 
 <Warning>
   Orionjs v5 removed the Kafka transport, including the top-level `client`, `consumer` and
-  `producer` options, `events.kafka`, `events.consumeFrom` / `events.publishTo` and the
-  `onMessage` entrypoint. `events.pulse` is unchanged. To migrate a service that still uses Kafka,
-  first move it to Pulse on Orionjs v4 (which can consume both while publishers switch), then
-  upgrade.
+  `producer` options, `events.kafka`, `events.consumeFrom` / `events.publishTo`, the `onMessage`
+  entrypoint, and `publish()`'s `acks` / `timeout` options. `events.pulse` is unchanged. To migrate
+  a service that still uses Kafka, first move it to Pulse on Orionjs v4 using the
+  [v4 incremental Kafka-to-Pulse guide](/v4/overview/controllers/echoes#incremental-migration-from-kafka-to-pulse),
+  then follow [Upgrading to v5](/guides/upgrading-to-v5).
 </Warning>
 
 ## Echoes in the Orionjs v5 Rust host
 
-When the app runs as the worker of the Rust host (`ORION_HOST=rust`), the host consumes the
-events and the app does not subscribe to Pulse itself: `startService` connects Pulse only to
-publish, and registers the `echoes` host service with the app's event echoes and request echoes.
-The host consumes the event echoes it does not define in Rust and runs them in the app through the
-`echoes.deliver` host action, so retries and dead letters behave exactly as with Pulse in
-JavaScript. Echoes requests reach the host first: methods defined in Rust run there, and every
-other request is forwarded to the app. Nothing changes in the app's echoes code.
+When the app runs as the worker of the [Orion v5 Rust host](/guides/v5#echoes) (`ORION_HOST=rust`):
+
+- If the host configures `.echoes(...)` with `.pulse(...)` (`echoes` is in `ORION_HOST_SERVICES`),
+  the host consumes all Pulse events and the app does not subscribe to Pulse itself: `startService`
+  connects Pulse only to publish, and registers the `echoes` host service with the app's event and
+  request echoes. The host consumes any event echoes not defined in Rust and runs them in the app
+  through the `echoes.deliver` host action, so retries and dead letters behave identically to Pulse
+  in JavaScript.
+- If the host configures `.echoes(...)` without `.pulse(...)`, the host answers Rust request echoes
+  and forwards other requests to the app, while the app continues consuming its own Pulse events.
+- Echoes requests (`POST /echoes-services`) reach the host first: methods defined in Rust run
+  there, and every other request is forwarded to the app. Nothing changes in the app's echoes code.
 
 ## Using Echoes without Orion
 
