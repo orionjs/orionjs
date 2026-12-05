@@ -1,0 +1,333 @@
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use common::*;
+use orionrs_core::Error;
+use orionrs_jobs::{EventJob, Jobs, JobsConfig, OnError, RecurrentJob, ScheduleOptions};
+use orionrs_mongo::bson::{Bson, DateTime, doc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Greeting {
+    name: String,
+    at: DateTime,
+}
+
+fn counter() -> Arc<AtomicU32> {
+    Arc::new(AtomicU32::new(0))
+}
+
+#[tokio::test]
+async fn recurrent_jobs_run_and_reschedule() {
+    let db = test_db("recurrent").await;
+    let runs = counter();
+    let job_runs = runs.clone();
+    let job = RecurrentJob::every("tick", Duration::from_millis(100), move |context| {
+        let runs = job_runs.clone();
+        async move {
+            assert_eq!(context.tries(), 1);
+            Ok(runs.fetch_add(1, Ordering::SeqCst) as i32)
+        }
+    })
+    .priority(7);
+
+    let handle = Jobs::new(db.clone()).with_config(fast_config()).job(job).start(None);
+    wait_until(async || runs.load(Ordering::SeqCst) >= 2).await;
+    handle.stop().await;
+
+    let record = find_one(&records(&db), by_name("tick")).await.unwrap();
+    assert_eq!(record.get_str("type").unwrap(), "recurrent");
+    assert_eq!(record.get_i32("priority").unwrap(), 7);
+    assert_eq!(record.get_i32("tries").unwrap(), 0);
+    assert_eq!(record.get_i32("partition").unwrap(), 0);
+    assert!(record.get("lockId").is_none() && record.get("lockedUntil").is_none());
+    assert!(record.get_datetime("nextRunAt").unwrap() > record.get_datetime("lastRunAt").unwrap());
+    let executions = find_all(&history(&db), by_name("tick")).await;
+    assert!(executions.len() >= 2);
+    assert!(executions.iter().all(|execution| execution.get_str("status").unwrap() == "success"));
+    assert!(executions.iter().any(|execution| execution.get("result") == Some(&Bson::Int32(1))));
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn cron_jobs_schedule_their_next_run() {
+    let db = test_db("cron").await;
+    let job = RecurrentJob::cron("hourly", "0 * * * *", "America/Santiago", |_| async { Ok(()) })
+        .unwrap();
+    assert!(RecurrentJob::cron("bad", "not a cron", "UTC", |_| async { Ok(()) }).is_err());
+    assert!(RecurrentJob::cron("bad", "0 * * * *", "Mars/Olympus", |_| async { Ok(()) }).is_err());
+
+    let handle = Jobs::new(db.clone()).with_config(fast_config()).job(job).start(None);
+    wait_until(async || find_all(&history(&db), by_name("hourly")).await.len() == 1).await;
+    handle.stop().await;
+
+    let record = find_one(&records(&db), by_name("hourly")).await.unwrap();
+    let next_run = record.get_datetime("nextRunAt").unwrap().timestamp_millis();
+    assert_eq!(next_run % 3_600_000, 0, "Santiago is a whole-hour offset");
+    assert!(next_run > DateTime::now().timestamp_millis());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn event_jobs_run_with_typed_params_and_are_deleted() {
+    let db = test_db("event").await;
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let job_received = received.clone();
+    let greet = EventJob::new("greet", move |params: Greeting, context| {
+        let received = job_received.clone();
+        async move {
+            assert!(!context.record().was_stale);
+            received.lock().unwrap().push(params.clone());
+            Ok(doc! {"greeted": params.name})
+        }
+    });
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&greet);
+    let scheduler = jobs.scheduler();
+    let input = Greeting { name: "Ada".into(), at: DateTime::from_millis(1_735_689_600_000) };
+
+    let handle = jobs.start(None);
+    scheduler.schedule(&greet, input.clone(), ScheduleOptions::new()).await.unwrap();
+    wait_until(async || received.lock().unwrap().len() == 1).await;
+    wait_until(async || find_all(&history(&db), by_name("greet")).await.len() == 1).await;
+    handle.stop().await;
+
+    assert_eq!(received.lock().unwrap()[0], input);
+    assert!(find_one(&records(&db), by_name("greet")).await.is_none());
+    let execution = find_one(&history(&db), by_name("greet")).await.unwrap();
+    assert_eq!(execution.get_str("status").unwrap(), "success");
+    assert_eq!(execution.get_document("result").unwrap(), &doc! {"greeted": "Ada"});
+    assert_eq!(execution.get_document("params").unwrap().get_datetime("at").unwrap(), &input.at);
+    assert_eq!(execution.get("errorMessage"), Some(&Bson::Null));
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn scheduled_records_match_the_ones_dogs_writes() {
+    let db = test_db("schedule").await;
+    let jobs = Jobs::new(db.clone()).with_config(JobsConfig { n_partitions: 4, ..fast_config() });
+    let scheduler = jobs.scheduler();
+    let options =
+        ScheduleOptions::new().run_in(Duration::from_secs(60)).priority(5).unique_identifier("u1");
+
+    let first = scheduler.schedule_named("jsJob", doc! {"a": 1}, options.clone()).await.unwrap();
+    let duplicate = scheduler.schedule_named("jsJob", doc! {"a": 2}, options).await.unwrap();
+    scheduler.schedule_named("jsJob", (), ScheduleOptions::new()).await.unwrap();
+    let many = scheduler
+        .schedule_many(
+            &EventJob::new("many", |_: (), _| async { Ok(()) }),
+            [
+                ((), ScheduleOptions::new()),
+                ((), ScheduleOptions::new().unique_identifier("u1")),
+                ((), ScheduleOptions::new().unique_identifier("u2")),
+            ],
+        )
+        .await;
+
+    assert!(first && !duplicate);
+    assert_eq!((many.scheduled_count, many.skipped_count, many.errors.len()), (2, 1, 0));
+    let unique = find_one(&records(&db), doc! {"uniqueIdentifier": "u1"}).await.unwrap();
+    let id = unique.get_str("_id").unwrap();
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
+    assert_eq!(unique.get_str("type").unwrap(), "event");
+    assert_eq!(unique.get_i32("priority").unwrap(), 5);
+    assert!((0..4).contains(&unique.get_i32("partition").unwrap()));
+    assert_eq!(unique.get_document("params").unwrap(), &doc! {"a": 1});
+    assert!(unique.get_datetime("nextRunAt").unwrap() > &DateTime::now());
+    let without_params =
+        find_one(&records(&db), doc! {"jobName": "jsJob", "uniqueIdentifier": {"$exists": false}})
+            .await;
+    let without_params = without_params.unwrap();
+    assert_eq!(without_params.get("params"), Some(&Bson::Null));
+    assert_eq!(without_params.get_i32("priority").unwrap(), 100);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn failing_events_retry_until_max_tries() {
+    let db = test_db("max_tries").await;
+    let runs = counter();
+    let job_runs = runs.clone();
+    let fail = EventJob::new("fail", move |_: Bson, context| {
+        let runs = job_runs.clone();
+        async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(context.tries(), runs.load(Ordering::SeqCst));
+            Err::<(), _>(Error::internal("boom"))
+        }
+    })
+    .max_tries(3)
+    .on_error(|error, _| {
+        assert_eq!(error.to_string(), "boom");
+        OnError::Retry(Duration::ZERO)
+    });
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&fail);
+    let scheduler = jobs.scheduler();
+
+    let handle = jobs.start(None);
+    scheduler.schedule(&fail, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || {
+        let record = find_one(&records(&db), by_name("fail")).await.unwrap();
+        record.get_str("status").is_ok()
+    })
+    .await;
+    handle.stop().await;
+
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+    let record = find_one(&records(&db), by_name("fail")).await.unwrap();
+    assert_eq!(record.get_str("status").unwrap(), "maxTriesReached");
+    assert_eq!(record.get_i32("tries").unwrap(), 4);
+    assert!(record.get_datetime("expiresAt").is_ok() && record.get("lockId").is_none());
+    let errors = find_all(&history(&db), doc! {"jobName": "fail", "status": "error"}).await;
+    assert_eq!(errors.len(), 3);
+    assert!(errors.iter().all(|error| error.get_str("errorMessage").unwrap() == "boom"));
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn events_without_on_error_run_again_when_the_lock_expires() {
+    let db = test_db("no_on_error").await;
+    let tries = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let job_tries = tries.clone();
+    let flaky = EventJob::new("flaky", move |_: Bson, context| {
+        let tries = job_tries.clone();
+        async move {
+            tries.lock().unwrap().push((context.tries(), context.record().was_stale));
+            if context.tries() == 1 {
+                return Err(Error::internal("first try fails"));
+            }
+            Ok(())
+        }
+    })
+    .lock_time(Duration::from_millis(200));
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&flaky);
+    let scheduler = jobs.scheduler();
+
+    let handle = jobs.start(None);
+    scheduler.schedule(&flaky, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || find_one(&records(&db), by_name("flaky")).await.is_none()).await;
+    handle.stop().await;
+
+    assert_eq!(*tries.lock().unwrap(), [(1, false), (2, true)]);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_newer_claim_fences_a_finished_execution() {
+    let db = test_db("fencing").await;
+    let records_collection = records(&db);
+    let steal = EventJob::new("steal", move |_: Bson, context| {
+        let records = records_collection.clone();
+        async move {
+            // Another worker takes the job while this execution runs.
+            let filter = doc! {"_id": &context.record().job_id};
+            records.update_one(filter, doc! {"$set": {"lockId": "other"}}).await?;
+            Ok(())
+        }
+    });
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&steal);
+    let scheduler = jobs.scheduler();
+
+    let handle = jobs.start(None);
+    scheduler.schedule(&steal, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || find_one(&history(&db), by_name("steal")).await.is_some()).await;
+    handle.stop().await;
+
+    let record = find_one(&records(&db), by_name("steal")).await.unwrap();
+    assert_eq!(record.get_str("lockId").unwrap(), "other");
+    let execution = find_one(&history(&db), by_name("steal")).await.unwrap();
+    assert_eq!(execution.get_str("status").unwrap(), "stale");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn long_jobs_extend_their_lock_or_become_stale() {
+    let db = test_db("stale").await;
+    let lock_time = Duration::from_millis(150);
+    let extended = EventJob::new("extended", |_: Bson, context| async move {
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            context.extend_lock_time(Duration::from_millis(150)).await?;
+        }
+        assert!(!context.is_stale());
+        Ok(())
+    })
+    .lock_time(lock_time);
+    let stale_runs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let job_stale_runs = stale_runs.clone();
+    let stale = EventJob::new("stale", move |_: Bson, context| {
+        let runs = job_stale_runs.clone();
+        async move {
+            let record = context.record();
+            runs.lock().unwrap().push((record.tries, record.was_stale, record.priority));
+            if context.tries() == 1 {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                assert!(context.is_stale());
+            }
+            Ok(())
+        }
+    })
+    .lock_time(lock_time);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&extended).job(&stale);
+    let scheduler = jobs.scheduler();
+
+    let handle = jobs.start(None);
+    scheduler.schedule(&extended, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&stale, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || {
+        find_one(&history(&db), doc! {"jobName": "stale", "status": "stale"}).await.is_some()
+    })
+    .await;
+    wait_until(async || {
+        find_one(&records(&db), by_name("stale")).await.is_none()
+            && find_one(&records(&db), by_name("extended")).await.is_none()
+    })
+    .await;
+    handle.stop().await;
+
+    // The stale retry runs with its priority lowered to 0.
+    assert_eq!(*stale_runs.lock().unwrap(), [(1, false, 100), (2, true, 0)]);
+    let extended_runs = find_all(&history(&db), by_name("extended")).await;
+    assert_eq!(extended_runs.len(), 1);
+    assert_eq!(extended_runs[0].get_str("status").unwrap(), "success");
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_waits_for_running_executions_and_respects_capacity() {
+    let db = test_db("stop").await;
+    let running = counter();
+    let max_running = counter();
+    let finished = counter();
+    let (job_running, job_max, job_finished) =
+        (running.clone(), max_running.clone(), finished.clone());
+    let slow = EventJob::new("slow", move |_: Bson, _| {
+        let (running, max_running, finished) =
+            (job_running.clone(), job_max.clone(), job_finished.clone());
+        async move {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            max_running.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            running.fetch_sub(1, Ordering::SeqCst);
+            finished.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    })
+    .max_parallel_executions(2);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&slow);
+    let scheduler = jobs.scheduler();
+    let events = (0..5).map(|_| (Bson::Null, ScheduleOptions::new()));
+    scheduler.schedule_many(&slow, events).await;
+
+    let handle = jobs.start(None);
+    wait_until(async || running.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(handle.running_executions(), 2);
+    handle.stop().await;
+
+    assert_eq!(max_running.load(Ordering::SeqCst), 2);
+    assert_eq!(finished.load(Ordering::SeqCst), 2);
+    assert_eq!(find_all(&records(&db), by_name("slow")).await.len(), 3);
+    db.drop().await.unwrap();
+}

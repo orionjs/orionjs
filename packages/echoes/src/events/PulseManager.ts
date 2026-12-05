@@ -1,119 +1,116 @@
+import type {Pulse, PulseReceivedEvent, PulseSubscribeOptions} from '@orion-js/pulse'
 import type {
-  EchoesEventPayload,
+  EchoesMap,
   EchoesPulseEventsConfig,
   EchoesReceivedEvent,
   PublishOptions,
 } from '../types'
-import type {EventTransport, EventTransportStartOptions} from './EventTransport'
+import {handleEvent, handleEvents} from './dispatch'
 
-type PulseSubscribeOptions = NonNullable<EchoesPulseEventsConfig['subscription']> & {
-  batchSize?: number
-}
-
-interface PulseReceivedEvent {
-  id: string
+export interface EventEchoDefinition {
   topic: string
-  data: EchoesEventPayload
-  headers?: Record<string, unknown>
-  createdAt: Date
-  attempt: number
+  receiverMode: 'single' | 'batch'
+  batchSize: number
+  configVersion?: number
+  maxConcurrency?: number
+  attemptsBeforeDeadLetter?: number
 }
 
-export default class PulseManager implements EventTransport {
-  readonly name = 'pulse' as const
+/** The event echoes, as Pulse subscriptions. */
+export function getEventEchoDefinitions(echoes: EchoesMap): EventEchoDefinition[] {
+  return Object.entries(echoes)
+    .filter(([, echo]) => echo.type === 'event')
+    .map(([topic, echo]) => ({
+      topic,
+      receiverMode: echo.receiverMode ?? 'single',
+      batchSize: echo.batchSize ?? 1,
+      configVersion: echo.configVersion,
+      maxConcurrency: echo.maxConcurrency,
+      attemptsBeforeDeadLetter: echo.attemptsBeforeDeadLetter,
+    }))
+}
 
-  private readonly options: EchoesPulseEventsConfig
-  private pulse?: any
-  private subscriptions: Array<{unsubscribe(): Promise<void>}> = []
-
-  constructor(options: EchoesPulseEventsConfig) {
-    this.options = options
+/** The subscription defaults, overridden by the event's own settings. */
+export function getSubscribeOptions(
+  defaults: EchoesPulseEventsConfig['subscription'] = {},
+  definition: EventEchoDefinition,
+): PulseSubscribeOptions {
+  return {
+    ...defaults,
+    ...(definition.configVersion === undefined ? {} : {configVersion: definition.configVersion}),
+    ...(definition.attemptsBeforeDeadLetter === undefined
+      ? {}
+      : {maxRetries: definition.attemptsBeforeDeadLetter}),
+    ...(definition.maxConcurrency === undefined ? {} : {maxConcurrency: definition.maxConcurrency}),
   }
+}
 
-  async start(options: EventTransportStartOptions) {
-    let pulseModule: any
-    try {
-      pulseModule = await import('@orion-js/pulse')
-    } catch (error) {
-      const wrapped = new Error(
-        'Echoes Pulse transport requires @orion-js/pulse to be installed in the application',
-      )
-      ;(wrapped as any).cause = error
-      throw wrapped
-    }
+function toReceivedEvent(event: PulseReceivedEvent): EchoesReceivedEvent {
+  return {
+    id: event.id,
+    topic: event.topic,
+    data: event.data as EchoesReceivedEvent['data'],
+    publisher: event.publisher,
+    headers: event.headers,
+    createdAt: event.createdAt,
+    attempt: event.attempt,
+  }
+}
 
+export default class PulseManager {
+  private pulse?: Pulse
+
+  constructor(
+    private readonly options: EchoesPulseEventsConfig,
+    private readonly echoes: EchoesMap,
+  ) {}
+
+  /**
+   * Connects to Pulse. With `consume: false` (Orion v5 worker mode, where the Rust host
+   * consumes the events) it only publishes.
+   */
+  async start({consume}: {consume: boolean}) {
+    // Loaded lazily so services that only use requests never load the MongoDB driver.
+    const {connect} = await import('@orion-js/pulse')
     const {subscription, ...connectOptions} = this.options
-    this.pulse = pulseModule.connect(connectOptions)
-    await this.pulse.awaitConnection()
-
-    if (!options.consume) return
-
-    this.subscriptions = await Promise.all(
-      options.subscriptions.map(async definition => {
-        const subscribeOptions = this.getSubscribeOptions(subscription, definition)
-        if (definition.receiverMode === 'batch') {
-          if (typeof this.pulse.subscribeBatch !== 'function') {
-            throw new Error(
-              'Echoes batch event receivers require a version of @orion-js/pulse with subscribeBatch support.',
-            )
-          }
-          return await this.pulse.subscribeBatch(
-            definition.topic,
-            events => options.onEvents(events.map(event => this.createReceivedEvent(event))),
-            {...subscribeOptions, batchSize: definition.batchSize},
-          )
-        }
-        return await this.pulse.subscribe(
-          definition.topic,
-          event => options.onEvent(this.createReceivedEvent(event)),
-          subscribeOptions,
-        )
-      }),
-    )
+    this.pulse = connect(connectOptions)
+    try {
+      await this.pulse.awaitConnection()
+      if (consume) await this.subscribe(subscription)
+    } catch (error) {
+      await this.close().catch(() => undefined)
+      throw error
+    }
   }
 
   async publish<TParams = any>(options: PublishOptions<TParams>) {
-    if (!this.pulse) {
-      throw new Error('Echoes Pulse client is not connected')
-    }
-
-    return await this.pulse.publish({
-      topic: options.topic,
-      data: {params: options.params},
-    })
+    if (!this.pulse) throw new Error('Echoes Pulse client is not connected')
+    return await this.pulse.publish({topic: options.topic, data: {params: options.params}})
   }
 
   async close() {
     await this.pulse?.close()
-    this.subscriptions = []
+    this.pulse = undefined
   }
 
-  private getSubscribeOptions(
-    defaults: PulseSubscribeOptions = {},
-    definition: EventTransportStartOptions['subscriptions'][number],
-  ): PulseSubscribeOptions {
-    return {
-      ...defaults,
-      ...(definition.configVersion === undefined ? {} : {configVersion: definition.configVersion}),
-      ...(definition.attemptsBeforeDeadLetter === undefined
-        ? {}
-        : {maxRetries: definition.attemptsBeforeDeadLetter}),
-      ...(definition.maxConcurrency === undefined
-        ? {}
-        : {maxConcurrency: definition.maxConcurrency}),
-    }
-  }
-
-  private createReceivedEvent(event: PulseReceivedEvent): EchoesReceivedEvent {
-    return {
-      id: event.id,
-      topic: event.topic,
-      data: event.data,
-      transport: 'pulse',
-      headers: event.headers,
-      createdAt: event.createdAt,
-      attempt: event.attempt,
-      context: event,
-    }
+  private async subscribe(defaults: EchoesPulseEventsConfig['subscription']) {
+    const pulse = this.pulse
+    await Promise.all(
+      getEventEchoDefinitions(this.echoes).map(async definition => {
+        const options = getSubscribeOptions(defaults, definition)
+        if (definition.receiverMode === 'batch') {
+          return await pulse.subscribeBatch(
+            definition.topic,
+            events => handleEvents(this.echoes, events.map(toReceivedEvent)),
+            {...options, batchSize: definition.batchSize},
+          )
+        }
+        return await pulse.subscribe(
+          definition.topic,
+          event => handleEvent(this.echoes, toReceivedEvent(event)),
+          options,
+        )
+      }),
+    )
   }
 }

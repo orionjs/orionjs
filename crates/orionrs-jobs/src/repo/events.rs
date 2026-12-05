@@ -1,0 +1,148 @@
+//! Records created outside executions: recurrent records on startup and scheduled events,
+//! with the same shape as `JobsRepo.ensureJobRecord` / `scheduleJob(s)` in dogs.
+
+use orionrs_core::Result;
+use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
+use orionrs_mongo::mongodb::error::{Error as MongoError, ErrorKind, WriteFailure};
+
+use super::JobsRepo;
+
+const DUPLICATE_KEY: i32 = 11000;
+
+/// A new event job record.
+pub(crate) struct EventRecord {
+    pub name: String,
+    pub params: Bson,
+    pub next_run_at: DateTime,
+    pub priority: i32,
+    pub unique_identifier: Option<String>,
+    pub partition: u32,
+}
+
+impl EventRecord {
+    fn into_document(self) -> Document {
+        let mut record = doc! {
+            "_id": uuid::Uuid::now_v7().to_string(),
+            "jobName": self.name,
+            "type": "event",
+            "priority": self.priority,
+            "nextRunAt": self.next_run_at,
+            "partition": self.partition as i32,
+            "params": self.params,
+        };
+        if let Some(unique_identifier) = self.unique_identifier {
+            record.insert("uniqueIdentifier", unique_identifier);
+        }
+        record
+    }
+}
+
+/// Counts of `insert_events`, like `ScheduleJobsResult` in dogs.
+#[derive(Debug, Default)]
+pub(crate) struct InsertCounts {
+    pub inserted: usize,
+    pub skipped: usize,
+    pub errors: Vec<(usize, String)>,
+}
+
+impl JobsRepo {
+    pub(crate) async fn ensure_recurrent_record(
+        &self,
+        name: &str,
+        priority: i32,
+        partition: u32,
+    ) -> Result<()> {
+        let update = doc! {
+            "$set": {"type": "recurrent", "priority": priority},
+            "$unset": {"status": ""},
+            "$setOnInsert": {
+                "_id": uuid::Uuid::now_v7().to_string(),
+                "nextRunAt": DateTime::now(),
+                "partition": partition as i32,
+            },
+        };
+        let result = self.records.update_one(doc! {"jobName": name}, update).upsert(true).await?;
+        if result.upserted_id.is_some() {
+            tracing::debug!("Created job record for \"{name}\"");
+        }
+        Ok(())
+    }
+
+    /// `false` if an event with the same `uniqueIdentifier` already exists.
+    pub(crate) async fn insert_event(&self, record: EventRecord) -> Result<bool> {
+        // The unique index on uniqueIdentifier must exist before the first insert.
+        self.ensure_indexes().await;
+        let name = record.name.clone();
+        let unique_identifier = record.unique_identifier.clone();
+        match self.records.insert_one(record.into_document()).await {
+            Ok(_) => Ok(true),
+            Err(error) if unique_identifier.is_some() && is_duplicate_key(&error) => {
+                tracing::info!(
+                    "Job \"{name}\" with identifier \"{}\" already exists",
+                    unique_identifier.unwrap_or_default()
+                );
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Events without `uniqueIdentifier` are inserted, the others upserted by it, so existing
+    /// ones are skipped.
+    pub(crate) async fn insert_events(&self, records: Vec<EventRecord>) -> InsertCounts {
+        self.ensure_indexes().await;
+        let mut counts = InsertCounts::default();
+        let mut inserts = Vec::new();
+        for (index, record) in records.into_iter().enumerate() {
+            let Some(unique_identifier) = record.unique_identifier.clone() else {
+                inserts.push((index, record.into_document()));
+                continue;
+            };
+            let upsert = self
+                .records
+                .update_one(
+                    doc! {"uniqueIdentifier": unique_identifier},
+                    doc! {"$setOnInsert": record.into_document()},
+                )
+                .upsert(true)
+                .await;
+            match upsert {
+                Ok(result) if result.upserted_id.is_some() => counts.inserted += 1,
+                Ok(_) => counts.skipped += 1,
+                Err(error) if is_duplicate_key(&error) => counts.skipped += 1,
+                Err(error) => counts.errors.push((index, error.to_string())),
+            }
+        }
+        if inserts.is_empty() {
+            return counts;
+        }
+
+        let (indexes, documents): (Vec<_>, Vec<_>) = inserts.into_iter().unzip();
+        match self.records.insert_many(documents).ordered(false).await {
+            Ok(result) => counts.inserted += result.inserted_ids.len(),
+            Err(error) => match *error.kind {
+                ErrorKind::InsertMany(failure) => {
+                    let write_errors = failure.write_errors.unwrap_or_default();
+                    counts.inserted += indexes.len() - write_errors.len();
+                    for write_error in write_errors {
+                        counts.errors.push((indexes[write_error.index], write_error.message));
+                    }
+                }
+                _ => counts
+                    .errors
+                    .extend(indexes.into_iter().map(|index| (index, error.to_string()))),
+            },
+        }
+        counts
+    }
+}
+
+fn is_duplicate_key(error: &MongoError) -> bool {
+    match &*error.kind {
+        ErrorKind::Write(WriteFailure::WriteError(write_error)) => {
+            write_error.code == DUPLICATE_KEY
+        }
+        ErrorKind::Command(command_error) => command_error.code == DUPLICATE_KEY,
+        _ => false,
+    }
+}

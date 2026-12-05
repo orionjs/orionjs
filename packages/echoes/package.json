@@ -16,25 +16,21 @@
     "dev": "tsup --watch"
   },
   "dependencies": {
+    "@orion-js/helpers": "4.6.0",
+    "@orion-js/pulse": "4.6.0",
     "serialize-javascript": "^6.0.0"
   },
   "peerDependencies": {
-    "@orion-js/pulse": "^4.6.0",
-    "kafkajs": "^2.2.4"
+    "mongodb": "^6.15.0"
   },
   "peerDependenciesMeta": {
-    "@orion-js/pulse": {
-      "optional": true
-    },
-    "kafkajs": {
+    "mongodb": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@orion-js/pulse": "4.6.0",
     "@types/node": "^18.0.0",
     "@types/supertest": "2.0.11",
-    "kafkajs": "^2.2.4",
     "mongodb": "^6.15.0",
     "mongodb-memory-server": "^10.1.4",
     "supertest": "^6.1.6",

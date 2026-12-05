@@ -380,12 +380,13 @@ export class JobsRepo {
   /**
    * Applies the current retention configuration to existing maxTriesReached
    * event jobs. The collection definition ensures the TTL index. Legacy records
-   * use lastRunAt as their retention anchor when available.
+   * use lastRunAt as their retention anchor when available. With jobNames, only those jobs.
    */
-  async ensureMaxTriesReachedRetention(retentionMs: number | null) {
-    const selector = {
-      type: 'event' as const,
-      status: 'maxTriesReached' as const,
+  async ensureMaxTriesReachedRetention(retentionMs: number | null, jobNames?: string[]) {
+    const selector: MongoDB.Filter<JobRecord> = {
+      type: 'event',
+      status: 'maxTriesReached',
+      ...(jobNames ? {jobName: {$in: jobNames}} : {}),
     }
 
     if (retentionMs === null) {

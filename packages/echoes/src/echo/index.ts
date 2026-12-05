@@ -5,25 +5,12 @@ import {
   EchoBatchItem,
   EchoConfig,
   EchoEventConfig,
-  EchoesKafkaMessagePayload,
   EchoesReceivedEvent,
   EchoRequestConfig,
   EchoType,
 } from '../types'
+import {receivedEventContext} from './context'
 import deserialize from './deserialize'
-
-function receivedEventContext(event: EchoesReceivedEvent) {
-  return {
-    ...(event.context || {}),
-    transport: event.transport,
-    eventId: event.id,
-    topic: event.topic,
-    headers: event.headers,
-    createdAt: event.createdAt,
-    attempt: event.attempt,
-    data: event.data,
-  }
-}
 
 /**
  * @deprecated Use createEchoRequest and createEchoEvent instead
@@ -71,31 +58,6 @@ const echo = function createNewEcho<
     batchSize: options.type === 'event' ? 1 : undefined,
     resolve,
     onEvent,
-    onMessage: async (messageData: EchoesKafkaMessagePayload) => {
-      const {message} = messageData
-      if (!message.value) {
-        throw new Error(`Echoes received an empty Kafka message for ${messageData.topic}`)
-      }
-
-      const data = deserialize(message.value.toString())
-      const retries = Number.parseInt(message.headers?.retries?.toString() || '0', 10)
-      const timestamp = Number(message.timestamp)
-      const createdAt = Number.isFinite(timestamp) ? new Date(timestamp) : new Date()
-      const eventId =
-        message.headers?.['echoes-event-id']?.toString() ||
-        `kafka:${messageData.topic}:${messageData.partition}:${message.offset}`
-
-      await onEvent({
-        id: eventId,
-        topic: messageData.topic,
-        data,
-        transport: 'kafka',
-        headers: message.headers,
-        createdAt,
-        attempt: retries + 1,
-        context: messageData,
-      })
-    },
     onRequest: async (serializedParams: string) => {
       const context = {}
       const params = deserialize(serializedParams)
@@ -167,9 +129,6 @@ export function createEchoBatchEvent<TParamsSchema extends EchoesSchema = any>(
     resolveBatch,
     onEvent: async event => await onEvents([event]),
     onEvents,
-    onMessage: async () => {
-      throw new Error('Echoes batch event receivers are supported only by the Pulse transport.')
-    },
     onRequest: async () => {
       throw new Error('Echoes batch events cannot be invoked as requests.')
     },

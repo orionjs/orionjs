@@ -17,3 +17,4 @@ coverage
 dist
 .env
 rust/target
+server/target

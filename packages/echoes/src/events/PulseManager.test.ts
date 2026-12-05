@@ -49,8 +49,6 @@ it('publishes and consumes Echoes events through Pulse', async () => {
           offsetReset: 'latest',
         },
       },
-      consumeFrom: ['pulse'],
-      publishTo: 'pulse',
     },
   }
 
@@ -82,7 +80,7 @@ it('publishes and consumes Echoes events through Pulse', async () => {
     await waitFor(() => expect(contexts).toHaveLength(1))
 
     expect(contexts[0].params).toEqual({orderId: '123'})
-    expect(contexts[0].context.transport).toBe('pulse')
+    expect(contexts[0].context.publisher).toBe('billing')
     expect(contexts[0].context.eventId).toBe(published.id)
     expect(contexts[0].context.attempt).toBe(1)
   } finally {
@@ -101,8 +99,6 @@ it('does not allow Change Streams through the Echoes Pulse configuration', async
           consumerGroup: 'removed-change-streams-group',
           changeStreams: 'auto',
         },
-        consumeFrom: ['pulse'],
-        publishTo: 'pulse',
       },
     } as any),
   ).rejects.toThrow('changeStreams is no longer supported')
@@ -147,8 +143,6 @@ it('consumes a Pulse delivery through an Echoes batch receiver', async () => {
           historyRetentionMs: null,
           subscription: {offsetReset: 'earliest'},
         },
-        consumeFrom: ['pulse'],
-        publishTo: 'pulse',
       },
     })
 
@@ -159,7 +153,7 @@ it('consumes a Pulse delivery through an Echoes batch receiver', async () => {
       {index: 2},
       {index: 3},
     ])
-    expect(batches[0].every(event => event.context.transport === 'pulse')).toBe(true)
+    expect(batches[0].every(event => event.context.publisher === 'batch-publisher')).toBe(true)
   } finally {
     await stopService()
     await mongo.stop()

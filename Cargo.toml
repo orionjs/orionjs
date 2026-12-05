@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# packages/ and examples/ have their own Cargo workspaces.
+exclude = ["packages", "examples"]
+
+[workspace.package]
+version = "5.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/orionjs/orionjs"
+homepage = "https://orionjs.com"
+
+[workspace.dependencies]
+orionrs-core = { path = "crates/orionrs-core", version = "5.0.0" }
+orionrs-echoes = { path = "crates/orionrs-echoes", version = "5.0.0" }
+orionrs-env = { path = "crates/orionrs-env", version = "5.0.0" }
+orionrs-jobs = { path = "crates/orionrs-jobs", version = "5.0.0" }
+orionrs-mongo = { path = "crates/orionrs-mongo", version = "5.0.0" }
+orionrs-pulse = { path = "crates/orionrs-pulse", version = "5.0.0" }
+aes-gcm = "0.10"
+axum = "0.8"
+base64 = "0.22"
+crypto_box = "0.9"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+hyperlocal = "0.9"
+jsonwebtoken = "9"
+libc = "0.2"
+mongodb = "3"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v7"] }
+x-wing = "0.1"

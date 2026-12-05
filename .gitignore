@@ -19,3 +19,5 @@ packages/*/dist
 .nx/workspace-data
 
 .turbo
+# Rust
+/target

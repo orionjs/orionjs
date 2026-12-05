@@ -7,9 +7,9 @@ Echoes in Orionjs provide a structured way to implement event-driven architectur
 
 ## Standalone core and Orion integration
 
-`@orion-js/echoes` is framework-independent. Its required dependency graph does not include
-`@orion-js/schema`, `@orion-js/services`, `@orion-js/http`, `@orion-js/logger`, or any other Orion
-runtime package.
+`@orion-js/echoes` is framework-independent. Besides `@orion-js/pulse`, its only Orion dependency
+is the tiny `@orion-js/helpers`; it does not depend on `@orion-js/schema`, `@orion-js/services`,
+`@orion-js/http`, `@orion-js/logger`, or any other Orion runtime package.
 
 Orion applications keep their existing behavior through `@orion-js/echoes-orion`. It connects
 Echoes to Orion schemas, dependency injection, async logger context, HTTP routes, and Orion error
@@ -152,7 +152,7 @@ Pulse listeners keep queue state, leases, retries, and completed attempts atomic
 delivery documents. Configure `maxConcurrency` on an event to override
 `events.pulse.subscription.maxConcurrency` for that receiver.
 
-### Batch event handlers with Pulse
+### Batch event handlers
 
 Use `@EchoBatchEvent()` when one receiver invocation should process multiple events together:
 
@@ -182,8 +182,7 @@ consumes one worker and one `maxConcurrency` slot.
 
 The complete array is one retry and acknowledgement unit. If the handler throws, Pulse retries the
 whole delivery, so bulk side effects should use each `context.eventId` as an idempotency key. Batch
-event receivers are Pulse-only and require a transaction-capable MongoDB deployment. Kafka
-consumption fails at startup when a batch receiver is configured.
+event receivers require a transaction-capable MongoDB deployment.
 
 For a hot rollout, first deploy the new handler and packages with `batchSize: 1`. After every replica
 understands batch deliveries, increase `configVersion` and set the intended size. Processes using a
@@ -220,12 +219,10 @@ import { publish } from '@orion-js/echoes'
 async function createUser(userData: UserInput): Promise<User> {
   const user = await this.userRepository.create(userData)
   
-  // Publish an event
+  // Publish an event through Pulse
   await publish({
     topic: 'userRegistered',    // Event topic
     params: { user },           // Event payload
-    acks: 1,                    // Optional: number of acknowledgments
-    timeout: 3000               // Optional: timeout in milliseconds
   })
   
   return user
@@ -239,16 +236,23 @@ To enable echoes in your application, you need to configure and start the echoes
 ```typescript
 import { startService } from '@orion-js/echoes'
 
-// Start the echoes service
 await startService({
   echoes,
 
-  // Kafka client configuration (for events)
-  client: {
-    clientId: 'my-app',
-    brokers: ['kafka:9092']
+  // Events, through Pulse (MongoDB)
+  events: {
+    pulse: {
+      connectionString: process.env.MONGO_URL,
+      // Replicas of the same service must share this value.
+      consumerGroup: 'users',
+      // Defaults for every event echo of this service
+      subscription: {
+        offsetReset: 'latest',
+        maxRetries: 3,
+      },
+    },
   },
-  
+
   // Request configuration (for synchronous communication)
   requests: {
     key: 'shared-secret-key',      // Secret key for request signing
@@ -258,12 +262,40 @@ await startService({
       payments: 'http://payments-service:3000'
     }
   },
-  
-  // Advanced options
-  readTopicsFromBeginning: true,    // Read missed messages when reconnecting
-  partitionsConsumedConcurrently: 4 // Number of partitions to consume concurrently
 })
 ```
+
+Events go through [Pulse](/overview/other-modules/pulse/introduction), MongoDB-backed pub/sub.
+Install it with its MongoDB peer dependency:
+
+```bash
+bun add @orion-js/pulse mongodb
+```
+
+The Pulse connection uses a MongoDB application pool of at most one connection per service
+instance by default. Callbacks remain concurrent because they do not retain the pool socket. Set
+`events.pulse.maxPoolSize` only when a specific high-throughput service has measured pool
+contention. `events.pulse.maxIdleTimeMS` defaults to 30 seconds and lets larger pools contract
+after bursts. `events.pulse.discoveryLockTimeoutMs` independently tunes discovery-leader failover;
+handler locks use `events.pulse.lockTimeoutMs`.
+
+<Warning>
+  Orionjs v5 removed the Kafka transport, including the top-level `client`, `consumer` and
+  `producer` options, `events.kafka`, `events.consumeFrom` / `events.publishTo` and the
+  `onMessage` entrypoint. `events.pulse` is unchanged. To migrate a service that still uses Kafka,
+  first move it to Pulse on Orionjs v4 (which can consume both while publishers switch), then
+  upgrade.
+</Warning>
+
+## Echoes in the Orionjs v5 Rust host
+
+When the app runs as the worker of the Rust host (`ORION_HOST=rust`), the host consumes the
+events and the app does not subscribe to Pulse itself: `startService` connects Pulse only to
+publish, and registers the `echoes` host service with the app's event echoes and request echoes.
+The host consumes the event echoes it does not define in Rust and runs them in the app through the
+`echoes.deliver` host action, so retries and dead letters behave exactly as with Pulse in
+JavaScript. Echoes requests reach the host first: methods defined in Rust run there, and every
+other request is forwarded to the app. Nothing changes in the app's echoes code.
 
 ## Using Echoes without Orion
 
@@ -316,126 +348,8 @@ await startService({
 })
 ```
 
-Kafka and Pulse are optional transports and are loaded only when selected. Install `kafkajs` for
-Kafka, or `@orion-js/pulse` with its MongoDB peer dependency for Pulse. A service that only uses
-synchronous requests loads neither event transport.
-
-## Incremental migration from Kafka to Pulse
-
-Echoes can listen through Kafka and Pulse at the same time while publishing through exactly one
-transport. This allows the migration to happen in three independent deployments, without
-dual-publishing an event.
-
-Install Pulse and its MongoDB peer dependency in the application:
-
-```bash
-bun add @orion-js/pulse mongodb
-```
-
-### 1. Prepare every listener
-
-Keep the existing top-level Kafka configuration and add Pulse under `events`. Deploy this version
-to every instance before changing any publisher:
-
-```typescript
-import {startService} from '@orion-js/echoes'
-
-await startService({
-  echoes,
-
-  // Existing Kafka configuration remains valid.
-  client: {
-    clientId: 'billing',
-    brokers: ['kafka:9092'],
-  },
-  consumer: {
-    groupId: 'billing',
-  },
-  producer: {},
-
-  events: {
-    pulse: {
-      connectionString: process.env.MONGO_URL,
-      databaseName: 'events',
-      // Replicas of the same service must share this value.
-      consumerGroup: 'billing',
-    },
-    consumeFrom: ['kafka', 'pulse'],
-    publishTo: 'kafka',
-  },
-})
-```
-
-At this point, handlers accept events from both systems, but `publish()` still sends only to Kafka.
-The event handler API does not change.
-
-The Pulse transport uses a MongoDB application pool of at most one connection per service instance
-by default. Callbacks remain concurrent because they do not retain the pool socket. Set
-`events.pulse.maxPoolSize` only when a specific high-throughput service has measured pool
-contention. `events.pulse.maxIdleTimeMS` defaults to 30 seconds and lets larger pools contract after
-bursts. `events.pulse.discoveryLockTimeoutMs` independently tunes discovery-leader failover;
-handler locks continue using `events.pulse.lockTimeoutMs`.
-
-<Warning>
-  Pulse no longer supports `events.pulse.changeStreams`. Event discovery always uses polling.
-  Remove the legacy field before deploying this configuration; Echoes fails during
-  startup if the field is still present, including when its value is `"disabled"`.
-</Warning>
-
-### 2. Switch publishers
-
-Once every listener is running the dual-consumer configuration, change only `publishTo`:
-
-```typescript
-events: {
-  pulse: {
-    connectionString: process.env.MONGO_URL,
-    databaseName: 'events',
-    consumerGroup: 'billing',
-  },
-  consumeFrom: ['kafka', 'pulse'],
-  publishTo: 'pulse',
-}
-```
-
-This can be rolled out gradually. Old application instances continue publishing to Kafka and new
-instances publish to Pulse; the listener fleet consumes both.
-
-For a controlled switch, `publishTo` can also come from an environment flag:
-
-```typescript
-const publishTo = process.env.ECHOES_PUBLISH_TO === 'pulse' ? 'pulse' : 'kafka'
-```
-
-### 3. Remove Kafka consumption
-
-After every publisher uses Pulse and Kafka has no pending events for the service, stop consuming
-from Kafka:
-
-```typescript
-events: {
-  pulse: {
-    connectionString: process.env.MONGO_URL,
-    databaseName: 'events',
-    consumerGroup: 'billing',
-  },
-  consumeFrom: ['pulse'],
-  publishTo: 'pulse',
-}
-```
-
-The legacy `client`, `consumer`, and `producer` options can then be removed from that application.
-If only Pulse is configured, Echoes defaults both consumption and publishing to Pulse.
-
-<Warning>
-  Echoes never publishes the same call to both transports. During a rolling publisher deployment,
-  Kafka and Pulse form two independent delivery streams, so they do not provide a shared global
-  sequence. Use a coordinated publisher cutover after draining Kafka when cross-transport ordering
-  matters.
-</Warning>
-
-Pulse is an optional peer dependency and is loaded only when configured. Applications that stay on
-Kafka do not need to install or initialize it.
+Pulse is loaded only when `events.pulse` is configured, so a service that only uses synchronous requests
+never loads the MongoDB driver.
 
 ## Error Handling
 

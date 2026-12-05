@@ -1,0 +1,21 @@
+{
+  "object": "{\"name\":\"Pulse\",\"count\":3,\"ok\":true,\"nothing\":null,\"nested\":{\"list\":[1,\"two\",false]}}",
+  "strings": "{\"html\":\"\\u003C\\u002Fscript\\u003E\\u003Cb\\u003E&\\u003C\\u002Fb\\u003E\",\"quotes\":\"say \\\"hi\\\" \\\\ back\",\"whitespace\":\"line\\nbreak\\ttab\\r\\u0001\\u001f\",\"unicode\":\"ñandú 漢字 😀 \\u2028\\u2029\"}",
+  "numbers": "{\"integer\":42,\"negative\":-7,\"float\":1.5,\"tiny\":1e-7,\"small\":0.000001,\"huge\":1e+21,\"big\":123456789012345680000,\"long\":9007199254740991,\"sum\":0.30000000000000004,\"infinity\":Infinity,\"negativeInfinity\":-Infinity,\"notANumber\":null}",
+  "dates": "{\"at\":new Date(\"2026-08-04T12:00:00.123Z\"),\"list\":[new Date(\"1970-01-01T00:00:00.000Z\"),new Date(\"1969-12-31T23:59:59.999Z\")]}",
+  "regexps": "{\"flags\":new RegExp(\"echoes\", \"giu\"),\"slash\":new RegExp(\"a\\\\\\u002Fb\\u003Cc\\u003E\", \"\"),\"plain\":new RegExp(\"x\", \"\")}",
+  "undefinedValues": "{\"missing\":undefined,\"list\":[1,undefined,3]}",
+  "map": "new Map([[\"a\",1],[\"b\",new Date(\"1970-01-01T00:00:01.000Z\")]])",
+  "objectKeyMap": "new Map([[{\"key\":1},\"value\"]])",
+  "set": "new Set([1,\"two\",undefined])",
+  "url": "{\"url\":new URL(\"https:\\u002F\\u002Forionjs.com\\u002Fdocs?x=1&y=%3C\\u002F\")}",
+  "bigint": "{\"small\":BigInt(\"42\"),\"huge\":BigInt(\"123456789012345678901234567890\")}",
+  "sparse": "{\"sparse\":Array.prototype.slice.call({\"0\":\"first\",\"2\":undefined,\"length\":4})}",
+  "binary": "{\"buffer\":{\"type\":\"Buffer\",\"data\":[0,127,255]},\"typed\":{\"0\":1,\"1\":65535}}",
+  "model": "{\"model\":{\"_id\":\"m1\",\"status\":\"ready\"}}",
+  "topLevelUndefined": "undefined",
+  "topLevelString": "\"hello \\u003C\\u002Fworld\\u003E\"",
+  "topLevelNumber": "-12.5",
+  "topLevelNull": "null",
+  "emptyContainers": "{\"object\":{},\"array\":[]}"
+}

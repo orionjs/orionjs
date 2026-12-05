@@ -1,0 +1,52 @@
+---
+title: 'Orion v5: Rust becomes the host'
+description: 'Run your Orionjs app behind a Rust process and move routes, jobs and echoes to Rust one at a time'
+---
+
+Orion 4.6 let you call Rust from JavaScript. v5 turns it around: a Rust binary runs your app.
+
+It owns the public port, the job scheduler and the event consumers. Routes, jobs and echoes you
+declare in Rust run in Rust. Everything else goes to your Orionjs app, which keeps running in Node
+behind a private unix socket. Moving a controller to Rust is a local change: write it in Rust, and
+Node stops receiving it.
+
+## Why the host has to be Rust
+
+When Node is the host, every request, job and event passes through its event loop first, and that
+stays the ceiling no matter how much work you move out of it. With Rust in front, the code you
+migrate never touches Node.
+
+On `examples/backend-base`, measured with `ab` (keep-alive, 50 connections):
+
+| | Requests/s | p99 | Memory |
+| --- | --- | --- | --- |
+| A Mongo-backed route in Orionjs | 9,869 | 8 ms | 279 MB |
+| The same route in Rust | 39,492 | 2 ms | 18 MB (host) |
+| A route proxied to Node through the host | 8,271 | 12 ms | |
+
+The Rust number is probably limited by `ab` itself. The proxy costs routes still in Node about 12%,
+which is what you pay until you move them.
+
+## Whole flows, not function calls
+
+Rust doesn't call your JS services. The idea is to move complete flows: a route, the job it
+schedules and the event that job publishes. Until a piece moves, the host hands it to Node:
+
+- **HTTP:** unmatched requests are proxied to the app.
+- **Jobs:** the host claims every job with the `@orion-js/dogs` protocol, runs Rust jobs and sends
+  the rest to the app, which runs them with all their JS options.
+- **Echoes:** the host consumes Pulse with a Rust port of `@orion-js/pulse`, runs Rust echoes and
+  delivers the rest to the app. Request echoes not in Rust are proxied.
+
+Everything uses the same MongoDB collections and wire formats as v4, so v4 workers and v5 hosts can
+share jobs and consumer groups while you deploy.
+
+## Kafka is gone
+
+Echoes events now run only on Pulse, which needs nothing but MongoDB. If you still use Kafka, move
+to Pulse first; the [v5 guide](/guides/v5) has the config change.
+
+## Try it
+
+The [v5 guide](/guides/v5) shows how to add the host to your app. `examples/backend-base` has a
+flow that crosses both languages four times and end-to-end tests that run the real binary.

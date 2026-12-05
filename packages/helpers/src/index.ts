@@ -1,26 +1,26 @@
-import sleep from './sleep'
-import hashObject from './hashObject'
-import generateId from './generateId'
 import createMap from './createMap'
 import createMapArray from './createMapArray'
+import generateId from './generateId'
+import hashObject from './hashObject'
+import sleep from './sleep'
 
 export * from './clone'
 
+import type {OrionErrorInformation} from './Errors'
 // Import all error-related exports from the Errors module
 import {
+  isOrionError,
+  isPermissionsError,
+  isUserError,
   OrionError,
   PermissionsError,
   UserError,
-  isOrionError,
-  isUserError,
-  isPermissionsError,
 } from './Errors'
-import type {OrionErrorInformation} from './Errors'
 
 export * from './composeMiddlewares'
-export * from './retries'
 export * from './generateUUID'
 export * from './normalize'
+export * from './retries'
 export * from './searchTokens'
 export * from './shortenMongoId'
 export {
@@ -41,3 +41,4 @@ export {
 }
 
 export type {OrionErrorInformation}
+export * from './host'
