@@ -3,7 +3,8 @@
 //! - a failed field is `null`, or the closest nullable field or list item above it is, or all
 //!   of `data` (`async-graphql` leaves the failed field out);
 //! - required variables are checked after validation and before anything runs (`async-graphql`
-//!   finds a missing one when it reaches it, after earlier mutation fields ran).
+//!   finds a missing one when it reaches it, after earlier mutation fields ran);
+//! - a mutation stops at the first root field that fails without a `null`.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -12,10 +13,7 @@ use async_graphql::extensions::{
     NextValidation, ResolveInfo,
 };
 use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition};
-use async_graphql::{Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
-
-/// Marks responses of schemas built with the extension.
-pub(crate) const MARKER: &str = "orionrsGraphql";
+use async_graphql::{QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
 
 /// The extension [`crate::schema`] adds. Add it yourself with
 /// `Schema::build(...).extension(orionrs_graphql::Apollo)` to build the schema another way.
@@ -36,12 +34,14 @@ struct ApolloExtension {
 #[derive(Default)]
 struct State {
     operation_name: Option<String>,
-    document: Option<ExecutableDocument>,
-    variables: Variables,
+    /// Required variables the request doesn't set, answered once the document validates.
+    missing_variables: Vec<ServerError>,
     /// Errors of failed fields, which this extension answers as `null` instead of failing them.
     errors: Vec<ServerError>,
     /// Paths of non-null fields and list items that failed, for the field above to handle.
     failed: Vec<Vec<String>>,
+    /// Paths answered `null`, set again once async-graphql merges fields selected twice.
+    nulled: Vec<Vec<String>>,
 }
 
 impl ApolloExtension {
@@ -58,8 +58,9 @@ impl Extension for ApolloExtension {
         request: Request,
         next: NextPrepareRequest<'_>,
     ) -> ServerResult<Request> {
+        let request = next.run(ctx, request).await?;
         self.state().operation_name.clone_from(&request.operation_name);
-        next.run(ctx, request).await
+        Ok(request)
     }
 
     async fn parse_query(
@@ -71,8 +72,9 @@ impl Extension for ApolloExtension {
     ) -> ServerResult<ExecutableDocument> {
         let document = next.run(ctx, query, variables).await?;
         let mut state = self.state();
-        state.document = Some(document.clone());
-        state.variables = variables.clone();
+        if let Some(operation) = get_operation(&document, state.operation_name.as_deref()) {
+            state.missing_variables = get_missing_variables(operation, variables);
+        }
         Ok(document)
     }
 
@@ -82,9 +84,7 @@ impl Extension for ApolloExtension {
         next: NextValidation<'_>,
     ) -> Result<ValidationResult, Vec<ServerError>> {
         let result = next.run(ctx).await?;
-        let state = self.state();
-        let operation = state.document.as_ref().and_then(|document| get_operation(document, state.operation_name.as_deref()));
-        let missing = operation.map(|operation| get_missing_variables(operation, &state.variables)).unwrap_or_default();
+        let missing = std::mem::take(&mut self.state().missing_variables);
         if missing.is_empty() { Ok(result) } else { Err(missing) }
     }
 
@@ -95,7 +95,9 @@ impl Extension for ApolloExtension {
         if state.failed.iter().any(|path| path.len() == 1) {
             response.data = Value::Null;
         }
-        response.extensions.insert(MARKER.into(), Value::Boolean(true));
+        for path in &state.nulled {
+            set_null(&mut response.data, path);
+        }
         response
     }
 
@@ -107,9 +109,14 @@ impl Extension for ApolloExtension {
     ) -> ServerResult<Option<Value>> {
         let path = info.path_node.to_string_vec();
         let return_type = info.return_type;
+        let is_list_item = matches!(info.path_node.segment, QueryPathSegment::Index(_));
+        // Like graphql-js, a mutation stops at the first root field that fails without a null.
+        if path.len() == 1 && self.state().failed.iter().any(|failed| failed.len() == 1) {
+            return Ok(Some(Value::Null));
+        }
         let result = next.run(ctx, info).await;
         let mut state = self.state();
-        let (mut value, mut failed) = match result {
+        let (value, mut failed) = match result {
             Ok(value) => (value, false),
             Err(error) => {
                 state.errors.push(error);
@@ -117,15 +124,12 @@ impl Extension for ApolloExtension {
             }
         };
         let failed_children = take_failed_children(&mut state.failed, &path);
-        let is_list_item = path.last().is_some_and(|segment| segment.bytes().all(|byte| byte.is_ascii_digit()));
         if !failed_children.is_empty() {
-            match (&mut value, list_item_is_nullable(return_type)) {
-                (Some(Value::List(items)), Some(true)) if !is_list_item => {
-                    for child in failed_children {
-                        if let Some(item) = child.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
-                            *item = Value::Null;
-                        }
-                    }
+            match (&value, list_item_is_nullable(return_type)) {
+                // Failed items of a list of nullable items are null; the list stays.
+                (Some(Value::List(_)), Some(true)) => {
+                    let items = failed_children.into_iter().map(|child| [path.as_slice(), &[child]].concat());
+                    state.nulled.extend(items);
                 }
                 _ => failed = true,
             }
@@ -136,9 +140,39 @@ impl Extension for ApolloExtension {
         // A list item's nullability is its list's: the field above decides.
         if is_list_item || return_type.ends_with('!') {
             state.failed.push(path);
+        } else {
+            state.nulled.push(path);
         }
         // `Some`: list items must have a value.
         Ok(Some(Value::Null))
+    }
+}
+
+/// Sets `null` at `path` in `data`, if it is still there.
+fn set_null(data: &mut Value, path: &[String]) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let mut current = data;
+    for segment in parents {
+        let next = match current {
+            Value::Object(fields) => fields.get_mut(segment.as_str()),
+            Value::List(items) => segment.parse::<usize>().ok().and_then(|index| items.get_mut(index)),
+            _ => None,
+        };
+        let Some(next) = next else { return };
+        current = next;
+    }
+    match current {
+        Value::Object(fields) => {
+            if let Some(value) = fields.get_mut(last.as_str()) {
+                *value = Value::Null;
+            }
+        }
+        Value::List(items) => {
+            if let Some(item) = last.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
+                *item = Value::Null;
+            }
+        }
+        _ => {}
     }
 }
 

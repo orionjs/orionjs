@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::GraphQLRequest;
 use crate::errors::format_resolver_error;
-use crate::extension::{MARKER, get_operation};
+use crate::extension::get_operation;
 
 /// An Apollo error answered before running the operation.
 pub(crate) fn bad_request(status: StatusCode, message: &str) -> Response {
@@ -55,9 +55,6 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
     if !kinds.is_empty() && !kinds.contains(&ErrorKind::Execution) {
         return request_errors(response.errors, &kinds);
     }
-    if response.extensions.remove(MARKER).is_none() {
-        warn_without_extension();
-    }
     for error in &mut response.errors {
         format_resolver_error(error);
     }
@@ -65,20 +62,8 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
     if !response.errors.is_empty() {
         body.insert("errors".into(), serde_json::to_value(&response.errors).unwrap_or_default());
     }
-    if !response.extensions.is_empty() {
-        body.insert("extensions".into(), serde_json::to_value(&response.extensions).unwrap_or_default());
-    }
     body.insert("data".into(), response.data.into_json().unwrap_or_default());
     json_response(StatusCode::OK, &body)
-}
-
-fn warn_without_extension() {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(
-            "The GraphQL schema doesn't have the orionrs_graphql::Apollo extension: failed fields and missing variables won't be answered like Apollo. Build it with orionrs_graphql::schema"
-        );
-    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +111,8 @@ fn classify(error: &ServerError, document: &ExecutableDocument) -> ErrorKind {
 
 /// The answer to an operation that didn't run.
 fn request_errors(errors: Vec<ServerError>, kinds: &[ErrorKind]) -> Response {
-    if kinds.contains(&ErrorKind::BadInput) {
+    // An invalid document is answered as such even when a variable is wrong too.
+    if kinds.iter().all(|kind| *kind == ErrorKind::BadInput) {
         return operation_errors(StatusCode::OK, errors, "BAD_USER_INPUT");
     }
     let code = kinds

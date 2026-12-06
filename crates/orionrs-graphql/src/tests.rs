@@ -63,6 +63,14 @@ impl ExamplesQuery {
         Some(vec![Some(Example), Some(Example)])
     }
 
+    async fn maybe(&self) -> Option<Example> {
+        Some(Example)
+    }
+
+    async fn matrix(&self) -> Vec<Vec<Option<Example>>> {
+        vec![vec![Some(Example), Some(Example)]]
+    }
+
     async fn sum(&self, input: SumInput) -> i32 {
         input.values.iter().sum()
     }
@@ -103,6 +111,10 @@ struct Mutation;
 
 #[Object]
 impl Mutation {
+    async fn fail(&self) -> Result<i32, Error> {
+        Err(Error::user("failed", "Failed"))
+    }
+
     async fn write(&self, value: Option<i32>) -> Option<i32> {
         WRITES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         value
@@ -316,6 +328,16 @@ async fn sets_null_on_the_closest_nullable_field() {
     let (_, body) = query("{ examples { ... on Example { label } } }").await;
     assert_eq!(body["data"], json!({"examples": [{"label": null}, {"label": null}]}));
     assert_eq!(body["errors"][1]["path"], json!(["examples", 1, "label"]));
+
+    // Fields selected twice are merged; a null of one selection wins, in any order.
+    for query_text in ["{ maybe { name } maybe { id } }", "{ maybe { id } maybe { name } }"] {
+        let (_, body) = query(query_text).await;
+        assert_eq!(body["data"], json!({"maybe": null}));
+    }
+    let (_, body) = query("{ examples { name } examples { id } }").await;
+    assert_eq!(body["data"], json!({"examples": [null, null]}));
+    let (_, body) = query("{ matrix { id } }").await;
+    assert_eq!(body["data"], json!({"matrix": [[null, null]]}));
 }
 
 #[tokio::test]
@@ -338,6 +360,15 @@ async fn checks_variables_before_running_mutations() {
 
     let sibling = json!({"query": "query($value: Int!) { sum(input: {values: [$value, \"x\"]}) }", "variables": {"value": 1}});
     let (status, body) = post(sibling).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
+
+    let before = WRITES.load(std::sync::atomic::Ordering::SeqCst);
+    let (_, body) = post(json!({"query": "mutation { fail write(value: 1) }"})).await;
+    assert_eq!(body["data"], Value::Null);
+    assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), before, "a mutation stops at a failed non-null field");
+
+    let both = json!({"query": "query($value: Int!) { count(value: $value) missing }", "variables": {"value": "x"}});
+    let (status, body) = post(both).await;
     assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
 
     let invalid = json!({"query": "query($value: Int!) { missing }"});

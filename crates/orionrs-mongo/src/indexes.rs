@@ -91,8 +91,14 @@ async fn create_or_replace_index<T: Send + Sync>(collection: &Collection<T>, ind
     let Some(name) = get_conflicting_index(&error, &index) else { return Err(error) };
     let existing: Vec<IndexModel> = collection.list_indexes().await?.try_collect().await?;
     let is_named = |existing: &IndexModel| existing.options.as_ref().and_then(|options| options.name.as_deref()) == Some(&name);
+    // An equivalent index with another name and other options: the only index with these keys.
+    let same_keys = || {
+        let mut matches = existing.iter().filter(|existing| existing.keys == index.keys);
+        matches.next().filter(|_| matches.next().is_none()).cloned()
+    };
     // Only an index this collection has, which can be restored, is dropped.
-    let Some(old) = existing.into_iter().find(is_named) else { return Err(error) };
+    let Some(old) = existing.iter().find(|existing| is_named(existing)).cloned().or_else(same_keys) else { return Err(error) };
+    let name = old.options.as_ref().and_then(|options| options.name.clone()).unwrap_or(name);
     tracing::info!(collection = collection.name(), index = name, "Will delete index to create the new version");
     collection.drop_index(&name).await?;
     if let Err(error) = collection.create_index(index).await {
@@ -159,6 +165,14 @@ mod tests {
         let unique = IndexOptions::builder().unique(true).build();
         ensure_indexes(&codes, [IndexModel::builder().keys(doc! {"code": 1}).options(unique).build()]).await;
         assert!(codes.list_index_names().await.unwrap().contains(&"code_1".to_string()));
+
+        // An equivalent index with another name and other options is replaced.
+        let ttl = |seconds| IndexOptions::builder().expire_after(std::time::Duration::from_secs(seconds));
+        let legacy = ttl(10).name("legacy".to_string()).build();
+        codes.create_index(IndexModel::builder().keys(doc! {"other": 1}).options(legacy).build()).await.unwrap();
+        ensure_indexes(&codes, [IndexModel::builder().keys(doc! {"other": 1}).options(ttl(20).build()).build()]).await;
+        let names = codes.list_index_names().await.unwrap();
+        assert!(names.contains(&"other_1".to_string()) && !names.contains(&"legacy".to_string()), "{names:?}");
         db.drop().await.unwrap();
     }
 }

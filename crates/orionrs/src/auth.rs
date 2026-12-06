@@ -107,7 +107,6 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
-                    tracing::error!(error, "Skipping a JWT key that can't be used");
                     invalid_key = Some(error);
                     continue;
                 }
@@ -126,7 +125,10 @@ impl JwtConfig {
 }
 
 fn hs256_key(secret: &[u8]) -> Result<DecodingKey, String> {
-    DecodingKey::from_secret(secret).map_err(|error| error.to_string())
+    DecodingKey::from_secret(secret).map_err(|error| {
+        tracing::error!(%error, "The JWT secret can't be used: tokens this key would verify are refused");
+        error.to_string()
+    })
 }
 
 fn invalid_token(error: &jsonwebtoken::errors::Error) -> Error {

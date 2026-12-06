@@ -64,7 +64,7 @@
 //! ```
 //!
 //! Like Apollo Server in production, disable introspection with
-//! `Schema::build(...).disable_introspection()` when `NODE_ENV` is `production`.
+//! `orionrs_graphql::schema(...).disable_introspection()` when `NODE_ENV` is `production`.
 
 mod date;
 mod errors;
