@@ -122,7 +122,8 @@ restarts both.
 
 Rust routes are plain [axum](https://docs.rs/axum) routes. Unmatched paths—and unmatched HTTP
 methods on a path handled by Rust—are forwarded to the Orionjs app, so you can move `GET /items` to
-Rust while `POST /items` stays in JS.
+Rust while `POST /items` stays in JS. WebSocket upgrades (`Connection: upgrade`) are forwarded too,
+and the host tunnels the connection both ways.
 
 The prelude's `Json`, `Path`, and `Query` are axum's extractors with Orionjs errors: a body, path,
 or query string that doesn't match its type answers `400` with a `UserError` (`invalidJson`,
@@ -366,6 +367,92 @@ Use the same `consumerGroup` as the app. The requests password is read from `ech
 `ECHOES_PASSWORD` (or set explicitly with `.password(...)`), and the handler path defaults to
 `/echoes-services` (override with `.handler_path(...)`). For batch consumers matching
 `createEchoBatchEvent` in JS, use `.batch_event(batch_size, EventOptions::default(), handler)`.
+
+### GraphQL
+
+`@orion-js/graphql` keeps running in the app. The host forwards `/graphql` to it, and since
+`orionrs` 5.0.3 it also tunnels WebSockets, so subscriptions on `/subscriptions` work unchanged.
+
+A GraphQL schema can't be split by resolver between Rust and JS, so resolvers you write in Rust go in
+their own schema on their own path. Use [async-graphql](https://docs.rs/async-graphql), the
+standard GraphQL crate for axum. Clients send those operations to that path. With Apollo Client,
+that's a `split` link that picks the endpoint by operation.
+
+```toml
+# server/Cargo.toml
+[dependencies]
+async-graphql = "7.2"
+async-graphql-axum = "7.2"
+```
+
+```rust
+use async_graphql::{Context, EmptyMutation, EmptySubscription, ErrorExtensions, Object, Schema};
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use orionrs::prelude::*;
+use serde::Deserialize;
+
+#[derive(Clone, Deserialize)]
+struct Claims {
+    sub: String,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn me(&self, context: &Context<'_>) -> async_graphql::Result<String> {
+        let claims = context
+            .data_opt::<Claims>()
+            .ok_or_else(|| graphql_error(Error::auth("Not logged in")))?;
+        Ok(claims.sub.clone())
+    }
+}
+
+type RustSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+
+/// An orionrs `Error` as a GraphQL error with the extensions `@orion-js/graphql` sends.
+fn graphql_error(error: Error) -> async_graphql::Error {
+    let (_, body) = error.into_status_and_body();
+    let message = body["message"].as_str().unwrap_or_default().to_owned();
+    async_graphql::Error::new(message).extend_with(|_, extensions| {
+        let is_internal = body["error"] == 500;
+        extensions.set("isOrionError", !is_internal);
+        extensions.set("isValidationError", body["error"] == "validationError");
+        if is_internal {
+            extensions.set("code", "INTERNAL_SERVER_ERROR");
+            extensions.set("hash", body["hash"].as_str().unwrap_or_default());
+        } else {
+            extensions.set("code", body["error"].as_str().unwrap_or_default());
+            extensions.set("info", async_graphql::Value::from_json(body.clone()).unwrap_or_default());
+        }
+    })
+}
+
+async fn graphql(
+    State(schema): State<RustSchema>,
+    jwt: Option<Jwt<Claims>>,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    let mut request = request.into_inner();
+    if let Some(Jwt(claims)) = jwt {
+        request = request.data(claims);
+    }
+    schema.execute(request).await.into()
+}
+
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+App::new().routes(Router::new().route("/graphql-rs", post(graphql)).with_state(schema)) // ...
+```
+
+- **Errors:** return them through a helper like `graphql_error`. `async-graphql` turns any error
+  into a GraphQL error with its `Display` text, so an `Error::internal` passed with `?` would send
+  its message to the client. `Error::into_status_and_body` gives the same body as the HTTP
+  response and logs the error the same way. An internal error reaches the client only as
+  `Internal server error` and its hash.
+- **Viewer:** `Option<Jwt<Claims>>` validates the token like a Rust route, and the claims become
+  request data for the resolvers.
+- **Types:** the Rust schema doesn't share types with the app's schema. Keep the types both
+  schemas return in sync.
 
 ## A full example
 

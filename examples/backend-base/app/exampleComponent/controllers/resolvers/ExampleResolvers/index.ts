@@ -4,6 +4,7 @@ import {schemaWithName} from '@orion-js/schema'
 import {Inject} from '@orion-js/services'
 import {ExampleSchema} from 'app/exampleComponent/schemas/ExampleSchema'
 import {ExampleService} from 'app/exampleComponent/services/ExampleService'
+import ExampleSubscriptions from '../../subscriptions/ExampleSubscriptions'
 
 const ExampleParams = schemaWithName('ExampleParams', {
   exampleId: {type: typedId('ex')},
@@ -13,6 +14,9 @@ const ExampleParams = schemaWithName('ExampleParams', {
 export default class ExampleResolvers {
   @Inject(() => ExampleService)
   private exampleService!: ExampleService
+
+  @Inject(() => ExampleSubscriptions)
+  private subscriptions!: ExampleSubscriptions
 
   @Query()
   example = createQuery({
@@ -37,6 +41,7 @@ export default class ExampleResolvers {
     returns: 'string',
     resolve: async () => {
       await this.exampleService.makeExample()
+      await this.subscriptions.exampleCreated.publish({}, 'Created example')
       return 'Created example'
     },
   })

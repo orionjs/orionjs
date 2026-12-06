@@ -83,9 +83,12 @@ fn get_error_hash(message: &str) -> String {
     })
 }
 
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let (status, body) = match self {
+impl Error {
+    /// The status and JSON body clients get, like `@orion-js/http`, logging the error as
+    /// [`IntoResponse`] does. Internal messages stay in the log: the body only has their hash.
+    /// Use it to answer the same error over another protocol, such as GraphQL.
+    pub fn into_status_and_body(self) -> (StatusCode, Value) {
+        match self {
             Self::User { code, message, extra } => {
                 tracing::error!(code, message, "UserError");
                 let mut body = json!({"error": code, "message": message});
@@ -114,7 +117,13 @@ impl IntoResponse for Error {
                     json!({"error": 500, "message": "Internal server error", "hash": hash}),
                 )
             }
-        };
+        }
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let (status, body) = self.into_status_and_body();
         (status, Json(body)).into_response()
     }
 }
@@ -130,5 +139,13 @@ mod tests {
 
         let io: Result<(), std::io::Error> = Err(std::io::Error::other("disk"));
         assert!(matches!(io.internal(), Err(Error::Internal(message)) if message == "disk"));
+    }
+
+    #[test]
+    fn keeps_internal_messages_out_of_the_body() {
+        let (status, body) = Error::internal("password=hunter2").into_status_and_body();
+        assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["message"], "Internal server error");
+        assert!(!body.to_string().contains("hunter2"));
     }
 }
