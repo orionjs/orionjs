@@ -1,0 +1,33 @@
+[package]
+name = "orionrs-graphql"
+description = "GraphQL for orionrs on async-graphql, answered like @orion-js/graphql (Apollo Server): Orionjs errors, CSRF prevention, status codes and the AutoForm params query"
+version.workspace = true
+edition.workspace = true
+# async-graphql 7.2 needs Rust 1.89.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["orionjs", "graphql", "axum", "apollo"]
+categories = ["web-programming::http-server"]
+
+[dependencies]
+async-graphql = { version = "7.2", default-features = false }
+async-graphql-value = "7.2"
+axum.workspace = true
+orionrs-core.workspace = true
+orionrs-mongo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.10"
+time = { version = "0.3", features = ["parsing"] }
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+orionrs = { path = "../orionrs", version = "5.0.4" }
+tokio = { workspace = true, features = ["macros", "rt"] }
+tower.workspace = true
+
+[lints]
+workspace = true

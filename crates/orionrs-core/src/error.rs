@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -124,7 +123,7 @@ impl Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let (status, body) = self.into_status_and_body();
-        (status, Json(body)).into_response()
+        crate::json_response(status, &body)
     }
 }
 
@@ -147,5 +146,12 @@ mod tests {
         assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body["message"], "Internal server error");
         assert!(!body.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn answers_json_like_express() {
+        use axum::response::IntoResponse;
+        let response = Error::user("notFound", "Not found").into_response();
+        assert_eq!(response.headers()["content-type"], "application/json; charset=utf-8");
     }
 }

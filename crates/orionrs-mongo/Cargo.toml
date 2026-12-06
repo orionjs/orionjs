@@ -11,16 +11,19 @@ keywords = ["orionjs", "mongodb", "id"]
 categories = ["database"]
 
 [dependencies]
+futures-util = "0.3"
 mongodb.workspace = true
 orionrs-env.workspace = true
 rand.workspace = true
 serde.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 thiserror.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

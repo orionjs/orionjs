@@ -9,11 +9,10 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::Response;
 use axum::routing::post;
 use hmac::{Hmac, Mac};
-use orionrs_core::Error;
-use serde::Deserialize;
+use orionrs_core::{Error, json_response};
 use serde_json::{Value, json};
 use sha1::Sha1;
 
@@ -30,17 +29,24 @@ pub(crate) struct RequestsState {
     pub node: Option<Arc<dyn NodeHost>>,
 }
 
-#[derive(Deserialize)]
-struct EchoesRequest {
-    body: RequestBody,
-    signature: Option<String>,
+/// The fields of a request body. Read loosely, like the JS receiver, which checks the signature
+/// before looking at the rest.
+struct EchoesRequest<'a> {
+    method: Option<&'a str>,
+    serialized_params: Option<&'a Value>,
+    signature: Option<&'a str>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestBody {
-    method: String,
-    serialized_params: Option<String>,
+impl<'a> EchoesRequest<'a> {
+    fn read(value: &'a Value) -> Self {
+        let body = value.get("body");
+        let text = |value: Option<&'a Value>| value.and_then(Value::as_str);
+        Self {
+            method: text(body.and_then(|body| body.get("method"))),
+            serialized_params: body.and_then(|body| body.get("serializedParams")),
+            signature: text(value.get("signature")),
+        }
+    }
 }
 
 /// `hex(HMAC-SHA1(password, ""))`. Echoes has always signed an empty payload, so this is
@@ -68,31 +74,36 @@ pub(crate) fn router(path: &str, state: Arc<RequestsState>) -> Router {
 async fn receive(State(state): State<Arc<RequestsState>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "request entity too large"})))
-            .into_response();
+        return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"error": "request entity too large"}));
     };
-    let parsed = serde_json::from_slice::<EchoesRequest>(&bytes).ok();
-    let echo = parsed.as_ref().and_then(|request| state.echoes.get(&request.body.method));
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    let request = parsed.as_ref().map(EchoesRequest::read);
+    let echo = request.as_ref().and_then(|request| state.echoes.get(request.method?));
     if echo.is_none()
         && let Some(node) = &state.node
     {
         return node.forward(Request::from_parts(parts, Body::from(bytes))).await;
     }
-    let Some(request) = parsed else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid echoes request"}))).into_response();
+    let Some(request) = request else {
+        return json_response(StatusCode::BAD_REQUEST, &json!({"error": "Invalid echoes request"}));
     };
-    Json(answer(&state, request, echo.cloned()).await).into_response()
+    json_response(StatusCode::OK, &answer(&state, &request, echo.cloned()).await)
 }
 
-async fn answer(state: &RequestsState, request: EchoesRequest, echo: Option<RequestFn>) -> Value {
-    if !signatures_match(&state.signature, request.signature.as_deref()) {
+async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option<RequestFn>) -> Value {
+    if !signatures_match(&state.signature, request.signature) {
         return plain_error("Echoes invalid signature");
     }
-    let method = request.body.method;
     let Some(echo) = echo else {
+        let method = request.method.unwrap_or("undefined");
         return plain_error(&format!("Echo named {method} not found in this service"));
     };
-    let Ok(params) = request.body.serialized_params.as_deref().map(js::parse).transpose() else {
+    let params = match request.serialized_params {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(serialized)) => js::parse(serialized).map(Some).map_err(drop),
+        Some(_) => Err(()),
+    };
+    let Ok(params) = params else {
         return plain_error("Error deserializing echo message");
     };
     match echo(params).await {

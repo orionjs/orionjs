@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["packages", "examples"]
 
 [workspace.package]
-version = "5.0.3"
+version = "5.0.4"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -13,12 +13,13 @@ repository = "https://github.com/orionjs/orionjs"
 homepage = "https://orionjs.com"
 
 [workspace.dependencies]
-orionrs-core = { path = "crates/orionrs-core", version = "5.0.3" }
-orionrs-echoes = { path = "crates/orionrs-echoes", version = "5.0.3" }
-orionrs-env = { path = "crates/orionrs-env", version = "5.0.3" }
-orionrs-jobs = { path = "crates/orionrs-jobs", version = "5.0.3" }
-orionrs-mongo = { path = "crates/orionrs-mongo", version = "5.0.3" }
-orionrs-pulse = { path = "crates/orionrs-pulse", version = "5.0.3" }
+orionrs-core = { path = "crates/orionrs-core", version = "5.0.4" }
+orionrs-echoes = { path = "crates/orionrs-echoes", version = "5.0.4" }
+orionrs-env = { path = "crates/orionrs-env", version = "5.0.4" }
+orionrs-graphql = { path = "crates/orionrs-graphql", version = "5.0.4" }
+orionrs-jobs = { path = "crates/orionrs-jobs", version = "5.0.4" }
+orionrs-mongo = { path = "crates/orionrs-mongo", version = "5.0.4" }
+orionrs-pulse = { path = "crates/orionrs-pulse", version = "5.0.4" }
 aes-gcm = "0.10"
 axum = "0.8.3"
 base64 = "0.22"
@@ -27,7 +28,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 hyperlocal = "0.9"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 libc = "0.2"
 mongodb = "3"
 rand = "0.9"

@@ -1,4 +1,5 @@
-//! axum's `Json`, `Path` and `Query`, but a request they can't read is answered with an
+//! axum's `Json`, `Path` and `Query`, plus [`QsQuery`] for Express' nested query strings, but a
+//! request they can't read is answered with an
 //! Orionjs `UserError` (400 `{error, message, extra: {reason}}`) instead of axum's plain-text
 //! rejection. The reason can quote what the client sent, so it goes in `extra`, which isn't
 //! logged. Rejections axum counts as server errors (a route that doesn't match its extractor)
@@ -10,6 +11,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::Error;
@@ -67,9 +69,10 @@ where
     }
 }
 
+/// `application/json; charset=utf-8`, like `res.json()` in Express.
 impl<T: Serialize> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
-        axum::Json(self.0).into_response()
+        crate::json_response(StatusCode::OK, &self.0)
     }
 }
 
@@ -127,6 +130,43 @@ where
     }
 }
 
+/// The query string parsed the way Express parses it by default (the `qs` package): nested keys
+/// (`filter[status]=active`, also with encoded brackets), `+` as a space, lists (`ids[]=1&ids[]=2`, `ids[0]=1` or `ids=1&ids=2`) and up to 5
+/// levels deep. A query string that doesn't match `T` is a `UserError` with code
+/// `invalidQuery`.
+///
+/// ```
+/// #[derive(serde::Deserialize)]
+/// struct Filter {
+///     status: Option<String>,
+///     ids: Vec<String>,
+/// }
+///
+/// #[derive(serde::Deserialize)]
+/// struct Search {
+///     filter: Filter,
+/// }
+///
+/// async fn search(orionrs_core::extract::QsQuery(search): orionrs_core::extract::QsQuery<Search>) {
+///     // GET /search?filter[status]=active&filter[ids][]=a&filter[ids][]=b
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QsQuery<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for QsQuery<T> {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Error> {
+        let query = parts.uri.query().unwrap_or_default();
+        serde_qs::Config::new()
+            .use_form_encoding(true)
+            .deserialize_str(query)
+            .map(Self)
+            .map_err(|error| rejection_error("invalidQuery", "Invalid query string", StatusCode::BAD_REQUEST, error.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;
@@ -138,7 +178,7 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use super::{Json, Path, Query};
+    use super::{Json, Path, QsQuery, Query};
 
     #[derive(Deserialize)]
     struct Input {
@@ -211,6 +251,40 @@ mod tests {
         assert_eq!(response.await.unwrap().status(), StatusCode::OK);
 
         let response = app.oneshot(axum::http::Request::get("/?page=x").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "invalidQuery");
+    }
+
+    #[tokio::test]
+    async fn answers_json_like_express() {
+        let app = Router::new().route("/", axum::routing::get(|| async { Json(json!({"a": 1})) }));
+        let response = app.oneshot(axum::http::Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn reads_nested_query_strings_like_express() {
+        #[derive(Deserialize)]
+        struct Filter {
+            status: String,
+            ids: Vec<u32>,
+        }
+        #[derive(Deserialize)]
+        struct Search {
+            filter: Filter,
+            tags: Vec<String>,
+        }
+        let app = Router::new().route("/", axum::routing::get(|QsQuery(search): QsQuery<Search>| async move {
+            format!("{} {:?} {:?}", search.filter.status, search.filter.ids, search.tags)
+        }));
+        let get = |uri: &str| axum::http::Request::get(uri).body(Body::empty()).unwrap();
+
+        let response = app.clone().oneshot(get("/?filter%5Bstatus%5D=a+b&filter[ids][]=1&filter[ids][]=2&tags=x&tags=y")).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, r#"a b [1, 2] ["x", "y"]"#);
+
+        let response = app.oneshot(get("/?filter[status]=a&filter[ids][]=x")).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "invalidQuery");
