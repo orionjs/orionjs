@@ -9,6 +9,8 @@
 //!   the same topic wins.
 //! - **Requests** (`POST /echoes-services`) run here when the method is a Rust echo and are
 //!   forwarded to the app otherwise. Same signature, wire format and answers as JS.
+//! - **Calls to other services** go through a [`Requester`] (`request()` in JS), with the
+//!   same password and the URLs of [`Echoes::service`].
 //!
 //! ```no_run
 //! # async fn run(db: orionrs_pulse::mongodb::Database, node: Option<orionrs_core::node::NodeClient>) -> orionrs_core::Result<()> {
@@ -56,6 +58,7 @@ mod events;
 pub mod js;
 mod node;
 mod publisher;
+mod requester;
 mod requests;
 
 use std::collections::{BTreeMap, HashSet};
@@ -72,6 +75,7 @@ use tokio::task::JoinHandle;
 pub use echo::{BatchItem, EchoEvent, EchoRequest, EventContext, EventOptions, OrUndefined};
 pub use orionrs_pulse;
 pub use publisher::Publisher;
+pub use requester::Requester;
 
 use echo::{EventEcho, EventHandler, RequestFn};
 use node::NodeHost;
@@ -86,7 +90,9 @@ pub struct Echoes {
     requests: BTreeMap<String, RequestFn>,
     password: Option<String>,
     handler_path: String,
+    services: BTreeMap<String, String>,
     publisher: Publisher,
+    requester: Requester,
     layers: Vec<RouterLayer>,
 }
 
@@ -117,7 +123,9 @@ impl Echoes {
             requests: BTreeMap::new(),
             password: None,
             handler_path: DEFAULT_HANDLER_PATH.to_string(),
+            services: BTreeMap::new(),
             publisher: Publisher::default(),
+            requester: Requester::default(),
             layers: Vec::new(),
         }
     }
@@ -150,8 +158,8 @@ impl Echoes {
         self
     }
 
-    /// The shared secret of echoes requests. Defaults to `echoes_password` / `ECHOES_PASSWORD`
-    /// from the process or the Orionjs env file.
+    /// The shared secret of echoes requests, received and sent. Defaults to `echoes_password` /
+    /// `ECHOES_PASSWORD` from the process or the Orionjs env file.
     pub fn password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
         self
@@ -160,6 +168,13 @@ impl Echoes {
     /// Defaults to `/echoes-services`.
     pub fn handler_path(mut self, path: impl Into<String>) -> Self {
         self.handler_path = path.into();
+        self
+    }
+
+    /// The echoes URL of a service the [`Requester`] calls, with its handler path
+    /// (`http://users:3000/echoes-services`), like `requests.services` in JS.
+    pub fn service(mut self, name: impl Into<String>, url: impl Into<String>) -> Self {
+        self.services.insert(name.into(), url.into());
         self
     }
 
@@ -222,6 +237,11 @@ impl Echoes {
         self.publisher.clone()
     }
 
+    /// Calls the request echoes of other services once echoes started. Clone it freely.
+    pub fn requester(&self) -> Requester {
+        self.requester.clone()
+    }
+
     /// Connects Pulse and starts consuming the Rust echoes and, with `node`, the app's.
     /// The router answers echoes requests at the handler path.
     pub async fn start(self, node: Option<NodeClient>) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
@@ -234,6 +254,7 @@ impl Echoes {
         node: Option<Arc<dyn NodeHost>>,
     ) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
         let signature = requests::get_signature(&self.password.unwrap_or_else(default_password));
+        self.requester.set(signature.clone(), self.services)?;
         let state = requests::RequestsState { echoes: self.requests, signature, node: node.clone() };
         let mut router = requests::router(&self.handler_path, Arc::new(state));
         for layer in self.layers {
@@ -260,7 +281,7 @@ impl Echoes {
                 events::NodeEvents::new(pulse.clone(), node, self.handler_path, rust_topics, self.defaults);
             tokio::spawn(node_events.watch())
         });
-        Ok((router, EchoesHandle { pulse, watcher, publisher: self.publisher }))
+        Ok((router, EchoesHandle { pulse, watcher, publisher: self.publisher, requester: self.requester }))
     }
 }
 
@@ -285,6 +306,7 @@ pub struct EchoesHandle {
     pulse: Option<Pulse>,
     watcher: Option<JoinHandle<()>>,
     publisher: Publisher,
+    requester: Requester,
 }
 
 impl std::fmt::Debug for EchoesHandle {
@@ -296,6 +318,10 @@ impl std::fmt::Debug for EchoesHandle {
 impl EchoesHandle {
     pub fn publisher(&self) -> Publisher {
         self.publisher.clone()
+    }
+
+    pub fn requester(&self) -> Requester {
+        self.requester.clone()
     }
 
     /// Stops consuming, waits for the running handlers and releases the Pulse leases.
