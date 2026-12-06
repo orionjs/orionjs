@@ -109,8 +109,9 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
-                    // Only when the subscriber takes this event (with its fields), so a check before
-                    // logging is set up, or while it's filtered out, doesn't use up the log.
+                    // A precheck on the event's metadata (level, target and fields), so a check before
+                    // logging is set up, or while an `EnvFilter` drops it, doesn't use up the log. A
+                    // filter on the exact callsite or on the event itself may still use it up.
                     if tracing::event_enabled!(tracing::Level::ERROR, error, message) {
                         key.logged.call_once(|| tracing::error!(error, "A JWT key can't be used: it refuses every token"));
                     }
