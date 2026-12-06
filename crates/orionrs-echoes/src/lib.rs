@@ -87,7 +87,10 @@ pub struct Echoes {
     password: Option<String>,
     handler_path: String,
     publisher: Publisher,
+    layers: Vec<RouterLayer>,
 }
+
+type RouterLayer = Box<dyn FnOnce(axum::Router) -> axum::Router + Send + Sync>;
 
 impl std::fmt::Debug for Echoes {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -115,7 +118,23 @@ impl Echoes {
             password: None,
             handler_path: DEFAULT_HANDLER_PATH.to_string(),
             publisher: Publisher::default(),
+            layers: Vec::new(),
         }
+    }
+
+    /// A middleware for the echoes requests only (`POST /echoes-services`), like a guard that
+    /// refuses requests from outside the private network. Like `Router::route_layer`, the last
+    /// one added runs first.
+    pub fn layer<L>(mut self, layer: L) -> Self
+    where
+        L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
+        L::Service: tower::Service<axum::extract::Request> + Clone + Send + Sync + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Response: axum::response::IntoResponse + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Error: Into<std::convert::Infallible> + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Future: Send + 'static,
+    {
+        self.layers.push(Box::new(move |router: axum::Router| router.route_layer(layer)));
+        self
     }
 
     /// The Pulse connection. Without it there are no events (only requests).
@@ -216,7 +235,10 @@ impl Echoes {
     ) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
         let signature = requests::get_signature(&self.password.unwrap_or_else(default_password));
         let state = requests::RequestsState { echoes: self.requests, signature, node: node.clone() };
-        let router = requests::router(&self.handler_path, Arc::new(state));
+        let mut router = requests::router(&self.handler_path, Arc::new(state));
+        for layer in self.layers {
+            router = layer(router);
+        }
 
         let pulse = match self.pulse {
             Some(options) => Some(Pulse::connect(options).await.internal()?),

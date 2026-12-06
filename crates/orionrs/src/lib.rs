@@ -107,6 +107,7 @@ pub struct App {
     echoes: Option<Echoes>,
     layers: Vec<RouterLayer>,
     express: bool,
+    fallback: Option<axum::routing::MethodRouter>,
 }
 
 impl std::fmt::Debug for App {
@@ -182,11 +183,28 @@ impl App {
     }
 
     /// Express behaviors for the Rust routes, for clients of a service that ran on Express:
-    /// a path with a trailing slash matches its route (`/items/` is `/items`), and a request no
-    /// route answers gets Express' 404 page (`Cannot GET /path`) instead of axum's empty 404
-    /// or 405. With an Orionjs app, those still go to the app, which answers them as it did.
+    ///
+    /// - a path matches its route with or without one trailing slash (`/items/` is `/items`)
+    ///   and without regard to case (`/Items/AbC` is `/items/{id}`, with `id` = `AbC`). Declare
+    ///   routes in lowercase;
+    /// - a request no route answers gets Express' 404 page (`Cannot GET /path`) instead of
+    ///   axum's empty 404 or 405.
+    ///
+    /// With an Orionjs app or [`App::fallback`], those requests go there instead.
     pub fn express_compat(mut self) -> Self {
         self.express = true;
+        self
+    }
+
+    /// What answers the requests no route does (after the retries of
+    /// [`App::express_compat`]), instead of the Orionjs app or a 404. Use it for catch-all
+    /// paths, like a short link at `/{identifier}`, so `/health-check/` still reaches its route.
+    pub fn fallback<H, T>(mut self, handler: H) -> Self
+    where
+        H: axum::handler::Handler<T, ()>,
+        T: 'static,
+    {
+        self.fallback = Some(axum::routing::any(handler));
         self
     }
 
@@ -232,7 +250,8 @@ impl App {
             router = router.merge(echoes_router);
         }
         let jwt = self.jwt.or_else(|| JwtConfig::from_env(env()));
-        let router = build_router(router, RouterOptions { jwt, node: client, layers: self.layers, express: self.express });
+        let fallbacks = fallback::Fallbacks { node: client, handler: self.fallback, express: self.express };
+        let router = build_router(router, RouterOptions { jwt, fallbacks, layers: self.layers });
         tracing::info!(port, "Orionjs host listening");
 
         let (reason_tx, reason_rx) = tokio::sync::oneshot::channel();
@@ -298,13 +317,12 @@ impl Controllers {
 
 struct RouterOptions {
     jwt: Option<JwtConfig>,
-    node: Option<NodeClient>,
+    fallbacks: fallback::Fallbacks,
     layers: Vec<RouterLayer>,
-    express: bool,
 }
 
 fn build_router(rust_routes: Router, options: RouterOptions) -> Router {
-    let mut router = fallback::with_fallback(rust_routes, options.node, options.express);
+    let mut router = fallback::with_fallback(rust_routes, options.fallbacks);
     for layer in options.layers {
         router = layer(router);
     }
@@ -389,9 +407,8 @@ mod tests {
             .express_compat();
         let options = RouterOptions {
             jwt: Some(JwtConfig::hs256("secret").header("x-orion-jwt")),
-            node: None,
+            fallbacks: super::fallback::Fallbacks { node: None, handler: app.fallback, express: app.express },
             layers: app.layers,
-            express: app.express,
         };
         let router = build_router(app.router, options);
         let call = async |uri: &str, token: Option<&str>| {

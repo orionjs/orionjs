@@ -47,6 +47,14 @@ impl ExamplesQuery {
         date
     }
 
+    async fn forbidden(&self) -> Result<Option<String>, Error> {
+        Err(Error::permissions("read"))
+    }
+
+    async fn labeled(&self) -> Result<Option<String>, Error> {
+        Err(Error::validation_with_labels([("url", "required")], [("url", "URL a donde apunta")]))
+    }
+
     async fn leaky(&self) -> Result<Option<String>, Error> {
         Err(Error::internal("Failed to parse mongodb://admin:hunter2@db"))
     }
@@ -290,7 +298,7 @@ async fn describes_resolvers_for_autoform() {
     assert_eq!(body["errors"][0]["extensions"]["code"], "notFound");
     assert_eq!(body["errors"][0]["message"], "Mutation named \"other\" not found");
     let (_, body) = query("{ params { name } }").await;
-    assert_eq!(body["errors"][0]["message"], "Validation Error: {mutation: required, name: required}");
+    assert_eq!(body["errors"][0]["message"], "Validation Error: {name: required, mutation: required}");
     let (_, body) = query("{ params(name: \"params\", mutation: false) { result } }").await;
     assert_eq!(body["data"]["params"]["result"], "ResolverParams");
 }
@@ -396,6 +404,33 @@ async fn refuses_what_apollo_refuses_over_get() {
 
     let (status, body) = send(get("GET", "/graphql?query=mutation%20%7B%20write%20%7D&operationName=Other")).await;
     assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("OPERATION_RESOLUTION_FAILURE")));
+}
+
+#[tokio::test]
+async fn describes_invalid_variables_like_graphql_js() {
+    let request = json!({"query": "query($date: Date!) { date(date: $date) }", "variables": {"date": "x"}});
+    let (status, body) = post(request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["errors"][0],
+        json!({
+            "message": "Variable \"$date\" got invalid value \"x\"; DateTime cannot represent an invalid date-time-string x.",
+            "locations": [{"line": 1, "column": 7}],
+            "extensions": {"code": "BAD_USER_INPUT"},
+        })
+    );
+}
+
+#[tokio::test]
+async fn answers_permissions_errors_and_labels_like_orionjs() {
+    let (_, body) = query("{ forbidden labeled }").await;
+    assert_eq!(body["errors"][0]["message"], "Client is not allowed to perform this action [read]");
+    assert_eq!(
+        body["errors"][0]["extensions"]["info"],
+        json!({"error": "PermissionsError", "message": "Client is not allowed to perform this action [read]", "type": "read"})
+    );
+    assert_eq!(body["errors"][0]["extensions"]["code"], "PermissionsError");
+    assert_eq!(body["errors"][1]["extensions"]["info"]["labels"], json!({"url": "URL a donde apunta"}));
 }
 
 #[tokio::test]

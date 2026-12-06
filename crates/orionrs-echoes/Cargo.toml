@@ -23,11 +23,11 @@ serde_json.workspace = true
 sha1 = "0.10"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tower.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "process"] }
-tower.workspace = true
 
 [lints]
 workspace = true

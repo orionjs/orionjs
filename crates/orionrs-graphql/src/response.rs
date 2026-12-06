@@ -2,7 +2,7 @@
 
 use async_graphql::parser::types::{ExecutableDocument, OperationType, Selection, SelectionSet};
 use async_graphql::parser::{Pos, parse_query};
-use async_graphql::{Executor, ServerError};
+use async_graphql::{Executor, ServerError, Variables};
 use async_graphql_value::Value as InputValue;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
@@ -50,10 +50,12 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
         response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
         return response;
     }
+    let variables = request.variables.clone();
     let mut response = executor.execute(request).await;
     let kinds: Vec<ErrorKind> = response.errors.iter().map(|error| classify(error, &document)).collect();
     if !kinds.is_empty() && !kinds.contains(&ErrorKind::Execution) {
-        return request_errors(response.errors, &kinds);
+        let errors = response.errors.into_iter().map(|error| describe_variable_error(error, &document, &variables));
+        return request_errors(errors.collect(), &kinds);
     }
     for error in &mut response.errors {
         format_resolver_error(error);
@@ -110,6 +112,33 @@ fn classify(error: &ServerError, document: &ExecutableDocument) -> ErrorKind {
 }
 
 /// The answer to an operation that didn't run.
+/// graphql-js' message for a variable a scalar can't parse, at the variable's definition:
+/// `Variable "$date" got invalid value "x"; DateTime cannot represent…`. `async-graphql` says
+/// `Failed to parse "Date": …` where the variable is used.
+fn describe_variable_error(error: ServerError, document: &ExecutableDocument, variables: &Variables) -> ServerError {
+    let Some(reason) = error.message.strip_prefix("Failed to parse ").and_then(|rest| rest.split_once("\": ")) else {
+        return error;
+    };
+    let mut sets: Vec<&SelectionSet> =
+        document.operations.iter().map(|(_, operation)| &operation.node.selection_set.node).collect();
+    sets.extend(document.fragments.values().map(|fragment| &fragment.node.selection_set.node));
+    let name = error.locations.iter().find_map(|location| {
+        sets.iter().find_map(|set| match find_argument(set, *location, None)? {
+            InputValue::Variable(name) => Some(name.clone()),
+            _ => None,
+        })
+    });
+    let Some(name) = name else { return error };
+    let definition = document
+        .operations
+        .iter()
+        .find_map(|(_, operation)| operation.node.variable_definitions.iter().find(|definition| definition.node.name.node == name));
+    let Some(definition) = definition else { return error };
+    let value = variables.get(&name).cloned().and_then(|value| value.into_json().ok()).unwrap_or_default();
+    let message = format!("Variable \"${name}\" got invalid value {value}; {}", reason.1);
+    ServerError::new(message, Some(definition.pos))
+}
+
 fn request_errors(errors: Vec<ServerError>, kinds: &[ErrorKind]) -> Response {
     // An invalid document is answered as such even when a variable is wrong too.
     if kinds.iter().all(|kind| *kind == ErrorKind::BadInput) {

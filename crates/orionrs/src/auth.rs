@@ -37,6 +37,8 @@ struct JwtKey {
     /// A key that can't be built (an empty HMAC secret) rejects every token.
     key: Result<DecodingKey, String>,
     validation: Validation,
+    /// Put before the messages of the tokens this key refuses (`JWT Session Error: `).
+    error_prefix: String,
     /// Logs the key's error the first time a token reaches it, once logging is set up.
     logged: std::sync::Once,
 }
@@ -59,12 +61,23 @@ impl JwtConfig {
     }
 
     fn from_key(key: Result<DecodingKey, String>, validation: Validation) -> Self {
-        Self { keys: vec![Arc::new(JwtKey { key, validation, logged: std::sync::Once::new() })], header: None }
+        Self { keys: vec![Arc::new(JwtKey::new(key, validation))], header: None }
     }
 
     /// Another key, tried after the previous ones for the algorithms its `validation` accepts.
     pub fn key(mut self, key: DecodingKey, validation: Validation) -> Self {
-        self.keys.push(Arc::new(JwtKey { key: Ok(key), validation, logged: std::sync::Once::new() }));
+        self.keys.push(Arc::new(JwtKey::new(Ok(key), validation)));
+        self
+    }
+
+    /// Put before the 401 message of tokens the last key added refuses, as some apps do for
+    /// one kind of token: `.error_prefix("JWT Session Error: ")` answers
+    /// `JWT Session Error: jwt expired`.
+    pub fn error_prefix(mut self, prefix: impl Into<String>) -> Self {
+        if let Some(key) = self.keys.pop() {
+            let key = Arc::try_unwrap(key).unwrap_or_else(|key| JwtKey::new(key.key.clone(), key.validation.clone()));
+            self.keys.push(Arc::new(JwtKey { error_prefix: prefix.into(), ..key }));
+        }
         self
     }
 
@@ -102,7 +115,7 @@ impl JwtConfig {
 
     /// The verified claims of a token.
     pub fn decode<C: DeserializeOwned>(&self, token: &str) -> Result<C, Error> {
-        let algorithm = decode_header(token).map_err(|error| invalid_token(&error))?.alg;
+        let algorithm = decode_header(token).map_err(|error| invalid_token(&error, ""))?.alg;
         let mut last_error = None;
         let mut invalid_key = None;
         for key in self.keys.iter().filter(|key| key.validation.algorithms.contains(&algorithm)) {
@@ -121,23 +134,46 @@ impl JwtConfig {
             };
             match decode::<C>(token, decoding_key, &key.validation) {
                 Ok(data) => return Ok(data.claims),
-                Err(error) => last_error = Some(error),
+                Err(error) => last_error = Some((error, key.error_prefix.as_str())),
             }
         }
         match (last_error, invalid_key) {
-            (Some(error), _) => Err(invalid_token(&error)),
+            (Some((error, prefix)), _) => Err(invalid_token(&error, prefix)),
             (None, Some(error)) => Err(Error::internal(format!("Invalid JWT key: {error}"))),
-            (None, None) => Err(Error::auth("Invalid token: InvalidAlgorithm")),
+            (None, None) => Err(Error::auth("invalid algorithm")),
         }
     }
 }
 
-fn hs256_key(secret: &[u8]) -> Result<DecodingKey, String> {
-    DecodingKey::from_secret(secret).map_err(|error| error.to_string())
+impl JwtKey {
+    fn new(key: Result<DecodingKey, String>, validation: Validation) -> Self {
+        Self { key, validation, error_prefix: String::new(), logged: std::sync::Once::new() }
+    }
 }
 
-fn invalid_token(error: &jsonwebtoken::errors::Error) -> Error {
-    Error::auth(format!("Invalid token: {error}"))
+/// An empty secret would verify tokens signed with an empty secret.
+fn hs256_key(secret: &[u8]) -> Result<DecodingKey, String> {
+    if secret.is_empty() {
+        return Err("the HMAC secret is empty".into());
+    }
+    Ok(DecodingKey::from_secret(secret))
+}
+
+/// A 401 with the message of the Node `jsonwebtoken` package, which clients may look for
+/// (`jwt expired`).
+fn invalid_token(error: &jsonwebtoken::errors::Error, prefix: &str) -> Error {
+    use jsonwebtoken::errors::ErrorKind;
+    let message = match error.kind() {
+        ErrorKind::ExpiredSignature => "jwt expired",
+        ErrorKind::ImmatureSignature => "jwt not active",
+        ErrorKind::InvalidSignature => "invalid signature",
+        ErrorKind::InvalidAlgorithm | ErrorKind::MissingAlgorithm => "invalid algorithm",
+        ErrorKind::InvalidIssuer => "jwt issuer invalid",
+        ErrorKind::InvalidAudience => "jwt audience invalid",
+        ErrorKind::InvalidSubject => "jwt subject invalid",
+        _ => "jwt malformed",
+    };
+    Error::auth(format!("{prefix}{message}"))
 }
 
 fn strip_bearer(value: &str) -> Option<&str> {
@@ -200,7 +236,7 @@ mod tests {
     }
 
     fn hs256(secret: &str, claims: &Claims) -> String {
-        encode(&Header::new(Algorithm::HS256), claims, &EncodingKey::from_secret(secret.as_bytes()).unwrap())
+        encode(&Header::new(Algorithm::HS256), claims, &EncodingKey::from_secret(secret.as_bytes()))
             .unwrap()
     }
 
@@ -227,7 +263,7 @@ mod tests {
     fn tries_each_key_of_the_token_algorithm() {
         let mut services = Validation::new(Algorithm::HS256);
         services.set_issuer(&["services"]);
-        let config = JwtConfig::hs256("sessions").key(DecodingKey::from_secret(b"services").unwrap(), services);
+        let config = JwtConfig::hs256("sessions").key(DecodingKey::from_secret(b"services"), services);
 
         let session = hs256("sessions", &claims(None));
         let service = hs256("services", &claims(Some("services")));
@@ -235,15 +271,19 @@ mod tests {
         assert_eq!(config.decode::<Claims>(&service).unwrap(), claims(Some("services")));
 
         let forged = hs256("other", &claims(Some("services")));
-        assert!(matches!(config.decode::<Claims>(&forged), Err(Error::Auth(message)) if message.contains("InvalidSignature")));
-        let rs256 = JwtConfig::new(DecodingKey::from_secret(b"x").unwrap(), Validation::new(Algorithm::RS256));
-        assert!(matches!(rs256.decode::<Claims>(&session), Err(Error::Auth(message)) if message.contains("InvalidAlgorithm")));
+        assert!(matches!(config.decode::<Claims>(&forged), Err(Error::Auth(message)) if message == "invalid signature"));
+        let rs256 = JwtConfig::new(DecodingKey::from_secret(b"x"), Validation::new(Algorithm::RS256));
+        assert!(matches!(rs256.decode::<Claims>(&session), Err(Error::Auth(message)) if message == "invalid algorithm"));
     }
 
     /// A 1024-bit key, like the local keys of some Orionjs apps. jsonwebtoken with `ring`
-    /// rejected these as `InvalidSignature`.
+    /// rejected these as `InvalidSignature`, and jsonwebtoken 12 (`rsa` 0.10) rejects 1023-bit
+    /// ones.
     const RSA_1024_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDFBCwHGXIVizn6tJWD3KyvhK4C\nijxOMj0/emGGIONGVeBk9U1eZltItfF0YhDopYaxrYHhBrErngHr5wj/DomQI6WL\n9vsjQqfx+6Rv9wyGuwwtHTgHMoOPZ998HniujmbMv0UOYQZiUcBVr6r+zzXj0+XX\njti8EZGVBCDmfgxhuwIDAQAB\n-----END PUBLIC KEY-----";
     const RSA_1024_TOKEN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDB9.v6eEDw-nEZEJ35KoRlIG1joBpI4TbGqTfpcTyut_n-9GQRGnRlvAairCzobwIsisjVv1Ty8HD32via6Kb5sSxvvaAWVRYxwVn1ZuGgDWSvgsJs2im6j4pq_iulrIuUGa0oNeH0ymSTa8mnO_-F301w-laMnWvhevgskxMIkyW48";
+
+    const RSA_1023_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\nMIGeMA0GCSqGSIb3DQEBAQUAA4GMADCBiAKBgHoRcm9YiQNY54OCJ5OYpptpHw/C\ndqU+ZJCX6LHAtDP0xBh3MCSIyw4/ws+shJ3IlW8Sxg8LM5+fFku7ViQkQk5PMTN+\nAQX3+4AcOCAi79cp2xJGIcqeqgtFw+g6JEZVY6GbOLyzORHmt9o5mGqmJ2PiZxF/\n4BaByuHnLBAtvgeDAgMBAAE=\n-----END PUBLIC KEY-----";
+    const RSA_1023_TOKEN: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDB9.Wj-p8wS4TVnUglYvow89CIwGvjvHnir9u0mWqfR7oidwo29bYWtL9ccQfOrft2FlGObNHwS2JumzaEOQ-8mBtGG_nk-qw1vD9W7OVOltbMKlIdbL_TdccQA1Frb26c3ivlVstbLKlfB2ns4Kxm2VwFhQEkN8JupTgd135t4jwwY";
 
     #[derive(Deserialize, Debug, PartialEq)]
     struct Subject {
@@ -252,9 +292,21 @@ mod tests {
 
     #[test]
     fn verifies_tokens_of_small_rsa_keys() {
-        let key = DecodingKey::from_rsa_pem(RSA_1024_PUBLIC_KEY.as_bytes()).unwrap();
-        let config = JwtConfig::new(key, Validation::new(Algorithm::RS256));
-        assert_eq!(config.decode::<Subject>(RSA_1024_TOKEN).unwrap(), Subject { sub: "user-1".into() });
+        for (public_key, token) in [(RSA_1024_PUBLIC_KEY, RSA_1024_TOKEN), (RSA_1023_PUBLIC_KEY, RSA_1023_TOKEN)] {
+            let key = DecodingKey::from_rsa_pem(public_key.as_bytes()).unwrap();
+            let config = JwtConfig::new(key, Validation::new(Algorithm::RS256));
+            assert_eq!(config.decode::<Subject>(token).unwrap(), Subject { sub: "user-1".into() });
+        }
+    }
+
+    #[test]
+    fn answers_with_the_messages_of_node_jsonwebtoken() {
+        let expired = Claims { sub: "user-1".into(), exp: 1, iss: None };
+        let config = JwtConfig::hs256("secret");
+        assert!(matches!(config.decode::<Claims>(&hs256("secret", &expired)), Err(Error::Auth(message)) if message == "jwt expired"));
+        assert!(matches!(config.decode::<Claims>("nope"), Err(Error::Auth(message)) if message == "jwt malformed"));
+        let sessions = config.error_prefix("JWT Session Error: ");
+        assert!(matches!(sessions.decode::<Claims>(&hs256("secret", &expired)), Err(Error::Auth(message)) if message == "JWT Session Error: jwt expired"));
     }
 
     /// Counts the events it receives.
@@ -290,7 +342,7 @@ mod tests {
     fn rejects_every_token_with_an_empty_secret() {
         let token = hs256("secret", &claims(None));
         assert!(matches!(JwtConfig::hs256("").decode::<Claims>(&token), Err(Error::Internal(_))));
-        let config = JwtConfig::hs256("").key(DecodingKey::from_secret(b"secret").unwrap(), Validation::new(Algorithm::HS256));
+        let config = JwtConfig::hs256("").key(DecodingKey::from_secret(b"secret"), Validation::new(Algorithm::HS256));
         assert_eq!(config.decode::<Claims>(&token).unwrap(), claims(None));
     }
 }
