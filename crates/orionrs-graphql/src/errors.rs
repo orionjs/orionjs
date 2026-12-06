@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 
 use async_graphql::{ErrorExtensionValues, ServerError, Value};
 use orionrs_core::Error;
-use serde_json::json;
 use sha1::{Digest, Sha1};
 
 /// What `async-graphql` reports for an execution error: an orionrs [`Error`] passed with `?`
@@ -25,34 +24,15 @@ pub(crate) fn format_resolver_error(error: &mut ServerError) {
 /// `errorHandler` of `@orion-js/graphql` for Orionjs errors. Internal errors keep their message
 /// in the log, like the HTTP answers of orionrs.
 fn orion_error(error: &Error) -> (String, ErrorExtensionValues) {
-    let (message, code, is_validation_error, info) = match error {
-        Error::User { code, message, extra } => {
-            let mut info = json!({"error": code, "message": message});
-            if let Some(extra) = extra {
-                info["extra"] = extra.clone();
-            }
-            (message.clone(), code.as_str(), false, info)
-        }
-        Error::Validation(errors) => {
-            let printable: Vec<String> = errors.iter().map(|(key, value)| format!("{key}: {value}")).collect();
-            let info = json!({
-                "error": "validationError",
-                "message": "Validation Error",
-                "validationErrors": errors,
-                "labels": {},
-            });
-            (format!("Validation Error: {{{}}}", printable.join(", ")), "validationError", true, info)
-        }
-        Error::Auth(message) => {
-            (message.clone(), "AuthError", false, json!({"error": "AuthError", "message": message}))
-        }
-        Error::Internal(message) => return internal_error(message),
+    let (Some(code), Some(info)) = (error.code(), error.info()) else {
+        return internal_error(&error.message());
     };
+    let message = error.message();
     let hash = get_error_hash(&message);
     tracing::warn!(code, message, "Error in resolver");
     let mut extensions = ErrorExtensionValues::default();
     extensions.set("isOrionError", true);
-    extensions.set("isValidationError", is_validation_error);
+    extensions.set("isValidationError", matches!(error, Error::Validation { .. }));
     extensions.set("code", code);
     extensions.set("hash", hash);
     extensions.set("info", Value::from_json(info).unwrap_or(Value::Null));

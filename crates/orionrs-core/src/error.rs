@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use axum::http::StatusCode;
@@ -22,8 +21,13 @@ pub enum Error {
     #[error("{code}: {message}")]
     User { code: String, message: String, extra: Option<Value> },
     /// `ValidationError`: 400 `{error: 'validationError', message, validationErrors, labels}`.
-    #[error("Validation Error: {0:?}")]
-    Validation(BTreeMap<String, String>),
+    /// Keys stay in the order they were added, like the JS object: it shows in the message and
+    /// its hash. `labels` has the labels of the keys with errors.
+    #[error("{}", validation_message(errors))]
+    Validation { errors: Vec<(String, String)>, labels: Vec<(String, String)> },
+    /// `PermissionsError`: 400 `{error: 'PermissionsError', message, type}`.
+    #[error("{message}")]
+    Permissions { kind: String, message: String },
     /// 401 `{error: 'AuthError', message}`.
     #[error("AuthError: {0}")]
     Auth(String),
@@ -42,7 +46,26 @@ impl Error {
     }
 
     pub fn validation<K: Into<String>, V: Into<String>>(errors: impl IntoIterator<Item = (K, V)>) -> Self {
-        Self::Validation(errors.into_iter().map(|(key, value)| (key.into(), value.into())).collect())
+        Self::validation_with_labels(errors, Vec::<(String, String)>::new())
+    }
+
+    /// A validation error with the labels of its fields (`{url: "URL a donde apunta"}`), which
+    /// forms show. Like JS, only the labels of keys with errors are kept.
+    pub fn validation_with_labels<K: Into<String>, V: Into<String>, L: Into<String>, T: Into<String>>(
+        errors: impl IntoIterator<Item = (K, V)>,
+        labels: impl IntoIterator<Item = (L, T)>,
+    ) -> Self {
+        let errors: Vec<(String, String)> = errors.into_iter().map(|(key, value)| (key.into(), value.into())).collect();
+        let mut labels: Vec<(String, String)> = labels.into_iter().map(|(key, label)| (key.into(), label.into())).collect();
+        labels.retain(|(key, _)| errors.iter().any(|(error_key, _)| error_key == key));
+        Self::Validation { errors, labels }
+    }
+
+    /// `new PermissionsError(kind)`: `Client is not allowed to perform this action [kind]`.
+    pub fn permissions(kind: impl Into<String>) -> Self {
+        let kind = kind.into();
+        let message = format!("Client is not allowed to perform this action [{kind}]");
+        Self::Permissions { kind, message }
     }
 
     pub fn auth(message: impl Into<String>) -> Self {
@@ -73,6 +96,65 @@ impl<T, E: std::error::Error + 'static> ResultExt<T> for std::result::Result<T, 
     }
 }
 
+/// `Validation Error: {name: required, mutation: required}`, the JS `ValidationError` message.
+fn validation_message(errors: &[(String, String)]) -> String {
+    let printable: Vec<String> = errors.iter().map(|(key, value)| format!("{key}: {value}")).collect();
+    format!("Validation Error: {{{}}}", printable.join(", "))
+}
+
+fn ordered_object(entries: &[(String, String)]) -> Value {
+    Value::Object(entries.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect())
+}
+
+impl Error {
+    /// The JS `error.message`.
+    pub fn message(&self) -> String {
+        match self {
+            Self::User { message, .. } | Self::Permissions { message, .. } | Self::Auth(message) | Self::Internal(message) => {
+                message.clone()
+            }
+            Self::Validation { errors, .. } => validation_message(errors),
+        }
+    }
+
+    /// The JS `error.code`: `validationError`, `PermissionsError`, `AuthError`, or the user
+    /// error's code. `None` for internal errors.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::User { code, .. } => Some(code),
+            Self::Validation { .. } => Some("validationError"),
+            Self::Permissions { .. } => Some("PermissionsError"),
+            Self::Auth(_) => Some("AuthError"),
+            Self::Internal(_) => None,
+        }
+    }
+
+    /// The JS `error.getInfo()` that clients receive. `None` for internal errors, which have no
+    /// info to send.
+    pub fn info(&self) -> Option<Value> {
+        Some(match self {
+            Self::User { code, message, extra } => {
+                let mut info = json!({"error": code, "message": message});
+                if let Some(extra) = extra {
+                    info["extra"] = extra.clone();
+                }
+                info
+            }
+            Self::Validation { errors, labels } => json!({
+                "error": "validationError",
+                "message": "Validation Error",
+                "validationErrors": ordered_object(errors),
+                "labels": ordered_object(labels),
+            }),
+            Self::Permissions { kind, message } => {
+                json!({"error": "PermissionsError", "message": message, "type": kind})
+            }
+            Self::Auth(message) => json!({"error": "AuthError", "message": message}),
+            Self::Internal(_) => return None,
+        })
+    }
+}
+
 /// First 10 hex chars of the message's sha1, like the JS error handler.
 fn get_error_hash(message: &str) -> String {
     let digest = Sha1::digest(message.as_bytes());
@@ -87,35 +169,20 @@ impl Error {
     /// [`IntoResponse`] does. Internal messages stay in the log: the body only has their hash.
     /// Use it to answer the same error over another protocol, such as GraphQL.
     pub fn into_status_and_body(self) -> (StatusCode, Value) {
+        if let Self::Internal(message) = &self {
+            let hash = get_error_hash(message);
+            tracing::error!(hash, message, "Internal server error");
+            let body = json!({"error": 500, "message": "Internal server error", "hash": hash});
+            return (StatusCode::INTERNAL_SERVER_ERROR, body);
+        }
+        let body = self.info().unwrap_or_default();
         match self {
-            Self::User { code, message, extra } => {
+            Self::Auth(_) => (StatusCode::UNAUTHORIZED, body),
+            Self::User { code, message, .. } => {
                 tracing::error!(code, message, "UserError");
-                let mut body = json!({"error": code, "message": message});
-                if let Some(extra) = extra {
-                    body["extra"] = extra;
-                }
                 (StatusCode::BAD_REQUEST, body)
             }
-            Self::Validation(errors) => (
-                StatusCode::BAD_REQUEST,
-                json!({
-                    "error": "validationError",
-                    "message": "Validation Error",
-                    "validationErrors": errors,
-                    "labels": {},
-                }),
-            ),
-            Self::Auth(message) => {
-                (StatusCode::UNAUTHORIZED, json!({"error": "AuthError", "message": message}))
-            }
-            Self::Internal(message) => {
-                let hash = get_error_hash(&message);
-                tracing::error!(hash, message, "Internal server error");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({"error": 500, "message": "Internal server error", "hash": hash}),
-                )
-            }
+            _ => (StatusCode::BAD_REQUEST, body),
         }
     }
 }
@@ -153,5 +220,24 @@ mod tests {
         use axum::response::IntoResponse;
         let response = Error::user("notFound", "Not found").into_response();
         assert_eq!(response.headers()["content-type"], "application/json; charset=utf-8");
+    }
+
+    #[test]
+    fn answers_validation_and_permissions_errors_like_orionjs() {
+        let error = Error::validation_with_labels([("name", "required"), ("mutation", "required")], [("name", "Name"), ("other", "Other")]);
+        assert_eq!(error.message(), "Validation Error: {name: required, mutation: required}");
+        let (status, body) = error.into_status_and_body();
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body.to_string(),
+            r#"{"error":"validationError","message":"Validation Error","validationErrors":{"name":"required","mutation":"required"},"labels":{"name":"Name"}}"#
+        );
+
+        let (status, body) = Error::permissions("read").into_status_and_body();
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": "PermissionsError", "message": "Client is not allowed to perform this action [read]", "type": "read"})
+        );
     }
 }

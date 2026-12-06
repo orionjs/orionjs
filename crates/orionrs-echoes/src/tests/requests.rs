@@ -148,6 +148,29 @@ async fn answers_json_like_express() {
     assert_eq!(response.headers()["content-type"], "application/json; charset=utf-8");
 }
 
+#[tokio::test]
+async fn runs_its_own_layers() {
+    use axum::response::IntoResponse as _;
+    use tower::ServiceExt as _;
+    let guard = axum::middleware::from_fn(|request: axum::extract::Request, next: axum::middleware::Next| async move {
+        if request.headers().contains_key("x-forwarded-for") {
+            return axum::http::StatusCode::FORBIDDEN.into_response();
+        }
+        next.run(request).await
+    });
+    let (router, _handle) = echoes().layer(guard).start_with(None).await.unwrap();
+    let body = serde_json::to_vec(&request("greet", r#"{"name":"Ada"}"#, SIGNATURE)).unwrap();
+    let call = |forwarded: bool| {
+        let mut request = axum::http::Request::post("/echoes-services").header("content-type", "application/json");
+        if forwarded {
+            request = request.header("x-forwarded-for", "1.2.3.4");
+        }
+        router.clone().oneshot(request.body(axum::body::Body::from(body.clone())).unwrap())
+    };
+    assert_eq!(call(true).await.unwrap().status(), 403);
+    assert_eq!(call(false).await.unwrap().status(), 200);
+}
+
 /// The JS receiver checks the signature before reading the rest of the body.
 #[tokio::test]
 async fn checks_the_signature_before_the_body() {
@@ -180,7 +203,7 @@ async fn answers_user_and_validation_errors_like_js() {
     assert_eq!(
         body,
         json!({
-            "error": "Validation Error: {name: notString, userId: required}",
+            "error": "Validation Error: {userId: required, name: notString}",
             "errorInfo": {
                 "error": "validationError",
                 "message": "Validation Error",

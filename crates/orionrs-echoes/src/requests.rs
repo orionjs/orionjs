@@ -16,7 +16,7 @@ use orionrs_core::{Error, json_response};
 use serde_json::{Value, json};
 use sha1::Sha1;
 
-use crate::echo::{RequestFn, error_message};
+use crate::echo::RequestFn;
 use crate::js;
 use crate::node::NodeHost;
 
@@ -108,7 +108,7 @@ async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option
     };
     match echo(params).await {
         Ok(result) => json!({"result": js::serialize(&result)}),
-        Err(error) => error_response(error),
+        Err(error) => error_response(&error),
     }
 }
 
@@ -118,27 +118,15 @@ fn plain_error(message: &str) -> Value {
 }
 
 /// The JS receiver's error answer for the error a handler threw.
-pub(crate) fn error_response(error: Error) -> Value {
-    let message = error_message(&error);
-    match error {
-        Error::User { code, message, extra } => {
-            let mut info = json!({"error": code, "message": message});
-            if let Some(extra) = extra {
-                info["extra"] = extra;
-            }
-            json!({"error": message, "errorInfo": info, "isValidationError": false, "isUserError": true})
-        }
-        Error::Validation(errors) => json!({
-            "error": message,
-            "errorInfo": {
-                "error": "validationError",
-                "message": "Validation Error",
-                "validationErrors": errors,
-                "labels": {},
-            },
-            "isValidationError": true,
-            "isUserError": false,
-        }),
-        Error::Auth(_) | Error::Internal(_) => plain_error(&message),
+pub(crate) fn error_response(error: &Error) -> Value {
+    let message = error.message();
+    if matches!(error, Error::Auth(_) | Error::Internal(_)) {
+        return plain_error(&message);
     }
+    json!({
+        "error": message,
+        "errorInfo": error.info(),
+        "isValidationError": matches!(error, Error::Validation { .. }),
+        "isUserError": matches!(error, Error::User { .. }),
+    })
 }

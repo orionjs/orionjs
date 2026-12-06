@@ -172,25 +172,15 @@ fn event_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> 
 }
 
 /// The JS error an echoes `Error` corresponds to, as Pulse records it.
-pub(crate) fn handler_error(error: Error) -> HandlerError {
-    match error {
-        Error::User { message, .. } => HandlerError::new("UserError", message),
-        Error::Validation(_) => HandlerError::new("ValidationError", error_message(&error)),
-        Error::Auth(message) => HandlerError::new("AuthError", message),
-        Error::Internal(message) => HandlerError::new("Error", message),
-    }
-}
-
-/// The JS `error.message` of an echoes `Error`.
-pub(crate) fn error_message(error: &Error) -> String {
-    match error {
-        Error::User { message, .. } | Error::Auth(message) | Error::Internal(message) => message.clone(),
-        Error::Validation(errors) => {
-            let printable: Vec<String> =
-                errors.iter().map(|(key, value)| format!("{key}: {value}")).collect();
-            format!("Validation Error: {{{}}}", printable.join(", "))
-        }
-    }
+pub(crate) fn handler_error(error: &Error) -> HandlerError {
+    let name = match *error {
+        Error::User { .. } => "UserError",
+        Error::Validation { .. } => "ValidationError",
+        Error::Permissions { .. } => "PermissionsError",
+        Error::Auth(_) => "AuthError",
+        Error::Internal(_) => "Error",
+    };
+    HandlerError::new(name, error.message())
 }
 
 pub(crate) type HandlerResult = Result<(), HandlerError>;
@@ -219,8 +209,8 @@ where
     Arc::new(move |event: ReceivedEvent| {
         let handler = handler.clone();
         async move {
-            let params = event_params::<P>(&event).map_err(handler_error)?;
-            handler(params, EventContext::from_event(&event)).await.map_err(handler_error)
+            let params = event_params::<P>(&event).map_err(|error| handler_error(&error))?;
+            handler(params, EventContext::from_event(&event)).await.map_err(|error| handler_error(&error))
         }
         .boxed()
     })
@@ -245,8 +235,8 @@ where
                     })
                 })
                 .collect::<Result<Vec<_>, Error>>()
-                .map_err(handler_error)?;
-            handler(items).await.map_err(handler_error)
+                .map_err(|error| handler_error(&error))?;
+            handler(items).await.map_err(|error| handler_error(&error))
         }
         .boxed()
     })

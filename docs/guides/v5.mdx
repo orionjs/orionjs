@@ -170,7 +170,11 @@ async fn get_example(
 
 - `Error::user(code, message)` and `Error::user_with_extra(code, message, extra)` answer `400`
   (`UserError` JSON).
-- `Error::validation(errors)` answers `400` (`ValidationError` JSON).
+- `Error::validation(errors)` answers `400` (`ValidationError` JSON), with the keys in the order
+  given, like the JS object. `Error::validation_with_labels(errors, labels)` also sends the labels
+  of the fields with errors, which forms show.
+- `Error::permissions(kind)` answers `400` (`PermissionsError` JSON:
+  `{error: 'PermissionsError', message: 'Client is not allowed to perform this action [kind]', type: kind}`).
 - `Error::auth(message)` answers `401` (`AuthError` JSON).
 - `Error::internal(message)` and `.internal()` (from `ResultExt`, on any `Result` whose error is a
   `'static` `std::error::Error`) answer `500` with the same 10-character SHA-1 hash as `@orion-js/http`
@@ -184,8 +188,12 @@ invalid tokens still return `401`).
 
 A `JwtConfig` can read the token from another header and verify tokens of several issuers. Each
 token is checked with the keys whose `Validation` accepts its algorithm, in order, and the first
-one that verifies it wins. `orionrs::jsonwebtoken` is the version `orionrs` uses, with pure-Rust
-crypto that also accepts RSA keys smaller than 2048 bits:
+one that verifies it wins. A token that doesn't verify answers `401` with the message of the Node
+`jsonwebtoken` package (`jwt expired`, `invalid signature`, `jwt malformed`, `jwt not active`,
+`invalid algorithm`), which clients may look for. `.error_prefix("JWT Session Error: ")` puts a
+prefix before the messages of the last key added. `orionrs::jsonwebtoken` is the version `orionrs`
+uses (11), with pure-Rust crypto that also accepts RSA keys smaller than 2048 bits, like 1023-bit
+local keys:
 
 ```rust
 use orionrs::jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -194,6 +202,7 @@ let mut services = Validation::new(Algorithm::HS256);
 services.set_issuer(&["services"]);
 let config = JwtConfig::new(DecodingKey::from_secret(echoes_password.as_bytes())?, services)
     .key(DecodingKey::from_rsa_pem(public_key.as_bytes())?, Validation::new(Algorithm::RS256))
+    .error_prefix("JWT Session Error: ")
     .header("x-orion-jwt");
 App::new().jwt(config) // ...
 ```
@@ -229,11 +238,27 @@ App::new()
 ### Express compatibility
 
 A service that ran on Express may have clients that depend on how Express routes. With
-`App::express_compat()`, a path with a trailing slash matches its Rust route (`/items/` is
-`/items`), and a request that no route answers gets Express' 404 page (`Cannot GET /path`) instead
-of axum's empty `404` or `405`. With an Orionjs app those requests still go to the app, which
-answers them as before. Express also matches paths without case sensitivity; axum doesn't, so keep
-the paths clients use.
+`App::express_compat()`, the Rust routes match like Express routes:
+
+- with or without one trailing slash: `/items/` is `/items`, and `/items` is a route declared as
+  `/items/`;
+- without regard to case: `/Items/AbC` runs `/items/{id}` with `id` = `AbC`, since path params
+  keep the request's case. Declare routes in lowercase.
+
+A request that no route answers gets Express' 404 page (`Cannot GET /path`) instead of axum's empty
+`404` or `405`. With an Orionjs app those requests still go to the app, which answers them as
+before.
+
+`App::fallback(handler)` answers the requests no route does, after those retries, instead of the
+app or a 404. Use it for catch-all paths instead of a `/{*path}` route, which would also take
+`/health-check/` before the retries:
+
+```rust
+App::new()
+    .routes(Router::new().route("/health-check", get(health_check)))
+    .fallback(redirect_short_link) // GET /AbC
+    .express_compat() // ...
+```
 
 ### MongoDB and env
 
@@ -453,6 +478,9 @@ publisher.publish(&ExampleCreated { example_id: id }).await?;
 A request echo answers `null` for `None`. To answer `undefined`, like a JS handler that returns
 nothing, use `type Response = orionrs::echoes::OrUndefined<T>`: `OrUndefined(None)` is
 `undefined`.
+
+`Echoes::layer(...)` adds a middleware to the echoes requests only, such as a guard that refuses
+requests from outside the private network.
 
 Use the same `consumerGroup` as the app. The requests password is read from `echoes_password` /
 `ECHOES_PASSWORD` (or set explicitly with `.password(...)`), and the handler path defaults to
