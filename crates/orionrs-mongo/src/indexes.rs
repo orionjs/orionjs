@@ -88,15 +88,15 @@ fn get_index_name(index: &IndexModel) -> String {
 /// one is created again, so the collection doesn't lose it.
 async fn create_or_replace_index<T: Send + Sync>(collection: &Collection<T>, index: IndexModel) -> Result<(), MongoError> {
     let Err(error) = collection.create_index(index.clone()).await else { return Ok(()) };
-    let Some(name) = get_conflicting_index(&error) else { return Err(error) };
+    let Some(name) = get_conflicting_index(&error, &index) else { return Err(error) };
     let existing: Vec<IndexModel> = collection.list_indexes().await?.try_collect().await?;
-    let old = existing.into_iter().find(|existing| existing.options.as_ref().and_then(|options| options.name.as_deref()) == Some(name.as_str()));
+    let is_named = |existing: &IndexModel| existing.options.as_ref().and_then(|options| options.name.as_deref()) == Some(&name);
+    // Only an index this collection has, which can be restored, is dropped.
+    let Some(old) = existing.into_iter().find(is_named) else { return Err(error) };
     tracing::info!(collection = collection.name(), index = name, "Will delete index to create the new version");
     collection.drop_index(&name).await?;
     if let Err(error) = collection.create_index(index).await {
-        if let Some(old) = old
-            && let Err(restore_error) = collection.create_index(old).await
-        {
+        if let Err(restore_error) = collection.create_index(old).await {
             tracing::error!(collection = collection.name(), index = name, %restore_error, "Unable to restore the previous index");
         }
         return Err(error);
@@ -105,18 +105,17 @@ async fn create_or_replace_index<T: Send + Sync>(collection: &Collection<T>, ind
     Ok(())
 }
 
-/// The name of the existing index in the way, from the error message.
-fn get_conflicting_index(error: &MongoError) -> Option<String> {
+/// The name of the existing index in the way: the one in the message when it has another name,
+/// or the requested index's own name when the conflict is over its name.
+fn get_conflicting_index(error: &MongoError, index: &IndexModel) -> Option<String> {
     let ErrorKind::Command(command) = error.kind.as_ref() else { return None };
     if !CONFLICT_CODES.contains(&command.code) {
         return None;
     }
-    if let Some(name) = command.message.strip_prefix("Index already exists with a different name: ") {
-        return Some(name.trim().to_string());
+    match command.message.strip_prefix("Index already exists with a different name: ") {
+        Some(name) => Some(name.to_string()),
+        None => Some(get_index_name(index)),
     }
-    // "Requested index: {..., name: "a"}, existing index: {..., name: "b"}": the last one.
-    let (_, rest) = command.message.rsplit_once("name: \"")?;
-    Some(rest.split('"').next()?.to_string())
 }
 
 #[cfg(test)]

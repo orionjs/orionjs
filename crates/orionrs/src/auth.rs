@@ -107,6 +107,7 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
+                    tracing::error!(error, "Skipping a JWT key that can't be used");
                     invalid_key = Some(error);
                     continue;
                 }

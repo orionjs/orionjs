@@ -55,7 +55,7 @@
 //! }
 //!
 //! # async fn run() -> Result<(), orionrs::StartError> {
-//! let schema = Schema::new(Query, Mutation, EmptySubscription);
+//! let schema = orionrs_graphql::schema(Query, Mutation, EmptySubscription).finish();
 //! App::new()
 //!     .routes(Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema))
 //!     .run()
@@ -68,15 +68,33 @@
 
 mod date;
 mod errors;
-mod nulls;
+mod extension;
 mod params;
 mod request;
 mod response;
 
 pub use date::Date;
+pub use extension::Apollo;
 pub use params::{Params, ParamsQuery, ResolverInfo};
 pub use request::GraphQLRequest;
 pub use response::execute;
+
+use async_graphql::{ObjectType, Schema, SchemaBuilder, SubscriptionType};
+
+/// `Schema::build` with the [`Apollo`] extension, which [`execute`] needs to answer failed fields
+/// and missing variables like Apollo.
+pub fn schema<Query, Mutation, Subscription>(
+    query: Query,
+    mutation: Mutation,
+    subscription: Subscription,
+) -> SchemaBuilder<Query, Mutation, Subscription>
+where
+    Query: ObjectType + 'static,
+    Mutation: ObjectType + 'static,
+    Subscription: SubscriptionType + 'static,
+{
+    Schema::build(query, mutation, subscription).extension(Apollo)
+}
 
 #[cfg(test)]
 mod tests;

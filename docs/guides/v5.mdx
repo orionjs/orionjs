@@ -481,6 +481,8 @@ orionrs-graphql = "5"
 
 ```rust
 use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema};
+// orionrs_graphql::schema is Schema::build with the extension that answers failed fields and
+// missing variables like Apollo.
 use orionrs::prelude::*;
 use orionrs_graphql::{Date, GraphQLRequest, Params, ParamsQuery, ResolverInfo};
 use serde::Deserialize;
@@ -535,7 +537,7 @@ let params = Params::new().resolver(ResolverInfo::mutation(
     "createExample",
     serde_json::json!({"name": {"type": "string", "label": "Name", "__graphQLType": "String"}}),
 ));
-let schema = Schema::build(Query::default(), Mutation, EmptySubscription).data(params).finish();
+let schema = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscription).data(params).finish();
 App::new().routes(Router::new().route("/graphql-rs", get(graphql).post(graphql)).with_state(schema)) // ...
 ```
 

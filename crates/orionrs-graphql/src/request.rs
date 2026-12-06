@@ -127,7 +127,7 @@ fn build(
         ));
     };
     let mut request = async_graphql::Request::new(query);
-    if let Some(name) = operation_name.filter(|name| !name.is_empty()) {
+    if let Some(name) = operation_name {
         request = request.operation_name(name);
     }
     if let Some(variables) = variables {
@@ -155,6 +155,5 @@ fn is_json(headers: &HeaderMap) -> bool {
 /// The media type, without parameters.
 fn content_type(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
-    let essence = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    (!essence.is_empty()).then_some(essence)
+    Some(value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
 }

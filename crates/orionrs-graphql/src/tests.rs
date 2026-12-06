@@ -59,6 +59,10 @@ impl ExamplesQuery {
         Example
     }
 
+    async fn examples(&self) -> Option<Vec<Option<Example>>> {
+        Some(vec![Some(Example), Some(Example)])
+    }
+
     async fn sum(&self, input: SumInput) -> i32 {
         input.values.iter().sum()
     }
@@ -123,7 +127,7 @@ fn router() -> Router {
         ResolverInfo::mutation("rename", json!({"name": {"type": "string", "__graphQLType": "String"}}))
             .returns("Example", "{ _id name }"),
     );
-    let schema = Schema::build(Query::default(), Mutation, EmptySubscription).data(params).finish();
+    let schema = crate::schema(Query::default(), Mutation, EmptySubscription).data(params).finish();
     Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema)
 }
 
@@ -305,6 +309,13 @@ async fn sets_null_on_the_closest_nullable_field() {
     assert_eq!(body["data"], json!({"hello": "Hello ", "example": {"name": "example", "label": null}}));
     let (_, body) = query("{ hello item: example { name id } }").await;
     assert_eq!(body["data"], Value::Null);
+    let (_, body) = query("{ hello example { label } }").await;
+    assert_eq!(body["data"], json!({"hello": "Hello ", "example": {"label": null}}));
+    let (_, body) = query("{ examples { name id } }").await;
+    assert_eq!(body["data"], json!({"examples": [null, null]}));
+    let (_, body) = query("{ examples { ... on Example { label } } }").await;
+    assert_eq!(body["data"], json!({"examples": [{"label": null}, {"label": null}]}));
+    assert_eq!(body["errors"][1]["path"], json!(["examples", 1, "label"]));
 }
 
 #[tokio::test]
@@ -316,9 +327,22 @@ async fn checks_variables_before_running_mutations() {
     assert_eq!(body["errors"][0]["message"], "Variable \"$name\" of required type \"String!\" was not provided.");
     assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), before);
 
+    let defaulted = json!({"query": "mutation($name: String! = \"a\") { write(value: 1) rename(name: $name) }", "variables": {"name": null}});
+    let (status, body) = post(defaulted).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::OK, &json!("BAD_USER_INPUT")));
+    assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), before);
+
     let nested = json!({"query": "query($value: Int!) { sum(input: {values: [$value]}) }", "variables": {"value": "x"}});
     let (status, body) = post(nested).await;
     assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::OK, &json!("BAD_USER_INPUT")));
+
+    let sibling = json!({"query": "query($value: Int!) { sum(input: {values: [$value, \"x\"]}) }", "variables": {"value": 1}});
+    let (status, body) = post(sibling).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
+
+    let invalid = json!({"query": "query($value: Int!) { missing }"});
+    let (status, body) = post(invalid).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
 }
 
 #[tokio::test]
@@ -334,8 +358,8 @@ async fn refuses_what_apollo_refuses_over_get() {
     let response = router().oneshot(get("HEAD", "/graphql?query=%7B%20hello%20%7D")).await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-    let empty_type = Request::get("/graphql?query=%7B%20hello%20%7D").header("content-type", "").body(Body::empty()).unwrap();
-    assert_eq!(send(empty_type).await.0, StatusCode::BAD_REQUEST);
+    let (status, body) = send(get("GET", "/graphql?query=mutation%20%7B%20write%20%7D&operationName=Other")).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("OPERATION_RESOLUTION_FAILURE")));
 }
 
 #[tokio::test]

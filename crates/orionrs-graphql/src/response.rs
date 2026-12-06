@@ -1,10 +1,8 @@
 //! Runs a request and answers it like Apollo Server 4 in `@orion-js/graphql`.
 
-use async_graphql::parser::types::{
-    DocumentOperations, ExecutableDocument, OperationDefinition, OperationType, Selection, SelectionSet,
-};
+use async_graphql::parser::types::{ExecutableDocument, OperationType, Selection, SelectionSet};
 use async_graphql::parser::{Pos, parse_query};
-use async_graphql::{ObjectType, Schema, ServerError, SubscriptionType, Variables};
+use async_graphql::{Executor, ServerError};
 use async_graphql_value::Value as InputValue;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
@@ -13,14 +11,15 @@ use serde_json::{Map, Value, json};
 
 use crate::GraphQLRequest;
 use crate::errors::format_resolver_error;
-use crate::nulls::{Types, set_nulls};
+use crate::extension::{MARKER, get_operation};
 
 /// An Apollo error answered before running the operation.
 pub(crate) fn bad_request(status: StatusCode, message: &str) -> Response {
     json_response(status, &json!({"errors": [{"message": message, "extensions": {"code": "BAD_REQUEST"}}]}))
 }
 
-/// Runs the request with `schema` and answers like Apollo Server:
+/// Runs the request with `executor`, a schema built with [`crate::schema`], and answers like
+/// Apollo Server:
 ///
 /// - 400 `GRAPHQL_PARSE_FAILED` for a query that doesn't parse and `GRAPHQL_VALIDATION_FAILED`
 ///   for one that doesn't validate;
@@ -35,15 +34,7 @@ pub(crate) fn bad_request(status: StatusCode, message: &str) -> Response {
 /// `hash` and `info`). Any other error returned with `?` (`Error::Internal`, a MongoDB error...)
 /// is logged and reaches the client as `Internal server error` with its hash.
 /// `async_graphql::Error::new(message)` is sent as it is.
-pub async fn execute<Query, Mutation, Subscription>(
-    schema: &Schema<Query, Mutation, Subscription>,
-    request: GraphQLRequest,
-) -> Response
-where
-    Query: ObjectType + 'static,
-    Mutation: ObjectType + 'static,
-    Subscription: SubscriptionType + 'static,
-{
+pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Response {
     let GraphQLRequest { request, is_get } = request;
     let document = match parse_query(&request.query) {
         Ok(document) => document,
@@ -53,70 +44,41 @@ where
         }
     };
     let operation = get_operation(&document, request.operation_name.as_deref());
-    if let Some(operation) = operation {
-        if is_get && operation.ty == OperationType::Mutation {
-            let message = "Can only perform a mutation operation from a POST request.";
-            let mut response = bad_request(StatusCode::METHOD_NOT_ALLOWED, message);
-            response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
-            return response;
-        }
-        // async-graphql only finds these while running, after earlier mutation fields ran.
-        let missing = get_missing_variables(operation, &request.variables);
-        if !missing.is_empty() {
-            return operation_errors(StatusCode::OK, missing, "BAD_USER_INPUT");
-        }
+    if is_get && operation.is_some_and(|operation| operation.ty == OperationType::Mutation) {
+        let message = "Can only perform a mutation operation from a POST request.";
+        let mut response = bad_request(StatusCode::METHOD_NOT_ALLOWED, message);
+        response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
+        return response;
     }
-    let mut response = schema.execute(request).await;
+    let mut response = executor.execute(request).await;
     let kinds: Vec<ErrorKind> = response.errors.iter().map(|error| classify(error, &document)).collect();
     if !kinds.is_empty() && !kinds.contains(&ErrorKind::Execution) {
         return request_errors(response.errors, &kinds);
     }
+    if response.extensions.remove(MARKER).is_none() {
+        warn_without_extension();
+    }
     for error in &mut response.errors {
         format_resolver_error(error);
     }
-    let mut data = response.data.into_json().unwrap_or_default();
     let mut body = Map::new();
     if !response.errors.is_empty() {
-        if data.is_null() {
-            data = Value::Object(Map::new());
-        }
-        let paths: Vec<_> = response.errors.iter().map(|error| error.path.as_slice()).collect();
-        if let (Some(types), Some(operation)) = (Types::from_sdl(&schema.sdl()), operation) {
-            set_nulls(&mut data, &paths, &types, operation, &document);
-        }
         body.insert("errors".into(), serde_json::to_value(&response.errors).unwrap_or_default());
     }
-    body.insert("data".into(), data);
+    if !response.extensions.is_empty() {
+        body.insert("extensions".into(), serde_json::to_value(&response.extensions).unwrap_or_default());
+    }
+    body.insert("data".into(), response.data.into_json().unwrap_or_default());
     json_response(StatusCode::OK, &body)
 }
 
-/// The operation that runs, chosen like the executor chooses it.
-fn get_operation<'a>(document: &'a ExecutableDocument, name: Option<&str>) -> Option<&'a OperationDefinition> {
-    let operation = match (&document.operations, name) {
-        (DocumentOperations::Single(operation), _) => operation,
-        (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name)?,
-        (DocumentOperations::Multiple(operations), None) if operations.len() == 1 => operations.values().next()?,
-        (DocumentOperations::Multiple(_), None) => return None,
-    };
-    Some(&operation.node)
-}
-
-/// Non-null variables without a default that the request doesn't set, with graphql-js' messages.
-fn get_missing_variables(operation: &OperationDefinition, variables: &Variables) -> Vec<ServerError> {
-    operation
-        .variable_definitions
-        .iter()
-        .filter(|definition| !definition.node.var_type.node.nullable && definition.node.default_value.is_none())
-        .filter_map(|definition| {
-            let (name, ty) = (&definition.node.name.node, &definition.node.var_type.node);
-            let message = match variables.get(name) {
-                None => format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
-                Some(async_graphql::Value::Null) => format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
-                Some(_) => return None,
-            };
-            Some(ServerError::new(message, Some(definition.pos)))
-        })
-        .collect()
+fn warn_without_extension() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "The GraphQL schema doesn't have the orionrs_graphql::Apollo extension: failed fields and missing variables won't be answered like Apollo. Build it with orionrs_graphql::schema"
+        );
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,11 +99,18 @@ fn classify(error: &ServerError, document: &ExecutableDocument) -> ErrorKind {
         return ErrorKind::Execution;
     }
     let message = error.message.as_str();
-    if message.starts_with("Variable ") && message.ends_with(" is not defined.") {
+    let is_missing_variable = message.starts_with("Variable \"$")
+        && (message.ends_with(" was not provided.") || message.ends_with(" must not be null."));
+    if is_missing_variable || (message.starts_with("Variable ") && message.ends_with(" is not defined.")) {
         return ErrorKind::BadInput;
     }
-    if message.starts_with("Invalid value for argument") || message.starts_with("Failed to parse ") {
-        if has_variable_at(document, &error.locations) {
+    let argument = match message.strip_prefix("Invalid value for argument \"") {
+        Some(argument) => Some(argument.split('"').next().unwrap_or_default()),
+        None if message.starts_with("Failed to parse ") => Some(""),
+        None => None,
+    };
+    if let Some(argument) = argument {
+        if is_variable_input(document, &error.locations, argument) {
             return ErrorKind::BadInput;
         }
         return ErrorKind::Invalid("GRAPHQL_VALIDATION_FAILED");
@@ -185,24 +154,53 @@ fn operation_errors(status: StatusCode, errors: Vec<ServerError>, code: &str) ->
     json_response(status, &json!({"errors": errors}))
 }
 
-/// Whether one of `locations` is an argument whose value has a variable.
-fn has_variable_at(document: &ExecutableDocument, locations: &[Pos]) -> bool {
+/// Whether the invalid input came in a variable: the value at `path` (`input.values.1`, from the
+/// argument at one of `locations`) is a variable or inside one. Without a path, whether the
+/// argument at the location has a variable.
+fn is_variable_input(document: &ExecutableDocument, locations: &[Pos], path: &str) -> bool {
     let mut sets: Vec<&SelectionSet> =
         document.operations.iter().map(|(_, operation)| &operation.node.selection_set.node).collect();
     sets.extend(document.fragments.values().map(|fragment| &fragment.node.selection_set.node));
-    locations.iter().any(|location| sets.iter().any(|set| has_variable_argument_at(set, *location)))
+    let mut segments = path.split('.').filter(|segment| !segment.is_empty());
+    let argument = segments.next();
+    let segments: Vec<&str> = segments.collect();
+    locations.iter().any(|location| {
+        sets.iter().filter_map(|set| find_argument(set, *location, argument)).any(|value| match argument {
+            Some(_) => value_at(value, &segments).is_none_or(|value| matches!(value, InputValue::Variable(_))),
+            None => has_variable(value),
+        })
+    })
 }
 
-fn has_variable_argument_at(set: &SelectionSet, location: Pos) -> bool {
-    set.items.iter().any(|selection| match &selection.node {
-        Selection::Field(field) => {
-            field.node.arguments.iter().any(|(name, value)| {
-                (name.pos == location || value.pos == location) && has_variable(&value.node)
-            }) || has_variable_argument_at(&field.node.selection_set.node, location)
-        }
-        Selection::InlineFragment(fragment) => has_variable_argument_at(&fragment.node.selection_set.node, location),
-        Selection::FragmentSpread(_) => false,
+/// The value of the argument at `location` (named `name`, when given).
+fn find_argument<'a>(set: &'a SelectionSet, location: Pos, name: Option<&str>) -> Option<&'a InputValue> {
+    set.items.iter().find_map(|selection| match &selection.node {
+        Selection::Field(field) => field
+            .node
+            .arguments
+            .iter()
+            .find(|(argument, value)| {
+                (argument.pos == location || value.pos == location)
+                    && name.is_none_or(|name| argument.node.as_str() == name)
+            })
+            .map(|(_, value)| &value.node)
+            .or_else(|| find_argument(&field.node.selection_set.node, location, name)),
+        Selection::InlineFragment(fragment) => find_argument(&fragment.node.selection_set.node, location, name),
+        Selection::FragmentSpread(_) => None,
     })
+}
+
+/// The value at `segments` inside `value`. `None` when a variable is on the way (the rest is
+/// inside the variable's value).
+fn value_at<'a>(value: &'a InputValue, segments: &[&str]) -> Option<&'a InputValue> {
+    let Some((first, rest)) = segments.split_first() else { return Some(value) };
+    let child = match value {
+        InputValue::Variable(_) => return None,
+        InputValue::List(items) => items.get(first.parse::<usize>().ok()?)?,
+        InputValue::Object(fields) => fields.get(*first)?,
+        _ => return Some(value),
+    };
+    value_at(child, rest)
 }
 
 /// A variable, or a list or input object with one.
