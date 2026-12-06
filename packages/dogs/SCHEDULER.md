@@ -23,8 +23,10 @@ while scheduler is running
 
 There is at most one unsuccessful query per configured partition before `pollInterval`, regardless
 of `workersCount`. Each scheduler starts with a shuffled partition order, advances after every
-attempt, and reshuffles after every full sweep. Claims always use `partition = currentPartition`;
-they never query multiple partitions with `$in`.
+attempt, and reshuffles after every full sweep. Claims use `partition = currentPartition`, except
+partition 0, which also matches records without a partition (`partition: {$in: [0, null]}`). Those
+are records written by Dogs before 4.6.5, so they run right away instead of waiting for the
+reconciler. Both values are equality ranges on the same index, and MongoDB merges them in sort order.
 
 `nPartitions` defaults to `1`. Event and recurrent records receive a random partition when they are
 created. Priority remains strict inside a partition and approximate across partitions.

@@ -97,6 +97,38 @@ async fn claims_with_find_one_and_update() {
     claims_by_priority_with_fencing(false).await;
 }
 
+/// Records written without a partition (dogs before 4.6.5) are claimed in partition 0, in
+/// priority order with the partitioned ones, and only there.
+async fn claims_records_without_partition_in_partition_zero(sorted: bool) {
+    let (repo, db) = setup("legacy_partition", sorted).await;
+    let past = DateTime::from_millis(DateTime::now().timestamp_millis() - 60_000);
+    let mut legacy = js_event("job", 200, past, 0);
+    legacy.remove("partition");
+    let partitioned = js_event("job", 100, past, 0);
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    records.insert_many([legacy.clone(), partitioned.clone()]).await.unwrap();
+    let job_names = names(&["job"]);
+
+    let other_partition = repo.claim(&job_names, LOCK, AcquisitionHint::ByJobName, 1).await.unwrap();
+    assert!(other_partition.is_none());
+    let expected = [(AcquisitionHint::ByJobName, &legacy), (AcquisitionHint::GlobalPriority, &partitioned)];
+    for (hint, expected) in expected {
+        let claimed = repo.claim(&job_names, LOCK, hint, 0).await.unwrap().unwrap();
+        assert_eq!(claimed.job.job_id, expected.get_str("_id").unwrap());
+    }
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn claims_records_without_partition_with_sorted_update_one() {
+    claims_records_without_partition_in_partition_zero(true).await;
+}
+
+#[tokio::test]
+async fn claims_records_without_partition_with_find_one_and_update() {
+    claims_records_without_partition_in_partition_zero(false).await;
+}
+
 #[tokio::test]
 async fn detects_sorted_update_one_on_mongo_8() {
     let db = test_db("detect").await;

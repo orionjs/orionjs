@@ -564,6 +564,48 @@ describe('JobsRepo', () => {
     })
   })
 
+  describe('records without a partition', () => {
+    for (const sortedUpdateOne of [true, false]) {
+      it(`are claimed in partition 0 by priority (sorted updateOne: ${sortedUpdateOne})`, async () => {
+        // Arrange
+        const repo = new JobsRepo() as any
+        repo.jobs = jobsRepo.jobs
+        if (!sortedUpdateOne) repo.supportsSortedUpdateOne = async () => false
+        const nextRunAt = new Date(Date.now() - 1000)
+        const job = {jobName: 'legacy-job', type: 'event' as const, nextRunAt}
+        await jobsRepo.jobs.rawCollection.insertMany([
+          {...job, _id: 'legacy', priority: 200},
+          {...job, _id: 'partitioned', priority: 100, partition: 0},
+        ])
+
+        // Act
+        const actualInPartitionOne = await repo.getJobAndLock(
+          ['legacy-job'],
+          5000,
+          INITIAL_JOB_ACQUISITION_HINT,
+          1,
+        )
+        const actualFirst = await repo.getJobAndLock(
+          ['legacy-job'],
+          5000,
+          INITIAL_JOB_ACQUISITION_HINT,
+          0,
+        )
+        const actualSecond = await repo.getJobAndLock(
+          ['legacy-job'],
+          5000,
+          CANDIDATE_JOB_ACQUISITION_HINT,
+          0,
+        )
+
+        // Assert
+        expect(actualInPartitionOne).toBeUndefined()
+        expect(actualFirst.jobId).toBe('legacy')
+        expect(actualSecond.jobId).toBe('partitioned')
+      })
+    }
+  })
+
   describe('scheduleJobs method (bulk scheduling)', () => {
     it('should schedule multiple jobs successfully', async () => {
       // Arrange: Create multiple job options

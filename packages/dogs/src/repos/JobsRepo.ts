@@ -44,7 +44,10 @@ function getJobAcquisitionSelector(
   partition: number,
 ): MongoDB.Filter<JobRecord> {
   return {
-    partition,
+    // Records written without a partition (Dogs before 4.6.5) are claimed in partition 0 instead of
+    // waiting for the reconciler. null matches a missing field, and MongoDB merges both index
+    // ranges in sort order.
+    partition: partition === 0 ? {$in: [0, null]} : partition,
     jobName: {$in: jobNames},
     nextRunAt: {$lte: now},
     $and: [
