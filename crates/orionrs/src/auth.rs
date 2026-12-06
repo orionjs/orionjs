@@ -115,7 +115,10 @@ impl JwtConfig {
 
     /// The verified claims of a token.
     pub fn decode<C: DeserializeOwned>(&self, token: &str) -> Result<C, Error> {
-        let algorithm = decode_header(token).map_err(|error| invalid_token(&error, ""))?.alg;
+        // A token no key gets to check takes the prefix of the last key, the one Node apps with a
+        // prefix verify with.
+        let prefix = self.keys.last().map_or("", |key| key.error_prefix.as_str());
+        let algorithm = decode_header(token).map_err(|error| invalid_token(&error, prefix))?.alg;
         let mut last_error = None;
         let mut invalid_key = None;
         for key in self.keys.iter().filter(|key| key.validation.algorithms.contains(&algorithm)) {
@@ -140,7 +143,7 @@ impl JwtConfig {
         match (last_error, invalid_key) {
             (Some((error, prefix)), _) => Err(invalid_token(&error, prefix)),
             (None, Some(error)) => Err(Error::internal(format!("Invalid JWT key: {error}"))),
-            (None, None) => Err(Error::auth("invalid algorithm")),
+            (None, None) => Err(Error::auth(format!("{prefix}invalid algorithm"))),
         }
     }
 }
@@ -307,6 +310,7 @@ mod tests {
         assert!(matches!(config.decode::<Claims>("nope"), Err(Error::Auth(message)) if message == "jwt malformed"));
         let sessions = config.error_prefix("JWT Session Error: ");
         assert!(matches!(sessions.decode::<Claims>(&hs256("secret", &expired)), Err(Error::Auth(message)) if message == "JWT Session Error: jwt expired"));
+        assert!(matches!(sessions.decode::<Claims>("garbage"), Err(Error::Auth(message)) if message == "JWT Session Error: jwt malformed"));
     }
 
     /// Counts the events it receives.

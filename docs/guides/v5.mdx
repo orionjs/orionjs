@@ -235,29 +235,19 @@ App::new()
     .layer(tower_http::cors::CorsLayer::permissive()) // ...
 ```
 
-### Express compatibility
+### Fallback
 
-A service that ran on Express may have clients that depend on how Express routes. With
-`App::express_compat()`, the Rust routes match like Express routes:
+Rust routes match paths exactly, with their case and trailing slash: `/items/` and `/Items` don't
+run `/items`. Requests no route answers, including a path a Rust route has with another method, go
+to the Orionjs app, or get axum's `404` without one.
 
-- with or without one trailing slash: `/items/` is `/items`, and `/items` is a route declared as
-  `/items/`;
-- without regard to case: `/Items/AbC` runs `/items/{id}` with `id` = `AbC`, since path params
-  keep the request's case. Declare routes in lowercase.
-
-A request that no route answers gets Express' 404 page (`Cannot GET /path`) instead of axum's empty
-`404` or `405`. With an Orionjs app those requests still go to the app, which answers them as
-before.
-
-`App::fallback(handler)` answers the requests no route does, after those retries, instead of the
-app or a 404. Use it for catch-all paths instead of a `/{*path}` route, which would also take
-`/health-check/` before the retries:
+`App::fallback(handler)` answers them instead. Use it for catch-all paths instead of a `/{*path}`
+route:
 
 ```rust
 App::new()
     .routes(Router::new().route("/health-check", get(health_check)))
     .fallback(redirect_short_link) // GET /AbC
-    .express_compat() // ...
 ```
 
 ### MongoDB and env
