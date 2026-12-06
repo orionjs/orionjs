@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/dogs",
-  "version": "4.6.12",
+  "version": "4.6.13",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

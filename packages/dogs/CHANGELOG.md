@@ -1,5 +1,11 @@
 # @orion-js/dogs
 
+## 4.6.13
+
+### Patch Changes
+
+- Claim job records without a partition in partition 0 (`partition: {$in: [0, null]}`). Records written by Dogs before 4.6.5, for example by an instance or service still on 4.5, used to wait for the partition reconciler (up to about five minutes) before a partition-aware scheduler could run them.
+
 ## 4.6.12
 
 ### Patch Changes
