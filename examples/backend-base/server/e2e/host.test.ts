@@ -248,6 +248,40 @@ describe('Jobs and events', () => {
   }, 40_000)
 })
 
+describe('GraphQL subscriptions', () => {
+  it('tunnels the subscriptions WebSocket to the Orionjs app', async () => {
+    const socket = new WebSocket(`ws://127.0.0.1:${PORT}/subscriptions`, 'graphql-transport-ws')
+    const messages: {type: string; id?: string; payload?: any}[] = []
+    socket.onmessage = event => messages.push(JSON.parse(String(event.data)))
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve
+      socket.onerror = reject
+    })
+
+    socket.send(JSON.stringify({type: 'connection_init'}))
+    await waitFor(async () => messages.some(message => message.type === 'connection_ack'))
+    const query = 'subscription { exampleCreated }'
+    socket.send(JSON.stringify({id: '1', type: 'subscribe', payload: {query}}))
+
+    // graphql-ws doesn't confirm a subscription, so publish until it receives one.
+    const next = await waitFor(async () => {
+      await fetch(`${BASE_URL}/graphql`, {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({query: 'mutation { createExample }'}),
+      })
+      await Bun.sleep(200)
+      return messages.find(message => message.type === 'next')
+    })
+    expect(next).toEqual({
+      id: '1',
+      type: 'next',
+      payload: {data: {exampleCreated: 'Created example'}},
+    })
+    socket.close()
+  })
+})
+
 describe('Shutdown', () => {
   it('stops the app and cleans up on SIGTERM', async () => {
     const socketDirectories = () =>

@@ -6,11 +6,15 @@ import startHttp from './http'
 import startJobs from './jobs'
 import './migrations'
 
-export async function startApp<T extends Component<any>[]>(components: [...T]) {
+/** GraphQL subscriptions are not part of components, so they are passed apart. */
+export async function startApp<T extends Component<any>[]>(
+  components: [...T],
+  options: {subscriptions?: any[]} = {},
+) {
   const controllers = mergeComponents(components)
 
   await startEchoes(controllers.echoes)
-  startGraphQL(controllers.resolvers, controllers.modelResolvers)
+  startGraphQL(controllers.resolvers, controllers.modelResolvers, options.subscriptions ?? [])
   startHttp(controllers.routes)
   startJobs(controllers.jobs)
 

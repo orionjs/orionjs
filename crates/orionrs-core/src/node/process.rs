@@ -56,6 +56,11 @@ impl NodeSocket {
         self.ready.send_replace(false);
     }
 
+    #[cfg(test)]
+    pub(crate) fn ready_at(path: PathBuf) -> Self {
+        Self { path, ready: watch::channel(true).0 }
+    }
+
     /// Polls the socket while Node is unavailable, until the process is stopped.
     fn watch(&self) -> JoinHandle<()> {
         let socket = self.clone();
