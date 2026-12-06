@@ -54,6 +54,52 @@ pub trait EchoRequest {
     type Response;
 }
 
+/// A request echo answer that can be `undefined`, like a JS handler that returns nothing:
+/// `Some` answers the value and `None` answers `undefined` (a plain `Option` answers `null`).
+///
+/// ```
+/// #[derive(serde::Deserialize)]
+/// struct FindName {
+///     id: String,
+/// }
+///
+/// impl orionrs_echoes::EchoRequest for FindName {
+///     const METHOD: &'static str = "findName";
+///     type Response = orionrs_echoes::OrUndefined<String>;
+/// }
+///
+/// let echoes = orionrs_echoes::Echoes::new().request(|params: FindName| async move {
+///     Ok(orionrs_echoes::OrUndefined(Some(params.id).filter(|id| !id.is_empty())))
+/// });
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OrUndefined<T>(pub Option<T>);
+
+impl<T> From<Option<T>> for OrUndefined<T> {
+    fn from(value: Option<T>) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: Serialize> Serialize for OrUndefined<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Some(value) => value.serialize(serializer),
+            None => Bson::Undefined.serialize(serializer),
+        }
+    }
+}
+
+/// A request echo that always answers `undefined`: `type Response = Undefined`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Undefined;
+
+impl Serialize for Undefined {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Bson::Undefined.serialize(serializer)
+    }
+}
+
 /// Per-event settings, like `createEchoEvent` options in JS.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EventOptions {

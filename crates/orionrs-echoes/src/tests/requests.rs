@@ -50,6 +50,24 @@ impl EchoRequest for Crash {
     type Response = ();
 }
 
+#[derive(Deserialize)]
+struct MaybeName {
+    name: Option<String>,
+}
+
+impl EchoRequest for MaybeName {
+    const METHOD: &'static str = "maybeName";
+    type Response = crate::OrUndefined<String>;
+}
+
+#[derive(Deserialize)]
+struct Nothing {}
+
+impl EchoRequest for Nothing {
+    const METHOD: &'static str = "nothing";
+    type Response = crate::Undefined;
+}
+
 fn echoes() -> Echoes {
     Echoes::new()
         .password("test-secret")
@@ -70,6 +88,8 @@ fn echoes() -> Echoes {
             }
         })
         .request(|_: Crash| async move { Err(Error::internal("database is down")) })
+        .request(|params: MaybeName| async move { Ok(params.name.into()) })
+        .request(|_: Nothing| async move { Ok(crate::Undefined) })
 }
 
 async fn router(node: Option<Arc<StubNode>>) -> axum::Router {
@@ -114,6 +134,39 @@ async fn rejects_a_wrong_signature() {
         body,
         json!({"error": "Echoes invalid signature", "errorInfo": null, "isValidationError": false, "isUserError": false})
     );
+}
+
+#[tokio::test]
+async fn answers_undefined() {
+    let router = router(None).await;
+    let (_, body) = call(router.clone(), request("maybeName", r#"{"name":"Ada"}"#, SIGNATURE)).await;
+    assert_eq!(body, json!({"result": r#""Ada""#}));
+    let (_, body) = call(router.clone(), request("maybeName", "{}", SIGNATURE)).await;
+    assert_eq!(body, json!({"result": "undefined"}));
+    let (_, body) = call(router, request("nothing", "{}", SIGNATURE)).await;
+    assert_eq!(body, json!({"result": "undefined"}));
+}
+
+#[tokio::test]
+async fn answers_json_like_express() {
+    use tower::ServiceExt;
+    let body = serde_json::to_vec(&request("greet", r#"{"name":"Ada"}"#, SIGNATURE)).unwrap();
+    let request = axum::http::Request::post("/echoes-services")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let response = router(None).await.oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["content-type"], "application/json; charset=utf-8");
+}
+
+/// The JS receiver checks the signature before reading the rest of the body.
+#[tokio::test]
+async fn checks_the_signature_before_the_body() {
+    let router = router(None).await;
+    let (status, body) = call(router.clone(), json!({"nothing": true})).await;
+    assert_eq!((status, body["error"].as_str()), (200, Some("Echoes invalid signature")));
+    let (status, body) = call(router, json!({"signature": SIGNATURE})).await;
+    assert_eq!((status, body["error"].as_str()), (200, Some("Echo named undefined not found in this service")));
 }
 
 #[tokio::test]

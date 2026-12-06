@@ -23,15 +23,22 @@
 //! ```
 
 mod auth;
+mod fallback;
+pub mod logging;
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 use axum::extract::Request;
+use axum::response::IntoResponse;
+use axum::routing::Route;
 use axum::{Extension, Router};
+use tower::{Layer, Service};
 use tower_http::trace::TraceLayer;
 
 pub use auth::{Jwt, JwtConfig};
+pub use jsonwebtoken;
 pub use orionrs_core::node::Node;
 pub use orionrs_core::{Error, Result, ResultExt, extract};
 pub use {
@@ -49,7 +56,7 @@ pub mod prelude {
     pub use crate::jobs::{EventJob, Job, JobContext, Jobs, RecurrentJob, ScheduleOptions};
     pub use crate::mongo::{Id, IdPrefix};
     pub use crate::{App, Error, Jwt, JwtConfig, Node, Result, ResultExt, env};
-    pub use crate::extract::{Json, Path, Query};
+    pub use crate::extract::{Json, Path, QsQuery, Query};
     pub use axum::extract::State;
     pub use axum::routing::{delete, get, patch, post, put};
     pub use axum::{Router, response::IntoResponse};
@@ -89,6 +96,8 @@ impl From<Error> for StartError {
     }
 }
 
+type RouterLayer = Box<dyn FnOnce(Router) -> Router + Send>;
+
 #[derive(Default)]
 pub struct App {
     router: Router,
@@ -96,6 +105,8 @@ pub struct App {
     jwt: Option<JwtConfig>,
     jobs: Option<Jobs>,
     echoes: Option<Echoes>,
+    layers: Vec<RouterLayer>,
+    express: bool,
 }
 
 impl std::fmt::Debug for App {
@@ -141,11 +152,49 @@ impl App {
         self
     }
 
+    /// A middleware for every request: the Rust routes, the echoes requests and what goes to
+    /// the Orionjs app. Like [`Router::layer`], the last one added runs first. Use it for CORS,
+    /// compression or checks every route needs.
+    ///
+    /// ```no_run
+    /// # use orionrs::prelude::*;
+    /// use axum::middleware::{self, Next};
+    /// use axum::response::Response;
+    ///
+    /// async fn powered_by(request: axum::extract::Request, next: Next) -> Response {
+    ///     let mut response = next.run(request).await;
+    ///     response.headers_mut().insert("x-powered-by", "orionrs".parse().unwrap());
+    ///     response
+    /// }
+    ///
+    /// let app = App::new().layer(middleware::from_fn(powered_by));
+    /// ```
+    pub fn layer<L>(mut self, layer: L) -> Self
+    where
+        L: Layer<Route> + Clone + Send + Sync + 'static,
+        L::Service: Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as Service<Request>>::Response: IntoResponse + 'static,
+        <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
+        <L::Service as Service<Request>>::Future: Send + 'static,
+    {
+        self.layers.push(Box::new(move |router: Router| router.layer(layer)));
+        self
+    }
+
+    /// Express behaviors for the Rust routes, for clients of a service that ran on Express:
+    /// a path with a trailing slash matches its route (`/items/` is `/items`), and a request no
+    /// route answers gets Express' 404 page (`Cannot GET /path`) instead of axum's empty 404
+    /// or 405. With an Orionjs app, those still go to the app, which answers them as it did.
+    pub fn express_compat(mut self) -> Self {
+        self.express = true;
+        self
+    }
+
     /// Serves on `http_port` / `PORT` (default 3000) until SIGINT or SIGTERM. Then it drains
     /// requests, waits for running jobs and echoes, and stops Orionjs. Returns an error if
     /// Orionjs exits by itself.
     pub async fn run(self) -> Result<(), StartError> {
-        init_tracing();
+        logging::init();
         let port = env()
             .get("http_port", "PORT")
             .and_then(|port| port.parse::<u16>().ok())
@@ -183,7 +232,7 @@ impl App {
             router = router.merge(echoes_router);
         }
         let jwt = self.jwt.or_else(|| JwtConfig::from_env(env()));
-        let router = build_router(router, jwt, client);
+        let router = build_router(router, RouterOptions { jwt, node: client, layers: self.layers, express: self.express });
         tracing::info!(port, "Orionjs host listening");
 
         let (reason_tx, reason_rx) = tokio::sync::oneshot::channel();
@@ -247,18 +296,21 @@ impl Controllers {
     }
 }
 
-fn build_router(router: Router, jwt: Option<JwtConfig>, node: Option<NodeClient>) -> Router {
-    let router = match node {
-        Some(node) => {
-            let forward = move |request: Request| async move { node.forward(request).await };
-            // Also when a Rust route has the path but not the method, so `POST /items` still
-            // reaches Node after `GET /items` moves to Rust.
-            router.method_not_allowed_fallback(forward.clone()).fallback(forward)
-        }
-        None => router,
-    };
-    let router = router.layer(TraceLayer::new_for_http());
-    match jwt {
+struct RouterOptions {
+    jwt: Option<JwtConfig>,
+    node: Option<NodeClient>,
+    layers: Vec<RouterLayer>,
+    express: bool,
+}
+
+fn build_router(rust_routes: Router, options: RouterOptions) -> Router {
+    let mut router = fallback::with_fallback(rust_routes, options.node, options.express);
+    for layer in options.layers {
+        router = layer(router);
+    }
+    // Outside the app's layers, so they can read the JWT config and are traced.
+    router = router.layer(TraceLayer::new_for_http());
+    match options.jwt {
         Some(jwt) => router.layer(Extension(jwt)),
         None => router,
     }
@@ -293,8 +345,72 @@ async fn wait_for_stop(
     }
 }
 
-fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{HeaderValue, Request, StatusCode};
+    use axum::middleware::{self, Next};
+    use axum::response::Response;
+    use axum::routing::get;
+    use serde::Deserialize;
+    use tower::ServiceExt as _;
+
+    use super::{App, Jwt, JwtConfig, Router, RouterOptions, build_router};
+
+    async fn tag(request: axum::extract::Request, next: Next) -> Response {
+        let mut response = next.run(request).await;
+        response.headers_mut().insert("x-layer", HeaderValue::from_static("yes"));
+        response
+    }
+
+    #[derive(Deserialize)]
+    struct Claims {
+        sub: String,
+    }
+
+    /// A middleware that answers 401 for invalid tokens on every route, with the app's config.
+    async fn check_token(request: axum::extract::Request, next: Next) -> Response {
+        use axum::response::IntoResponse;
+        let config = request.extensions().get::<JwtConfig>().cloned();
+        match config.map(|config| config.verify::<Claims>(request.headers())) {
+            Some(Err(error)) => error.into_response(),
+            _ => next.run(request).await,
+        }
+    }
+
+    #[tokio::test]
+    async fn layers_wrap_routes_and_fallbacks() {
+        let app = App::new()
+            .routes(Router::new().route("/me", get(|claims: Option<Jwt<Claims>>| async move {
+                claims.map_or_else(|| "anonymous".to_owned(), |Jwt(claims)| claims.sub)
+            })))
+            .layer(middleware::from_fn(check_token))
+            .layer(middleware::from_fn(tag))
+            .express_compat();
+        let options = RouterOptions {
+            jwt: Some(JwtConfig::hs256("secret").header("x-orion-jwt")),
+            node: None,
+            layers: app.layers,
+            express: app.express,
+        };
+        let router = build_router(app.router, options);
+        let call = async |uri: &str, token: Option<&str>| {
+            let mut request = Request::get(uri);
+            if let Some(token) = token {
+                request = request.header("x-orion-jwt", token);
+            }
+            let response = router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+            let layered = response.headers().contains_key("x-layer");
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, layered, String::from_utf8(body.to_vec()).unwrap())
+        };
+
+        assert_eq!(call("/me/", None).await, (StatusCode::OK, true, "anonymous".into()));
+        let (status, layered, _) = call("/missing", None).await;
+        assert_eq!((status, layered), (StatusCode::NOT_FOUND, true));
+        let (status, layered, body) = call("/missing", Some("not-a-token")).await;
+        assert_eq!((status, layered), (StatusCode::UNAUTHORIZED, true));
+        assert!(body.contains("AuthError"));
+    }
 }

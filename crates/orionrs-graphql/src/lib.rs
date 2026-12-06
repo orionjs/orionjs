@@ -1,0 +1,81 @@
+//! GraphQL in Rust for Orionjs apps, on [`async_graphql`], answered like `@orion-js/graphql`
+//! (Apollo Server 4), so clients of a JS GraphQL API keep working when it moves to Rust.
+//!
+//! The schema is a regular `async-graphql` schema. This crate reads and answers its HTTP
+//! requests:
+//!
+//! - [`GraphQLRequest`] reads `POST` and `GET` requests with Apollo's CSRF prevention, and
+//!   refuses batches like `@orion-js/graphql`.
+//! - [`execute`] runs them and answers with Apollo's status codes and error codes. Resolver
+//!   errors get the message and `extensions` of Orionjs errors, and a failed field is `null`
+//!   next to the others.
+//! - [`Date`] is the `Date` scalar of Orionjs schemas, and [`ParamsQuery`] the `params` query
+//!   that `AutoForm` reads.
+//!
+//! ```no_run
+//! use async_graphql::{EmptySubscription, Object, Schema};
+//! use orionrs::prelude::*;
+//! use orionrs_graphql::GraphQLRequest;
+//!
+//! #[derive(serde::Deserialize)]
+//! struct Claims {
+//!     sub: String,
+//! }
+//!
+//! struct Query;
+//!
+//! #[Object]
+//! impl Query {
+//!     async fn me(&self, context: &async_graphql::Context<'_>) -> Result<String, Error> {
+//!         let claims = context.data_opt::<Claims>().ok_or_else(|| Error::auth("Not logged in"))?;
+//!         Ok(claims.sub.clone())
+//!     }
+//! }
+//!
+//! struct Mutation;
+//!
+//! #[Object]
+//! impl Mutation {
+//!     async fn rename(&self, name: String) -> Result<Option<String>, Error> {
+//!         if name.is_empty() {
+//!             return Err(Error::validation([("name", "required")]));
+//!         }
+//!         Ok(Some(name))
+//!     }
+//! }
+//!
+//! type AppSchema = Schema<Query, Mutation, EmptySubscription>;
+//!
+//! async fn graphql(State(schema): State<AppSchema>, jwt: Option<Jwt<Claims>>, request: GraphQLRequest) -> axum::response::Response {
+//!     let request = match jwt {
+//!         Some(Jwt(claims)) => request.data(claims),
+//!         None => request,
+//!     };
+//!     orionrs_graphql::execute(&schema, request).await
+//! }
+//!
+//! # async fn run() -> Result<(), orionrs::StartError> {
+//! let schema = Schema::new(Query, Mutation, EmptySubscription);
+//! App::new()
+//!     .routes(Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema))
+//!     .run()
+//!     .await
+//! # }
+//! ```
+//!
+//! Like Apollo Server in production, disable introspection with
+//! `Schema::build(...).disable_introspection()` when `NODE_ENV` is `production`.
+
+mod date;
+mod errors;
+mod params;
+mod request;
+mod response;
+
+pub use date::Date;
+pub use params::{Params, ParamsQuery, ResolverInfo, ResolverParams};
+pub use request::GraphQLRequest;
+pub use response::execute;
+
+#[cfg(test)]
+mod tests;

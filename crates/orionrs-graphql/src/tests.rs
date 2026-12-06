@@ -1,0 +1,244 @@
+#![allow(clippy::unused_async, reason = "async-graphql resolvers must be async")]
+
+use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
+use axum::routing::get;
+use http_body_util::BodyExt;
+use orionrs_core::Error;
+use orionrs_mongo::bson::DateTime;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::{Date, GraphQLRequest, Params, ParamsQuery, ResolverInfo, execute};
+
+#[derive(Default)]
+struct ExamplesQuery;
+
+#[Object]
+impl ExamplesQuery {
+    async fn hello(&self, name: Option<String>) -> String {
+        format!("Hello {}", name.unwrap_or_default())
+    }
+
+    async fn count(&self, value: i32) -> i32 {
+        value
+    }
+
+    async fn viewer(&self, context: &Context<'_>) -> Option<String> {
+        context.data_opt::<String>().cloned()
+    }
+
+    async fn not_found(&self) -> Result<Option<String>, Error> {
+        Err(Error::user_with_extra("notFound", "Example not found", json!({"id": 1})))
+    }
+
+    async fn broken(&self) -> Result<Option<String>, Error> {
+        Err(Error::internal("password=hunter2"))
+    }
+
+    async fn io(&self) -> async_graphql::Result<Option<String>> {
+        Err(std::io::Error::other("disk is full"))?
+    }
+
+    async fn date(&self, date: Date) -> Date {
+        date
+    }
+
+    async fn epoch(&self) -> Date {
+        Date(DateTime::from_millis(0))
+    }
+}
+
+#[derive(MergedObject, Default)]
+struct Query(ExamplesQuery, ParamsQuery);
+
+struct Mutation;
+
+#[Object]
+impl Mutation {
+    async fn rename(&self, name: String) -> Result<Option<String>, Error> {
+        if name.is_empty() {
+            return Err(Error::validation([("name", "required")]));
+        }
+        Ok(Some(name))
+    }
+}
+
+type TestSchema = Schema<Query, Mutation, EmptySubscription>;
+
+async fn graphql(axum::extract::State(schema): axum::extract::State<TestSchema>, request: GraphQLRequest) -> Response {
+    execute(&schema, request.data("user-1".to_string())).await
+}
+
+fn router() -> Router {
+    let params = Params::new().resolver(
+        ResolverInfo::mutation("rename", json!({"name": {"type": "string", "__graphQLType": "String"}}))
+            .returns("Example", "{ _id name }"),
+    );
+    let schema = Schema::build(Query::default(), Mutation, EmptySubscription).data(params).finish();
+    Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema)
+}
+
+async fn send(request: Request<Body>) -> (StatusCode, Value) {
+    let response = router().oneshot(request).await.unwrap();
+    let status = response.status();
+    assert_eq!(response.headers()["content-type"], "application/json; charset=utf-8");
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+async fn post(body: Value) -> (StatusCode, Value) {
+    let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from(body.to_string()));
+    send(request.unwrap()).await
+}
+
+async fn query(query: &str) -> (StatusCode, Value) {
+    post(json!({"query": query})).await
+}
+
+#[tokio::test]
+async fn runs_operations_with_request_data() {
+    let (status, body) = query("{ hello(name: \"Ada\") viewer }").await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"data": {"hello": "Hello Ada", "viewer": "user-1"}})));
+}
+
+#[tokio::test]
+async fn answers_orionjs_errors_with_their_extensions() {
+    let (status, body) = query("{ hello notFound }").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"], json!({"hello": "Hello ", "notFound": null}));
+    let error = &body["errors"][0];
+    assert_eq!(error["message"], "Example not found");
+    assert_eq!(error["path"], json!(["notFound"]));
+    assert_eq!(
+        error["extensions"],
+        json!({
+            "isOrionError": true,
+            "isValidationError": false,
+            "code": "notFound",
+            "hash": "165047b5b5",
+            "info": {"error": "notFound", "message": "Example not found", "extra": {"id": 1}},
+        })
+    );
+
+    let (_, body) = post(json!({"query": "mutation { rename(name: \"\") }"})).await;
+    assert_eq!(body["data"], json!({"rename": null}));
+    let error = &body["errors"][0];
+    assert_eq!(error["message"], "Validation Error: {name: required}");
+    assert_eq!(error["extensions"]["isValidationError"], true);
+    assert_eq!(error["extensions"]["code"], "validationError");
+    assert_eq!(error["extensions"]["info"]["validationErrors"], json!({"name": "required"}));
+}
+
+#[tokio::test]
+async fn hides_internal_errors() {
+    for field in ["broken", "io"] {
+        let (_, body) = query(&format!("{{ {field} }}")).await;
+        let error = &body["errors"][0];
+        assert_eq!(error["message"], "Internal server error");
+        assert_eq!(error["extensions"]["code"], "INTERNAL_SERVER_ERROR");
+        assert_eq!(error["extensions"]["isOrionError"], false);
+        assert_eq!(error["extensions"]["hash"].as_str().unwrap().len(), 10);
+        assert!(!body.to_string().contains("hunter2") && !body.to_string().contains("disk"));
+    }
+}
+
+#[tokio::test]
+async fn answers_operations_that_dont_run_like_apollo() {
+    let (status, body) = query("{ hello(").await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_PARSE_FAILED")));
+
+    let (status, body) = query("{ missing }").await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
+    assert!(body.get("data").is_none() && body["errors"][0].get("path").is_none());
+
+    let (status, body) = query("{ count(value: \"x\") }").await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
+
+    let variables = |value: Value| json!({"query": "query($value: Int!) { count(value: $value) }", "variables": {"value": value}});
+    for value in [json!("x"), json!(9_999_999_999_i64)] {
+        let (status, body) = post(variables(value)).await;
+        assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::OK, &json!("BAD_USER_INPUT")));
+    }
+    let (status, body) = post(json!({"query": "query($value: Int!) { count(value: $value) }"})).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::OK, &json!("BAD_USER_INPUT")));
+
+    let (status, body) = query("query A { hello } query B { hello }").await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("OPERATION_RESOLUTION_FAILURE")));
+}
+
+#[tokio::test]
+async fn refuses_requests_apollo_refuses() {
+    let bad_request = |message: &str| json!({"errors": [{"message": message, "extensions": {"code": "BAD_REQUEST"}}]});
+
+    let request = Request::post("/graphql").header("content-type", "text/plain").body(Body::from("{}")).unwrap();
+    let (status, body) = send(request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["errors"][0]["message"].as_str().unwrap().contains("Cross-Site Request Forgery"));
+
+    let (status, body) = post(json!([{"query": "{ hello }"}])).await;
+    assert_eq!((status, body), (StatusCode::BAD_REQUEST, bad_request("Operation batching disabled.")));
+
+    let (status, body) = post(json!({"variables": {}})).await;
+    let message = "GraphQL operations must contain a non-empty `query` or a `persistedQuery` extension.";
+    assert_eq!((status, body), (StatusCode::BAD_REQUEST, bad_request(message)));
+
+    let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from("{")).unwrap();
+    assert_eq!(send(request).await, (StatusCode::BAD_REQUEST, bad_request("POST body sent invalid JSON.")));
+}
+
+#[tokio::test]
+async fn runs_queries_sent_with_get() {
+    let get = |uri: &str, preflight: bool| {
+        let mut request = Request::get(uri);
+        if preflight {
+            request = request.header("apollo-require-preflight", "true");
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    let (status, body) = send(get("/graphql?query=%7B%20hello%20%7D", true)).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"data": {"hello": "Hello "}})));
+
+    let (status, _) = send(get("/graphql?query=%7B%20hello%20%7D", false)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = send(get("/graphql?query=mutation%20%7B%20rename(name%3A%20%22a%22)%20%7D", true)).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(body["errors"][0]["message"], "Can only perform a mutation operation from a POST request.");
+}
+
+#[tokio::test]
+async fn describes_resolvers_for_autoform() {
+    let (_, body) = query("{ params(name: \"rename\", mutation: true) { name params result basicResultQuery } }").await;
+    assert_eq!(
+        body,
+        json!({"data": {"params": {
+            "name": "rename",
+            "params": {"name": {"type": "string", "__graphQLType": "String"}},
+            "result": "Example",
+            "basicResultQuery": "{ _id name }",
+        }}})
+    );
+
+    let (_, body) = query("{ params(name: \"rename\", mutation: false) { name } }").await;
+    assert_eq!(body["errors"][0]["message"], "\"rename\" is  a mutation");
+    let (_, body) = query("{ params(name: \"other\", mutation: true) { name } }").await;
+    assert_eq!(body["errors"][0]["extensions"]["code"], "notFound");
+    assert_eq!(body["errors"][0]["message"], "Mutation named \"other\" not found");
+    let (_, body) = query("{ params { name } }").await;
+    assert_eq!(body["errors"][0]["message"], "Validation Error: {mutation: required, name: required}");
+    let (_, body) = query("{ params(name: \"params\", mutation: false) { result } }").await;
+    assert_eq!(body["data"]["params"]["result"], "ResolverParams");
+}
+
+#[tokio::test]
+async fn reads_and_writes_dates_like_orionjs() {
+    let (_, body) = query("{ date(date: \"2026-01-02T03:04:05.006Z\") epoch }").await;
+    assert_eq!(body["data"], json!({"date": "2026-01-02T03:04:05.006Z", "epoch": "1970-01-01T00:00:00.000Z"}));
+    let (status, body) = query("{ date(date: \"yesterday\") }").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["errors"][0]["message"].as_str().unwrap().contains("invalid date-time-string yesterday"));
+}

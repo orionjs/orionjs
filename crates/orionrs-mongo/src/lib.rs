@@ -11,6 +11,7 @@
 //! # Ok(()) }
 //! ```
 
+use mongodb::options::{ClientOptions, Tls};
 use mongodb::{Client, Database};
 use orionrs_env::Env;
 use rand::Rng;
@@ -29,21 +30,60 @@ pub enum Error {
     Mongo(#[from] mongodb::error::Error),
 }
 
-/// Connects to `mongo_url` / `MONGO_URL` and returns its default database.
+/// The Node driver's pool size. The Rust driver defaults to 10 connections, which caps a busy
+/// service well below what the same service did in Node.
+pub const DEFAULT_MAX_POOL_SIZE: u32 = 100;
+
+/// Connects to `mongo_url` / `MONGO_URL` and returns its default database. See
+/// [`client_options`] for the options it uses.
 pub async fn connect(env: &Env) -> Result<Database, Error> {
-    connect_url(&get_url(env, "main")?).await
+    connect_with(client_options(env, "main").await?)
 }
 
 /// Connects to `mongo_url_{name}` / `MONGO_URL_{NAME}`, like a named connection in JS.
 pub async fn connect_named(env: &Env, name: &str) -> Result<Database, Error> {
-    connect_url(&get_url(env, name)?).await
+    connect_with(client_options(env, name).await?)
 }
 
+/// Connects to `url` with the options of [`parse_url`].
 pub async fn connect_url(url: &str) -> Result<Database, Error> {
-    let client = Client::with_uri_str(url).await?;
-    client
-        .default_database()
-        .ok_or(Error::MissingDatabase)
+    connect_with(parse_url(url).await?)
+}
+
+/// The options [`connect`] (`name` = `"main"`) and [`connect_named`] use: the connection's url
+/// read with [`parse_url`], plus the CA file in `mongo_tls_ca_file` / `MONGO_TLS_CA_FILE` when
+/// the url enables TLS and doesn't set `tlsCAFile` itself, for clusters with a private CA (what
+/// `NODE_EXTRA_CA_CERTS` does in Node). Change them and connect with [`connect_with`]:
+///
+/// ```no_run
+/// # async fn run(env: &orionrs_env::Env) -> Result<(), orionrs_mongo::Error> {
+/// let mut options = orionrs_mongo::client_options(env, "main").await?;
+/// options.app_name = Some("url-shortener".into());
+/// let db = orionrs_mongo::connect_with(options)?;
+/// # Ok(()) }
+/// ```
+pub async fn client_options(env: &Env, name: &str) -> Result<ClientOptions, Error> {
+    let mut options = parse_url(&get_url(env, name)?).await?;
+    if let Some(Tls::Enabled(tls)) = &mut options.tls
+        && tls.ca_file_path.is_none()
+        && let Some(ca_file) = env.get("mongo_tls_ca_file", "MONGO_TLS_CA_FILE")
+    {
+        tls.ca_file_path = Some(ca_file.into());
+    }
+    Ok(options)
+}
+
+/// The options of a MongoDB url, with the pool size of the Node driver
+/// ([`DEFAULT_MAX_POOL_SIZE`]) unless the url sets `maxPoolSize`.
+pub async fn parse_url(url: &str) -> Result<ClientOptions, Error> {
+    let mut options = ClientOptions::parse(url).await?;
+    options.max_pool_size = options.max_pool_size.or(Some(DEFAULT_MAX_POOL_SIZE));
+    Ok(options)
+}
+
+/// Connects with `options` and returns their default database (the one in the url).
+pub fn connect_with(options: ClientOptions) -> Result<Database, Error> {
+    Client::with_options(options)?.default_database().ok_or(Error::MissingDatabase)
 }
 
 fn get_url(env: &Env, name: &str) -> Result<String, Error> {
@@ -62,17 +102,30 @@ pub fn typed_id(prefix: &str) -> String {
 }
 
 mod id;
+mod indexes;
 
 pub use id::{Id, IdPrefix};
+pub use indexes::ensure_indexes;
 
 const UNMISTAKABLE_CHARS: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghjkmnopqrstuvwxyz";
 
 /// 17 unmistakable characters, the same as `generateId()` in `@orion-js/helpers`.
 pub fn random_id() -> String {
+    random_id_with_length(17)
+}
+
+/// `length` unmistakable characters, the same as `generateId(length)` in `@orion-js/helpers`.
+pub fn random_id_with_length(length: usize) -> String {
     let mut rng = rand::rng();
-    (0..17)
+    (0..length)
         .map(|_| UNMISTAKABLE_CHARS[rng.random_range(0..UNMISTAKABLE_CHARS.len())] as char)
         .collect()
+}
+
+/// A new `ObjectId` as a hex string: the `_id` `createCollection` generates in
+/// `@orion-js/mongodb` when the collection has no `idPrefix` or `idGeneration`.
+pub fn object_id() -> String {
+    bson::oid::ObjectId::new().to_hex()
 }
 
 #[cfg(test)]
@@ -91,6 +144,40 @@ mod tests {
         let id = random_id();
         assert_eq!(id.len(), 17);
         assert!(id.bytes().all(|byte| UNMISTAKABLE_CHARS.contains(&byte)));
+        assert_eq!(random_id_with_length(4).len(), 4);
+    }
+
+    #[test]
+    fn object_ids_are_hex_strings() {
+        let id = object_id();
+        assert_eq!(bson::oid::ObjectId::parse_str(&id).unwrap().to_hex(), id);
+    }
+
+    #[tokio::test]
+    async fn uses_the_pool_size_of_the_node_driver() {
+        let options = parse_url("mongodb://localhost:3003/db").await.unwrap();
+        assert_eq!(options.max_pool_size, Some(DEFAULT_MAX_POOL_SIZE));
+        let options = parse_url("mongodb://localhost:3003/db?maxPoolSize=7").await.unwrap();
+        assert_eq!(options.max_pool_size, Some(7));
+    }
+
+    #[tokio::test]
+    async fn adds_the_ca_file_to_tls_connections() {
+        let env = |url: &str| {
+            let yaml = format!("cleanKeys:\n  mongo_url: '{url}'\n  mongo_tls_ca_file: /etc/ca.pem\nencryptedKeys: {{}}\n");
+            orionrs_env::Env::from_yaml(&yaml, None).unwrap()
+        };
+        let ca_file = |options: &ClientOptions| match &options.tls {
+            Some(Tls::Enabled(tls)) => tls.ca_file_path.clone(),
+            _ => None,
+        };
+
+        let options = client_options(&env("mongodb://localhost:3003/db?tls=true"), "main").await.unwrap();
+        assert_eq!(ca_file(&options), Some("/etc/ca.pem".into()));
+        let options = client_options(&env("mongodb://localhost:3003/db?tls=true&tlsCAFile=/own.pem"), "main").await.unwrap();
+        assert_eq!(ca_file(&options), Some("/own.pem".into()));
+        let options = client_options(&env("mongodb://localhost:3003/db"), "main").await.unwrap();
+        assert!(!matches!(options.tls, Some(Tls::Enabled(_))));
     }
 }
 
