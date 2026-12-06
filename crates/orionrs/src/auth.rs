@@ -109,12 +109,9 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
-                    // Only once logging is set up, so a check before that doesn't use up the log. The
-                    // subscriber's filters still apply to the event.
-                    let has_subscriber = tracing::dispatcher::get_default(|dispatch| {
-                        !dispatch.is::<tracing::subscriber::NoSubscriber>()
-                    });
-                    if has_subscriber {
+                    // Only when the subscriber takes this event (with its fields), so a check before
+                    // logging is set up, or while it's filtered out, doesn't use up the log.
+                    if tracing::event_enabled!(tracing::Level::ERROR, error, message) {
                         key.logged.call_once(|| tracing::error!(error, "A JWT key can't be used: it refuses every token"));
                     }
                     invalid_key = Some(error);
@@ -276,8 +273,12 @@ mod tests {
         let _ = config.decode::<Claims>(&token);
 
         let events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry().with(Count(events.clone()));
-        tracing::subscriber::with_default(subscriber, || {
+        let subscriber = |filter: &str| {
+            let filter = tracing_subscriber::EnvFilter::new(filter);
+            tracing_subscriber::registry().with(filter).with(Count(events.clone()))
+        };
+        tracing::subscriber::with_default(subscriber("off"), || config.decode::<Claims>(&token)).ok();
+        tracing::subscriber::with_default(subscriber("[{error}]=error"), || {
             let _ = config.decode::<Claims>(&token);
             let _ = config.decode::<Claims>(&token);
         });
