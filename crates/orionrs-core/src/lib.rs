@@ -3,6 +3,7 @@
 
 mod error;
 pub mod extract;
+pub mod js;
 pub mod node;
 mod response;
 

@@ -128,22 +128,7 @@ pub(crate) fn format_number(value: f64) -> String {
     if value.is_nan() {
         return "null".to_string();
     }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if value == 0.0 {
-        return "0".to_string();
-    }
-    let magnitude = value.abs();
-    if (1e-6..1e21).contains(&magnitude) {
-        return value.to_string();
-    }
-    // Rust writes `1e21` and `1.5e-7`; JS writes `1e+21` and `1.5e-7`.
-    let scientific = format!("{value:e}");
-    match scientific.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
-        _ => scientific,
-    }
+    orionrs_core::js::number_to_string(value)
 }
 
 #[cfg(test)]

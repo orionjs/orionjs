@@ -1991,6 +1991,7 @@ dependencies = [
  "serde_json",
  "serde_qs",
  "sha1",
+ "sha2",
  "thiserror",
  "tokio",
  "tower",

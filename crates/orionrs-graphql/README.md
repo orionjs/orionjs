@@ -5,7 +5,9 @@ GraphQL for [orionrs](https://crates.io/crates/orionrs) on [async-graphql](https
 - resolver errors with the message and `extensions` of Orionjs errors (`isOrionError`, `isValidationError`, `code`, `hash`, `info`), and internal errors reduced to their hash;
 - Apollo's CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status and error codes;
 - a failed field answered as `null`, or the closest nullable field above it, like graphql-js;
-- the `Date` scalar and the `params` query that `AutoForm` reads.
+- an argument set to a variable the request doesn't send left out (undefined), not `null`;
+- floats that are integers written without a fraction (`1`), like `JSON.stringify`;
+- the `Date` and `BigInt` (`integer`) scalars, the `Paginated{Model}` results of paginated queries, and the `params` query that `AutoForm` reads.
 
 ```rust
 async fn graphql(State(schema): State<AppSchema>, request: orionrs_graphql::GraphQLRequest) -> axum::response::Response {

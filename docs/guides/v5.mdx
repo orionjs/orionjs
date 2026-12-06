@@ -469,6 +469,11 @@ A request echo answers `null` for `None`. To answer `undefined`, like a JS handl
 nothing, use `type Response = orionrs::echoes::OrUndefined<T>`: `OrUndefined(None)` is
 `undefined`.
 
+A property a JS caller sends as `undefined` (`{experimentId: undefined}`) reaches the params as
+`null`, which is what the MongoDB driver of Node writes for it: a filter built from the params
+matches what it matches in Node, and an `Option` field is `None`. A `#[serde(default)]` field gets
+its default.
+
 `Echoes::layer(...)` adds a middleware to the echoes requests only, such as a guard that refuses
 requests from outside the private network.
 
@@ -572,10 +577,65 @@ App::new().routes(Router::new().route("/graphql-rs", get(graphql).post(graphql))
   `NODE_ENV` is `production`.
 - **Viewer:** `Option<Jwt<Claims>>` validates the token like a Rust route, and the claims become
   request data for the resolvers.
-- **Types:** `orionrs_graphql::Date` is the Orionjs `Date` scalar. The Rust schema doesn't share
-  types with the app's schema: keep the types both schemas return in sync. `params` describes the
+- **Variables:** like in graphql-js, an argument or input field set to a nullable variable the
+  request doesn't send is left out: an `async_graphql::MaybeUndefined` argument is `Undefined`
+  (`null` only when the request sends `null`), and an argument with a default gets it. An update
+  that keeps the fields it isn't sent then answers like the app did.
+- **Types:** `orionrs_graphql::Date` is the Orionjs `Date` scalar and `orionrs_graphql::BigInt` the
+  scalar of `integer` fields and params. A float that is an integer is written `1`, not `1.0`,
+  like `JSON.stringify`. The Rust schema doesn't share types with the app's schema: keep the
+  types both schemas return in sync. `params` describes the
   resolvers you register with `Params::resolver`, using the serialized Orionjs schema of their
   params.
+
+Paginated queries answer like `createPaginatedResolver` of `@orion-js/paginated-mongodb`.
+`Pagination` reads `page` (default 1) and `limit` (default 20, `0` for no limit), and with
+`sort(...)` `sortBy` and `sortType`, validated like Orionjs. `Paginated<T>` is the
+`Paginated{Model}` type, with `_id`, `totalCount`, `totalPages`, `hasNextPage`,
+`hasPreviousPage`, and `items`, which only runs when the query selects it:
+
+```rust
+use orionrs_graphql::{BigInt, Paginated, Pagination, paginated_id};
+
+#[Object]
+impl ExamplesQuery {
+    async fn examples(
+        &self,
+        context: &Context<'_>,
+        page: Option<BigInt>,
+        limit: Option<BigInt>,
+        sort_by: Option<String>,
+        sort_type: Option<String>,
+        filter: Option<String>,
+    ) -> Result<Paginated<Example>> {
+        let pagination = Pagination::new(page, limit)
+            .sort(sort_by, sort_type, &["createdAt", "name"], (Some("createdAt"), Some("desc")));
+        pagination.validate()?;
+        // The `_id` hashes the params like Orionjs: leave out the ones the request didn't send.
+        let mut params = pagination.params();
+        if let Some(filter) = &filter {
+            params.insert("filter".into(), filter.clone().into());
+        }
+        let user_id = context.data_opt::<Claims>().map(|claims| claims.sub.as_str());
+        let id = paginated_id(None, user_id, &params);
+
+        let query = doc! {"name": {"$regex": filter.unwrap_or_default()}};
+        let count = examples().count_documents(query.clone()).await.internal()?;
+        let options = mongo::options::FindOptions::builder()
+            .skip(pagination.skip())
+            .limit(pagination.limit())
+            .sort(pagination.sort_document())
+            .build();
+        let items = async move {
+            let cursor = examples().find(query).with_options(options).await.internal()?;
+            cursor.try_collect().await.internal()
+        };
+        Ok(Paginated::new(id, &pagination, count, items))
+    }
+}
+```
+
+`paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set.
 
 ### Logs
 
@@ -589,6 +649,15 @@ follows, each event is a JSON line in the logger's format, so log queries keep w
 
 `fileName` is the module that logged and `metadata.value` has the event's fields. Call
 `orionrs::logging::init()` first in `main` to keep what is logged before `App::run`.
+
+`orionrs::logging::init_with(layer)` adds a layer that gets the same events, like Sentry's, which
+an Orionjs app may get errors from `logger.error` with:
+
+```rust
+let _sentry = sentry::init(env().get("sentry_dsn", "SENTRY_DSN"));
+orionrs::logging::init_with(sentry_tracing::layer());
+App::new() // ...
+```
 
 ## A full example
 

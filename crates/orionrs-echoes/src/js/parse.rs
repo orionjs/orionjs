@@ -32,8 +32,8 @@ enum Js {
     Set(Vec<Js>),
 }
 
-/// Parses a serialized value. A top-level `undefined` is `Bson::Undefined`; inside objects
-/// `undefined` properties are left out and inside arrays they become `null`. Maps with string
+/// Parses a serialized value. `undefined` is `Bson::Undefined` at the top level and in objects
+/// (a JS object keeps the property), and `null` inside arrays. Maps with string
 /// keys become documents (other maps, arrays of `[key, value]`), sets become arrays and URLs
 /// strings. Integers become Int32 or Int64, like the MongoDB driver stores them.
 pub fn parse(input: &str) -> Result<Bson, ParseError> {
@@ -328,16 +328,13 @@ fn number_to_bson(value: f64) -> Bson {
 }
 
 fn to_document(entries: impl IntoIterator<Item = (String, Js)>) -> Document {
-    entries
-        .into_iter()
-        .filter(|(_, value)| *value != Js::Undefined)
-        .map(|(key, value)| (key, to_bson(value, false)))
-        .collect()
+    entries.into_iter().map(|(key, value)| (key, to_bson(value, true))).collect()
 }
 
-fn to_bson(value: Js, top_level: bool) -> Bson {
+/// `keep_undefined`: at the top level and for object properties.
+fn to_bson(value: Js, keep_undefined: bool) -> Bson {
     match value {
-        Js::Undefined if top_level => Bson::Undefined,
+        Js::Undefined if keep_undefined => Bson::Undefined,
         Js::Undefined | Js::Null => Bson::Null,
         Js::Bool(value) => Bson::Boolean(value),
         Js::Number(value) => number_to_bson(value),
@@ -371,3 +368,4 @@ fn to_bson(value: Js, top_level: bool) -> Bson {
         }
     }
 }
+

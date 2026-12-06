@@ -68,7 +68,7 @@ fn expected() -> Vec<(&'static str, Bson)> {
             "regexps",
             bson!({"flags": regex("echoes", "giu"), "slash": regex("a\\/b<c>", ""), "plain": regex("x", "")}),
         ),
-        ("undefinedValues", bson!({"list": [1, null, 3]})),
+        ("undefinedValues", bson!({"missing": Bson::Undefined, "list": [1, null, 3]})),
         ("map", bson!({"a": 1, "b": Bson::DateTime(DateTime::from_millis(1000))})),
         ("objectKeyMap", bson!([[{"key": 1}, "value"]])),
         ("set", bson!([1, "two", null])),

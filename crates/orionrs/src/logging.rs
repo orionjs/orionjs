@@ -19,13 +19,24 @@ use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 use tracing_subscriber::util::SubscriberInitExt as _;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, Registry};
 
 /// Installs the logger, unless the process already has one. [`crate::App::run`] calls it;
 /// call it first in `main` to also keep what is logged before `run`.
 pub fn init() {
+    install(None);
+}
+
+/// [`init`] with another layer that gets the events too, like `sentry_tracing::layer()` to
+/// send errors to Sentry, as `logger.error` does in Orionjs apps with Sentry. Call it first in
+/// `main`; [`crate::App::run`] keeps it.
+pub fn init_with<L: Layer<Registry> + Send + Sync + 'static>(layer: L) {
+    install(Some(Box::new(layer)));
+}
+
+fn install(layer: Option<Box<dyn Layer<Registry> + Send + Sync>>) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let registry = tracing_subscriber::registry().with(filter);
+    let registry = tracing_subscriber::registry().with(layer).with(filter);
     let _ = if is_json() {
         registry.with(OrionJsonLayer).try_init()
     } else {

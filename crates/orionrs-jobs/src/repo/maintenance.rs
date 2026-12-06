@@ -103,6 +103,9 @@ impl JobsRepo {
         hint: AcquisitionHint,
         partition: u32,
     ) -> Result<f64> {
+        // The hints are the partition indexes, which a database dogs set up before 4.6.5 lacks
+        // until they are created.
+        self.ensure_indexes().await;
         let command = doc! {
             "explain": {
                 "find": RECORDS_COLLECTION,
