@@ -25,7 +25,7 @@ impl From<Date> for DateTime {
 impl ScalarType for Date {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
-            Value::String(text) => DateTime::parse_rfc3339_str(&text).map(Self).map_err(|_| {
+            Value::String(text) => parse(&text).map(Self).ok_or_else(|| {
                 InputValueError::custom(format!("DateTime cannot represent an invalid date-time-string {text}."))
             }),
             other => Err(InputValueError::custom(format!("DateTime cannot represent non string or Date type {other}"))),
@@ -35,4 +35,11 @@ impl ScalarType for Date {
     fn to_value(&self) -> Value {
         Value::String(orionrs_mongo::date::to_iso_string(self.0).unwrap_or_default())
     }
+}
+
+/// Milliseconds rounded down, like `Date` in JS (also before 1970).
+fn parse(text: &str) -> Option<DateTime> {
+    let date = time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).ok()?;
+    let millis = date.unix_timestamp_nanos().div_euclid(1_000_000);
+    Some(DateTime::from_millis(i64::try_from(millis).ok()?))
 }

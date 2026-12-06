@@ -32,7 +32,7 @@ pub enum Error {
 
 /// The Node driver's pool size. The Rust driver defaults to 10 connections, which caps a busy
 /// service well below what the same service did in Node.
-pub const DEFAULT_MAX_POOL_SIZE: u32 = 100;
+const DEFAULT_MAX_POOL_SIZE: u32 = 100;
 
 /// Connects to `mongo_url` / `MONGO_URL` and returns its default database. See
 /// [`client_options`] for the options it uses.
@@ -45,13 +45,14 @@ pub async fn connect_named(env: &Env, name: &str) -> Result<Database, Error> {
     connect_with(client_options(env, name).await?)
 }
 
-/// Connects to `url` with the options of [`parse_url`].
+/// Connects to `url`, with a pool of 100 connections (the Node driver's) unless the url sets
+/// `maxPoolSize`.
 pub async fn connect_url(url: &str) -> Result<Database, Error> {
     connect_with(parse_url(url).await?)
 }
 
 /// The options [`connect`] (`name` = `"main"`) and [`connect_named`] use: the connection's url
-/// read with [`parse_url`], plus the CA file in `mongo_tls_ca_file` / `MONGO_TLS_CA_FILE` when
+/// with a pool of 100 connections unless it sets `maxPoolSize`, plus the CA file in `mongo_tls_ca_file` / `MONGO_TLS_CA_FILE` when
 /// the url enables TLS and doesn't set `tlsCAFile` itself, for clusters with a private CA (what
 /// `NODE_EXTRA_CA_CERTS` does in Node). Change them and connect with [`connect_with`]:
 ///
@@ -73,9 +74,9 @@ pub async fn client_options(env: &Env, name: &str) -> Result<ClientOptions, Erro
     Ok(options)
 }
 
-/// The options of a MongoDB url, with the pool size of the Node driver
-/// ([`DEFAULT_MAX_POOL_SIZE`]) unless the url sets `maxPoolSize`.
-pub async fn parse_url(url: &str) -> Result<ClientOptions, Error> {
+/// The options of a MongoDB url, with the pool size of the Node driver unless the url sets
+/// `maxPoolSize`.
+async fn parse_url(url: &str) -> Result<ClientOptions, Error> {
     let mut options = ClientOptions::parse(url).await?;
     options.max_pool_size = options.max_pool_size.or(Some(DEFAULT_MAX_POOL_SIZE));
     Ok(options)

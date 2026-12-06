@@ -131,7 +131,7 @@ where
 }
 
 /// The query string parsed the way Express parses it by default (the `qs` package): nested keys
-/// (`filter[status]=active`), lists (`ids[]=1&ids[]=2`, `ids[0]=1` or `ids=1&ids=2`) and up to 5
+/// (`filter[status]=active`, also with encoded brackets), `+` as a space, lists (`ids[]=1&ids[]=2`, `ids[0]=1` or `ids=1&ids=2`) and up to 5
 /// levels deep. A query string that doesn't match `T` is a `UserError` with code
 /// `invalidQuery`.
 ///
@@ -160,6 +160,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for QsQuery<T> {
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Error> {
         let query = parts.uri.query().unwrap_or_default();
         serde_qs::Config::new()
+            .use_form_encoding(true)
             .deserialize_str(query)
             .map(Self)
             .map_err(|error| rejection_error("invalidQuery", "Invalid query string", StatusCode::BAD_REQUEST, error.to_string()))
@@ -279,7 +280,7 @@ mod tests {
         }));
         let get = |uri: &str| axum::http::Request::get(uri).body(Body::empty()).unwrap();
 
-        let response = app.clone().oneshot(get("/?filter[status]=a%20b&filter[ids][]=1&filter[ids][]=2&tags=x&tags=y")).await.unwrap();
+        let response = app.clone().oneshot(get("/?filter%5Bstatus%5D=a+b&filter[ids][]=1&filter[ids][]=2&tags=x&tags=y")).await.unwrap();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(body, r#"a b [1, 2] ["x", "y"]"#);
 

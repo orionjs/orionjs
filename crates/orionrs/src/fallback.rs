@@ -9,9 +9,9 @@ use axum::response::{IntoResponse, Response};
 use orionrs_core::node::NodeClient;
 use tower::ServiceExt as _;
 
-/// The request's URI before its trailing slash was removed, to forward it as it came.
+/// The request's URI before its trailing slash was toggled, to forward it as it came.
 #[derive(Clone)]
-struct UntrimmedUri(Uri);
+struct OriginalUri(Uri);
 
 /// Sets the fallbacks of `routes`. Without Node or Express compatibility they keep axum's
 /// defaults (404, and 405 for a path without the method).
@@ -29,11 +29,11 @@ pub(crate) fn with_fallback(routes: Router, node: Option<NodeClient>, express: b
     let first = move |request: Request| {
         let (retry, last) = (retry.clone(), last.clone());
         async move {
-            match trim_trailing_slash(request.uri()) {
-                Some(trimmed) => {
+            match toggle_trailing_slash(request.uri()) {
+                Some(toggled) => {
                     let mut request = request;
-                    let original = std::mem::replace(request.uri_mut(), trimmed);
-                    request.extensions_mut().insert(UntrimmedUri(original));
+                    let original = std::mem::replace(request.uri_mut(), toggled);
+                    request.extensions_mut().insert(OriginalUri(original));
                     match retry.oneshot(request).await {
                         Ok(response) => response,
                         Err(infallible) => match infallible {},
@@ -47,7 +47,7 @@ pub(crate) fn with_fallback(routes: Router, node: Option<NodeClient>, express: b
 }
 
 async fn last_fallback(node: Option<NodeClient>, mut request: Request) -> Response {
-    if let Some(UntrimmedUri(uri)) = request.extensions_mut().remove::<UntrimmedUri>() {
+    if let Some(OriginalUri(uri)) = request.extensions_mut().remove::<OriginalUri>() {
         *request.uri_mut() = uri;
     }
     match node {
@@ -56,13 +56,18 @@ async fn last_fallback(node: Option<NodeClient>, mut request: Request) -> Respon
     }
 }
 
-/// Express matches routes with or without one trailing slash (`/items/` is `/items`).
-fn trim_trailing_slash(uri: &Uri) -> Option<Uri> {
+/// Express matches routes with or without one trailing slash: `/items/` is `/items`, and
+/// `/items` is a route declared as `/items/`.
+fn toggle_trailing_slash(uri: &Uri) -> Option<Uri> {
     let path = uri.path();
-    let trimmed = path.strip_suffix('/').filter(|trimmed| !trimmed.is_empty() && !trimmed.ends_with('/'))?;
+    let toggled = match path.strip_suffix('/') {
+        Some(trimmed) if trimmed.is_empty() || trimmed.ends_with('/') => return None,
+        Some(trimmed) => trimmed.to_string(),
+        None => format!("{path}/"),
+    };
     let path_and_query = match uri.query() {
-        Some(query) => format!("{trimmed}?{query}"),
-        None => trimmed.to_string(),
+        Some(query) => format!("{toggled}?{query}"),
+        None => toggled,
     };
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(path_and_query.parse().ok()?);
@@ -95,7 +100,7 @@ mod tests {
     use axum::routing::get;
     use tower::ServiceExt as _;
 
-    use super::{trim_trailing_slash, with_fallback};
+    use super::{toggle_trailing_slash, with_fallback};
 
     async fn call(router: &Router, method: &str, uri: &str) -> (StatusCode, String) {
         let request = Request::builder().method(method).uri(uri).body(Body::empty()).unwrap();
@@ -106,13 +111,13 @@ mod tests {
     }
 
     #[test]
-    fn trims_one_trailing_slash() {
-        let trim = |uri: &str| trim_trailing_slash(&uri.parse().unwrap()).map(|uri| uri.to_string());
-        assert_eq!(trim("/items/?a=1").as_deref(), Some("/items?a=1"));
-        assert_eq!(trim("/items/"), Some("/items".into()));
-        assert_eq!(trim("/"), None);
-        assert_eq!(trim("/items"), None);
-        assert_eq!(trim("/items//"), None);
+    fn toggles_one_trailing_slash() {
+        let toggle = |uri: &str| toggle_trailing_slash(&uri.parse().unwrap()).map(|uri| uri.to_string());
+        assert_eq!(toggle("/items/?a=1").as_deref(), Some("/items?a=1"));
+        assert_eq!(toggle("/items/"), Some("/items".into()));
+        assert_eq!(toggle("/items"), Some("/items/".into()));
+        assert_eq!(toggle("/"), None);
+        assert_eq!(toggle("/items//"), None);
     }
 
     #[tokio::test]
@@ -124,9 +129,12 @@ mod tests {
 
     #[tokio::test]
     async fn answers_like_express() {
-        let item = Router::new().route("/items/{id}", get(|path: axum::extract::Path<String>| async move { path.0 }));
+        let item = Router::new()
+            .route("/items/{id}", get(|path: axum::extract::Path<String>| async move { path.0 }))
+            .route("/list/", get(|| async { "list" }));
         let router = with_fallback(item, None, true);
         assert_eq!(call(&router, "GET", "/items/a/").await, (StatusCode::OK, "a".into()));
+        assert_eq!(call(&router, "GET", "/list").await, (StatusCode::OK, "list".into()));
         let (status, page) = call(&router, "POST", "/items/a/").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(page.contains("<pre>Cannot POST /items/a/</pre>"));

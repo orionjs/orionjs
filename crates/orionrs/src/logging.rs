@@ -33,15 +33,15 @@ pub fn init() {
     };
 }
 
-/// The JS logger's rule: JSON when `NODE_ENV` is `production` and `ORION_DEV` isn't set.
+/// The JS logger's rule: JSON when `NODE_ENV` is `production` and `ORION_DEV` is empty.
 fn is_json() -> bool {
-    std::env::var("NODE_ENV").is_ok_and(|env| env == "production") && std::env::var_os("ORION_DEV").is_none()
+    std::env::var("NODE_ENV").is_ok_and(|env| env == "production")
+        && std::env::var_os("ORION_DEV").is_none_or(|dev| dev.is_empty())
 }
 
-/// The JSON format of `@orion-js/logger` as a `tracing` layer, to combine with other layers
-/// in your own subscriber.
+/// The JSON format of `@orion-js/logger` as a `tracing` layer.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct OrionJsonLayer;
+struct OrionJsonLayer;
 
 impl<S: Subscriber> Layer<S> for OrionJsonLayer {
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {

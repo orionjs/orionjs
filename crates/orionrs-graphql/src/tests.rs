@@ -47,18 +47,63 @@ impl ExamplesQuery {
         date
     }
 
+    async fn leaky(&self) -> Result<Option<String>, Error> {
+        Err(Error::internal("Failed to parse mongodb://admin:hunter2@db"))
+    }
+
+    async fn required(&self) -> Result<String, Error> {
+        Err(Error::user("notFound", "Not found"))
+    }
+
+    async fn example(&self) -> Example {
+        Example
+    }
+
+    async fn sum(&self, input: SumInput) -> i32 {
+        input.values.iter().sum()
+    }
+
     async fn epoch(&self) -> Date {
         Date(DateTime::from_millis(0))
     }
 }
 
+struct Example;
+
+#[Object]
+impl Example {
+    async fn name(&self) -> &str {
+        "example"
+    }
+
+    async fn id(&self) -> Result<String, Error> {
+        Err(Error::user("notFound", "Not found"))
+    }
+
+    async fn label(&self) -> Result<Option<String>, Error> {
+        Err(Error::user("notFound", "Not found"))
+    }
+}
+
+#[derive(async_graphql::InputObject)]
+struct SumInput {
+    values: Vec<i32>,
+}
+
 #[derive(MergedObject, Default)]
 struct Query(ExamplesQuery, ParamsQuery);
+
+static WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Mutation;
 
 #[Object]
 impl Mutation {
+    async fn write(&self, value: Option<i32>) -> Option<i32> {
+        WRITES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        value
+    }
+
     async fn rename(&self, name: String) -> Result<Option<String>, Error> {
         if name.is_empty() {
             return Err(Error::validation([("name", "required")]));
@@ -241,4 +286,60 @@ async fn reads_and_writes_dates_like_orionjs() {
     let (status, body) = query("{ date(date: \"yesterday\") }").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["errors"][0]["message"].as_str().unwrap().contains("invalid date-time-string yesterday"));
+}
+
+#[tokio::test]
+async fn keeps_resolver_errors_out_of_request_errors() {
+    let (status, body) = query("{ hello leaky }").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"], json!({"hello": "Hello ", "leaky": null}));
+    assert_eq!(body["errors"][0]["message"], "Internal server error");
+    assert!(!body.to_string().contains("hunter2"));
+}
+
+#[tokio::test]
+async fn sets_null_on_the_closest_nullable_field() {
+    let (_, body) = query("{ hello required }").await;
+    assert_eq!(body["data"], Value::Null);
+    let (_, body) = query("{ hello example { name label } }").await;
+    assert_eq!(body["data"], json!({"hello": "Hello ", "example": {"name": "example", "label": null}}));
+    let (_, body) = query("{ hello item: example { name id } }").await;
+    assert_eq!(body["data"], Value::Null);
+}
+
+#[tokio::test]
+async fn checks_variables_before_running_mutations() {
+    let before = WRITES.load(std::sync::atomic::Ordering::SeqCst);
+    let mutation = "mutation($name: String!) { write(value: 1) rename(name: $name) }";
+    let (status, body) = post(json!({"query": mutation})).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::OK, &json!("BAD_USER_INPUT")));
+    assert_eq!(body["errors"][0]["message"], "Variable \"$name\" of required type \"String!\" was not provided.");
+    assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), before);
+
+    let nested = json!({"query": "query($value: Int!) { sum(input: {values: [$value]}) }", "variables": {"value": "x"}});
+    let (status, body) = post(nested).await;
+    assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::OK, &json!("BAD_USER_INPUT")));
+}
+
+#[tokio::test]
+async fn refuses_what_apollo_refuses_over_get() {
+    let get = |method: &str, uri: &str| {
+        Request::builder().method(method).uri(uri).header("apollo-require-preflight", "true").body(Body::empty()).unwrap()
+    };
+    let (status, _) = send(get("GET", "/graphql?query=mutation%20Named%20%7B%20write%20%7D")).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    let (status, body) = send(get("GET", "/graphql?query=%7B%20hello%20%7D&query=%7B%20count%20%7D")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["errors"][0]["message"], "The 'query' search parameter may only be specified once.");
+    let response = router().oneshot(get("HEAD", "/graphql?query=%7B%20hello%20%7D")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let empty_type = Request::get("/graphql?query=%7B%20hello%20%7D").header("content-type", "").body(Body::empty()).unwrap();
+    assert_eq!(send(empty_type).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn rounds_dates_down_like_javascript() {
+    let (_, body) = query("{ date(date: \"1969-12-31T23:59:59.9995Z\") }").await;
+    assert_eq!(body["data"]["date"], "1969-12-31T23:59:59.999Z");
 }

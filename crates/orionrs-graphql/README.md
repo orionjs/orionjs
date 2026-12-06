@@ -4,7 +4,7 @@ GraphQL for [orionrs](https://crates.io/crates/orionrs) on [async-graphql](https
 
 - resolver errors with the message and `extensions` of Orionjs errors (`isOrionError`, `isValidationError`, `code`, `hash`, `info`), and internal errors reduced to their hash;
 - Apollo's CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status and error codes;
-- a failed nullable field answered as `null` next to the others;
+- a failed field answered as `null`, or the closest nullable field above it, like graphql-js;
 - the `Date` scalar and the `params` query that `AutoForm` reads.
 
 ```rust

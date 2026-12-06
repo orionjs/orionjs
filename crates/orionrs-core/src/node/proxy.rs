@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{StatusCode, Uri, Version};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioIo;
@@ -114,7 +114,7 @@ fn tunnel(mut response: hyper::Response<hyper::body::Incoming>, client: OnUpgrad
 
 pub(crate) fn unavailable(message: &str) -> Response {
     let body = json!({"error": "OrionjsUnavailable", "message": message});
-    (StatusCode::BAD_GATEWAY, axum::Json(body)).into_response()
+    crate::json_response(StatusCode::BAD_GATEWAY, &body)
 }
 
 fn set_forwarded_headers(request: &mut Request) {

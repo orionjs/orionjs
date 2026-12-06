@@ -451,8 +451,8 @@ publisher.publish(&ExampleCreated { example_id: id }).await?;
 ```
 
 A request echo answers `null` for `None`. To answer `undefined`, like a JS handler that returns
-nothing, use `type Response = OrUndefined<T>` (`OrUndefined(None)` is `undefined`) or
-`type Response = Undefined`.
+nothing, use `type Response = orionrs::echoes::OrUndefined<T>`: `OrUndefined(None)` is
+`undefined`.
 
 Use the same `consumerGroup` as the app. The requests password is read from `echoes_password` /
 `ECHOES_PASSWORD` (or set explicitly with `.password(...)`), and the handler path defaults to
@@ -495,9 +495,9 @@ struct ExamplesQuery;
 
 #[Object]
 impl ExamplesQuery {
-    async fn me(&self, context: &Context<'_>) -> Result<String> {
+    async fn me(&self, context: &Context<'_>) -> Result<Option<String>> {
         let claims = context.data_opt::<Claims>().ok_or_else(|| Error::auth("Not logged in"))?;
-        Ok(claims.sub.clone())
+        Ok(Some(claims.sub.clone()))
     }
 }
 
@@ -543,10 +543,12 @@ App::new().routes(Router::new().route("/graphql-rs", get(graphql).post(graphql))
   `Error::auth` reach the client with the message and `extensions` of `@orion-js/graphql`
   (`isOrionError`, `isValidationError`, `code`, `hash`, and `info`). Any other error passed with `?`
   (`Error::internal`, a MongoDB error...) is logged and reaches the client only as
-  `Internal server error` and its hash. A field whose resolver failed is `null`, next to the others.
+  `Internal server error` and its hash. A failed field is `null`, or the closest nullable field
+  above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
+  resolvers to answer like the app did.
 - **Requests:** CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status
-  codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for variables of the
-  wrong type. Like Apollo in production, call `.disable_introspection()` on the schema builder when
+  codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for missing variables
+  or variables of the wrong type. `orionrs-graphql` needs Rust 1.89, like `async-graphql`. Like Apollo in production, call `.disable_introspection()` on the schema builder when
   `NODE_ENV` is `production`.
 - **Viewer:** `Option<Jwt<Claims>>` validates the token like a Rust route, and the claims become
   request data for the resolvers.
@@ -566,8 +568,7 @@ follows, each event is a JSON line in the logger's format, so log queries keep w
 ```
 
 `fileName` is the module that logged and `metadata.value` has the event's fields. Call
-`orionrs::logging::init()` first in `main` to keep what is logged before `App::run`, or add
-`orionrs::logging::OrionJsonLayer` to your own subscriber.
+`orionrs::logging::init()` first in `main` to keep what is logged before `App::run`.
 
 ## A full example
 

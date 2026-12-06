@@ -66,13 +66,6 @@ impl JwtConfig {
         self
     }
 
-    /// Another HMAC-SHA256 secret.
-    pub fn hs256_key(mut self, secret: impl AsRef<[u8]>) -> Self {
-        let validation = Validation::new(Algorithm::HS256);
-        self.keys.push(Arc::new(JwtKey { key: hs256_key(secret.as_ref()), validation }));
-        self
-    }
-
     /// Reads the token from this header (`x-orion-jwt`, for example) instead of
     /// `Authorization`. A `Bearer ` prefix is optional there.
     pub fn header(mut self, name: impl Into<String>) -> Self {
@@ -86,7 +79,7 @@ impl JwtConfig {
     }
 
     /// The token of a request, if it has one.
-    pub fn get_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+    fn get_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let value = match &self.header {
             Some(name) => headers.get(name.as_str()),
             None => headers.get(AUTHORIZATION),
@@ -109,19 +102,24 @@ impl JwtConfig {
     pub fn decode<C: DeserializeOwned>(&self, token: &str) -> Result<C, Error> {
         let algorithm = decode_header(token).map_err(|error| invalid_token(&error))?.alg;
         let mut last_error = None;
+        let mut invalid_key = None;
         for key in self.keys.iter().filter(|key| key.validation.algorithms.contains(&algorithm)) {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
-                Err(error) => return Err(Error::internal(format!("Invalid JWT key: {error}"))),
+                Err(error) => {
+                    invalid_key = Some(error);
+                    continue;
+                }
             };
             match decode::<C>(token, decoding_key, &key.validation) {
                 Ok(data) => return Ok(data.claims),
                 Err(error) => last_error = Some(error),
             }
         }
-        match last_error {
-            Some(error) => Err(invalid_token(&error)),
-            None => Err(Error::auth("Invalid token: InvalidAlgorithm")),
+        match (last_error, invalid_key) {
+            (Some(error), _) => Err(invalid_token(&error)),
+            (None, Some(error)) => Err(Error::internal(format!("Invalid JWT key: {error}"))),
+            (None, None) => Err(Error::auth("Invalid token: InvalidAlgorithm")),
         }
     }
 }
@@ -255,5 +253,7 @@ mod tests {
     fn rejects_every_token_with_an_empty_secret() {
         let token = hs256("secret", &claims(None));
         assert!(matches!(JwtConfig::hs256("").decode::<Claims>(&token), Err(Error::Internal(_))));
+        let config = JwtConfig::hs256("").key(DecodingKey::from_secret(b"secret").unwrap(), Validation::new(Algorithm::HS256));
+        assert_eq!(config.decode::<Claims>(&token).unwrap(), claims(None));
     }
 }

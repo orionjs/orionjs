@@ -69,7 +69,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::task::JoinHandle;
 
-pub use echo::{BatchItem, EchoEvent, EchoRequest, EventContext, EventOptions, OrUndefined, Undefined};
+pub use echo::{BatchItem, EchoEvent, EchoRequest, EventContext, EventOptions, OrUndefined};
 pub use orionrs_pulse;
 pub use publisher::Publisher;
 

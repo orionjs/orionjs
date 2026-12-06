@@ -96,7 +96,7 @@ impl From<Error> for StartError {
     }
 }
 
-type RouterLayer = Box<dyn FnOnce(Router) -> Router + Send>;
+type RouterLayer = Box<dyn FnOnce(Router) -> Router + Send + Sync>;
 
 #[derive(Default)]
 pub struct App {

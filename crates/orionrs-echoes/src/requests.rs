@@ -33,7 +33,7 @@ pub(crate) struct RequestsState {
 /// before looking at the rest.
 struct EchoesRequest<'a> {
     method: Option<&'a str>,
-    serialized_params: Option<&'a str>,
+    serialized_params: Option<&'a Value>,
     signature: Option<&'a str>,
 }
 
@@ -43,7 +43,7 @@ impl<'a> EchoesRequest<'a> {
         let text = |value: Option<&'a Value>| value.and_then(Value::as_str);
         Self {
             method: text(body.and_then(|body| body.get("method"))),
-            serialized_params: text(body.and_then(|body| body.get("serializedParams"))),
+            serialized_params: body.and_then(|body| body.get("serializedParams")),
             signature: text(value.get("signature")),
         }
     }
@@ -98,7 +98,12 @@ async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option
         let method = request.method.unwrap_or("undefined");
         return plain_error(&format!("Echo named {method} not found in this service"));
     };
-    let Ok(params) = request.serialized_params.map(js::parse).transpose() else {
+    let params = match request.serialized_params {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(serialized)) => js::parse(serialized).map(Some).map_err(drop),
+        Some(_) => Err(()),
+    };
+    let Ok(params) = params else {
         return plain_error("Error deserializing echo message");
     };
     match echo(params).await {

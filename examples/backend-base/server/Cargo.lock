@@ -1902,6 +1902,7 @@ dependencies = [
 name = "orionrs-mongo"
 version = "5.0.4"
 dependencies = [
+ "futures-util",
  "mongodb",
  "orionrs-env",
  "rand 0.9.5",

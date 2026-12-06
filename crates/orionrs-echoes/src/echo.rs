@@ -90,16 +90,6 @@ impl<T: Serialize> Serialize for OrUndefined<T> {
     }
 }
 
-/// A request echo that always answers `undefined`: `type Response = Undefined`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Undefined;
-
-impl Serialize for Undefined {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Bson::Undefined.serialize(serializer)
-    }
-}
-
 /// Per-event settings, like `createEchoEvent` options in JS.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EventOptions {

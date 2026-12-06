@@ -60,14 +60,6 @@ impl EchoRequest for MaybeName {
     type Response = crate::OrUndefined<String>;
 }
 
-#[derive(Deserialize)]
-struct Nothing {}
-
-impl EchoRequest for Nothing {
-    const METHOD: &'static str = "nothing";
-    type Response = crate::Undefined;
-}
-
 fn echoes() -> Echoes {
     Echoes::new()
         .password("test-secret")
@@ -89,7 +81,6 @@ fn echoes() -> Echoes {
         })
         .request(|_: Crash| async move { Err(Error::internal("database is down")) })
         .request(|params: MaybeName| async move { Ok(params.name.into()) })
-        .request(|_: Nothing| async move { Ok(crate::Undefined) })
 }
 
 async fn router(node: Option<Arc<StubNode>>) -> axum::Router {
@@ -141,9 +132,7 @@ async fn answers_undefined() {
     let router = router(None).await;
     let (_, body) = call(router.clone(), request("maybeName", r#"{"name":"Ada"}"#, SIGNATURE)).await;
     assert_eq!(body, json!({"result": r#""Ada""#}));
-    let (_, body) = call(router.clone(), request("maybeName", "{}", SIGNATURE)).await;
-    assert_eq!(body, json!({"result": "undefined"}));
-    let (_, body) = call(router, request("nothing", "{}", SIGNATURE)).await;
+    let (_, body) = call(router, request("maybeName", "{}", SIGNATURE)).await;
     assert_eq!(body, json!({"result": "undefined"}));
 }
 
@@ -165,8 +154,12 @@ async fn checks_the_signature_before_the_body() {
     let router = router(None).await;
     let (status, body) = call(router.clone(), json!({"nothing": true})).await;
     assert_eq!((status, body["error"].as_str()), (200, Some("Echoes invalid signature")));
-    let (status, body) = call(router, json!({"signature": SIGNATURE})).await;
+    let (status, body) = call(router.clone(), json!({"signature": SIGNATURE})).await;
     assert_eq!((status, body["error"].as_str()), (200, Some("Echo named undefined not found in this service")));
+    let mut object_params = request("maybeName", "{}", SIGNATURE);
+    object_params["body"]["serializedParams"] = json!({"name": "Ada"});
+    let (_, body) = call(router, object_params).await;
+    assert_eq!(body["error"], "Error deserializing echo message");
 }
 
 #[tokio::test]

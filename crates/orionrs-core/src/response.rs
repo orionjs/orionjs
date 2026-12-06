@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 /// `application/json; charset=utf-8`, what `res.json()` sends in Express.
-pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 /// `value` as JSON with `status`, like `res.status(status).json(value)` in Express. A value
 /// that can't be serialized is answered as a 500, like [`axum::Json`].

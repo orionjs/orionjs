@@ -7,8 +7,8 @@
 //! - [`GraphQLRequest`] reads `POST` and `GET` requests with Apollo's CSRF prevention, and
 //!   refuses batches like `@orion-js/graphql`.
 //! - [`execute`] runs them and answers with Apollo's status codes and error codes. Resolver
-//!   errors get the message and `extensions` of Orionjs errors, and a failed field is `null`
-//!   next to the others.
+//!   errors get the message and `extensions` of Orionjs errors, and a failed field is `null` (or
+//!   the closest nullable field above it is), like in graphql-js.
 //! - [`Date`] is the `Date` scalar of Orionjs schemas, and [`ParamsQuery`] the `params` query
 //!   that `AutoForm` reads.
 //!
@@ -26,9 +26,9 @@
 //!
 //! #[Object]
 //! impl Query {
-//!     async fn me(&self, context: &async_graphql::Context<'_>) -> Result<String, Error> {
+//!     async fn me(&self, context: &async_graphql::Context<'_>) -> Result<Option<String>, Error> {
 //!         let claims = context.data_opt::<Claims>().ok_or_else(|| Error::auth("Not logged in"))?;
-//!         Ok(claims.sub.clone())
+//!         Ok(Some(claims.sub.clone()))
 //!     }
 //! }
 //!
@@ -68,12 +68,13 @@
 
 mod date;
 mod errors;
+mod nulls;
 mod params;
 mod request;
 mod response;
 
 pub use date::Date;
-pub use params::{Params, ParamsQuery, ResolverInfo, ResolverParams};
+pub use params::{Params, ParamsQuery, ResolverInfo};
 pub use request::GraphQLRequest;
 pub use response::execute;
 

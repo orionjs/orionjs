@@ -2046,6 +2046,7 @@ name = "orionrs-graphql"
 version = "5.0.4"
 dependencies = [
  "async-graphql",
+ "async-graphql-value",
  "axum",
  "http-body-util",
  "orionrs",
@@ -2054,6 +2055,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "time",
  "tokio",
  "tower",
  "tracing",

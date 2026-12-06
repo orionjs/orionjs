@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use axum::body::to_bytes;
 use axum::extract::{FromRequest, Query, Request};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use serde_json::{Map, Value};
 
@@ -34,12 +34,6 @@ impl GraphQLRequest {
         self.request = self.request.data(data);
         self
     }
-
-    /// The `async-graphql` request, to change it.
-    pub fn map(mut self, update: impl FnOnce(async_graphql::Request) -> async_graphql::Request) -> Self {
-        self.request = update(self.request);
-        self
-    }
 }
 
 impl<S: Send + Sync> FromRequest<S> for GraphQLRequest {
@@ -49,13 +43,16 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLRequest {
         if !is_preflighted(request.headers()) {
             return Err(bad_request(StatusCode::BAD_REQUEST, CSRF_MESSAGE));
         }
-        if request.method() == Method::GET || request.method() == Method::HEAD {
-            let Query(params) = Query::<HashMap<String, String>>::try_from_uri(request.uri())
+        if request.method() == Method::GET {
+            let Query(params) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
                 .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "Invalid query string"))?;
             return from_search_params(&params).map(|request| Self { request, is_get: true });
         }
         if request.method() != Method::POST {
-            return Err(bad_request(StatusCode::METHOD_NOT_ALLOWED, "Apollo Server supports only GET/POST requests."));
+            let mut response =
+                bad_request(StatusCode::METHOD_NOT_ALLOWED, "Apollo Server supports only GET/POST requests.");
+            response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET, POST"));
+            return Err(response);
         }
         if !is_json(request.headers()) {
             return Err(bad_request(StatusCode::BAD_REQUEST, "POST body missing, invalid Content-Type, or JSON object has no keys."));
@@ -96,7 +93,16 @@ fn from_body(body: &Map<String, Value>) -> Result<async_graphql::Request, Respon
     build(query, operation_name, variables)
 }
 
-fn from_search_params(params: &HashMap<String, String>) -> Result<async_graphql::Request, Response> {
+fn from_search_params(pairs: &[(String, String)]) -> Result<async_graphql::Request, Response> {
+    let mut params = HashMap::new();
+    for (key, value) in pairs {
+        if params.insert(key.as_str(), value.as_str()).is_some()
+            && ["query", "variables", "operationName", "extensions"].contains(&key.as_str())
+        {
+            let message = format!("The '{key}' search parameter may only be specified once.");
+            return Err(bad_request(StatusCode::BAD_REQUEST, &message));
+        }
+    }
     let variables = match params.get("variables") {
         None => None,
         Some(variables) => match serde_json::from_str::<Value>(variables) {
@@ -105,7 +111,8 @@ fn from_search_params(params: &HashMap<String, String>) -> Result<async_graphql:
             _ => return Err(bad_request(StatusCode::BAD_REQUEST, "The variables search parameter contains invalid JSON.")),
         },
     };
-    build(params.get("query").cloned(), params.get("operationName").cloned(), variables)
+    let text = |name: &str| params.get(name).map(|value| (*value).to_string());
+    build(text("query"), text("operationName"), variables)
 }
 
 fn build(
@@ -120,7 +127,7 @@ fn build(
         ));
     };
     let mut request = async_graphql::Request::new(query);
-    if let Some(name) = operation_name {
+    if let Some(name) = operation_name.filter(|name| !name.is_empty()) {
         request = request.operation_name(name);
     }
     if let Some(variables) = variables {
@@ -148,5 +155,6 @@ fn is_json(headers: &HeaderMap) -> bool {
 /// The media type, without parameters.
 fn content_type(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
-    Some(value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
+    let essence = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    (!essence.is_empty()).then_some(essence)
 }
