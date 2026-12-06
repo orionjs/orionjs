@@ -106,7 +106,6 @@ pub struct App {
     jobs: Option<Jobs>,
     echoes: Option<Echoes>,
     layers: Vec<RouterLayer>,
-    express: bool,
     fallback: Option<axum::routing::MethodRouter>,
 }
 
@@ -182,23 +181,8 @@ impl App {
         self
     }
 
-    /// Express behaviors for the Rust routes, for clients of a service that ran on Express:
-    ///
-    /// - a path matches its route with or without one trailing slash (`/items/` is `/items`)
-    ///   and without regard to case (`/Items/AbC` is `/items/{id}`, with `id` = `AbC`). Declare
-    ///   routes in lowercase;
-    /// - a request no route answers gets Express' 404 page (`Cannot GET /path`) instead of
-    ///   axum's empty 404 or 405.
-    ///
-    /// With an Orionjs app or [`App::fallback`], those requests go there instead.
-    pub fn express_compat(mut self) -> Self {
-        self.express = true;
-        self
-    }
-
-    /// What answers the requests no route does (after the retries of
-    /// [`App::express_compat`]), instead of the Orionjs app or a 404. Use it for catch-all
-    /// paths, like a short link at `/{identifier}`, so `/health-check/` still reaches its route.
+    /// What answers the requests no route does, instead of the Orionjs app or a 404. Use it for
+    /// catch-all paths, like a short link at `/{identifier}`.
     pub fn fallback<H, T>(mut self, handler: H) -> Self
     where
         H: axum::handler::Handler<T, ()>,
@@ -250,7 +234,7 @@ impl App {
             router = router.merge(echoes_router);
         }
         let jwt = self.jwt.or_else(|| JwtConfig::from_env(env()));
-        let fallbacks = fallback::Fallbacks { node: client, handler: self.fallback, express: self.express };
+        let fallbacks = fallback::Fallbacks { node: client, handler: self.fallback };
         let router = build_router(router, RouterOptions { jwt, fallbacks, layers: self.layers });
         tracing::info!(port, "Orionjs host listening");
 
@@ -403,11 +387,10 @@ mod tests {
                 claims.map_or_else(|| "anonymous".to_owned(), |Jwt(claims)| claims.sub)
             })))
             .layer(middleware::from_fn(check_token))
-            .layer(middleware::from_fn(tag))
-            .express_compat();
+            .layer(middleware::from_fn(tag));
         let options = RouterOptions {
             jwt: Some(JwtConfig::hs256("secret").header("x-orion-jwt")),
-            fallbacks: super::fallback::Fallbacks { node: None, handler: app.fallback, express: app.express },
+            fallbacks: super::fallback::Fallbacks { node: None, handler: app.fallback },
             layers: app.layers,
         };
         let router = build_router(app.router, options);
@@ -423,7 +406,7 @@ mod tests {
             (status, layered, String::from_utf8(body.to_vec()).unwrap())
         };
 
-        assert_eq!(call("/me/", None).await, (StatusCode::OK, true, "anonymous".into()));
+        assert_eq!(call("/me", None).await, (StatusCode::OK, true, "anonymous".into()));
         let (status, layered, _) = call("/missing", None).await;
         assert_eq!((status, layered), (StatusCode::NOT_FOUND, true));
         let (status, layered, body) = call("/missing", Some("not-a-token")).await;
