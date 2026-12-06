@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/components",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "main": "./dist/index.cjs",
   "author": "nicolaslopezj",
   "license": "MIT",
@@ -15,7 +15,7 @@
     "@orion-js/echoes-orion": "5.0.0"
   },
   "peerDependencies": {
-    "@orion-js/dogs": "5.0.0",
+    "@orion-js/dogs": "5.0.1",
     "@orion-js/echoes": "^5.0.0",
     "@orion-js/graphql": "5.0.0",
     "@orion-js/helpers": "5.0.0",
@@ -36,7 +36,7 @@
     }
   },
   "devDependencies": {
-    "@orion-js/dogs": "5.0.0",
+    "@orion-js/dogs": "5.0.1",
     "@orion-js/echoes": "5.0.0",
     "@orion-js/echoes-orion": "5.0.0",
     "@orion-js/graphql": "5.0.0",

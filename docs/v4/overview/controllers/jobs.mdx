@@ -237,8 +237,10 @@ through a shuffled order, and waits `pollInterval` only after a complete empty s
 inside each partition and approximate across partitions.
 
 Use the same `nPartitions` value in every application instance. Dogs stores no worker registry or
-partition metadata. A background reconciler gradually assigns legacy records and repairs partitions
-outside the configured range without moving actively locked jobs.
+partition metadata. Records without a partition, written by Dogs before 4.6.5, are also claimed in
+partition 0, so an instance or service still on an older version doesn't delay the jobs it
+schedules. A background reconciler gradually assigns them a partition and repairs partitions outside
+the configured range without moving actively locked jobs.
 
 `workersInstance.runningExecutions` reports how many active executions currently consume scheduler
 capacity.

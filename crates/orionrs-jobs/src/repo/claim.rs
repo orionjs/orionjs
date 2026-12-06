@@ -48,8 +48,15 @@ pub(crate) fn acquisition_selector(
     now: DateTime,
     partition: u32,
 ) -> Document {
+    // Records written without a partition (dogs before 4.6.5) are claimed in partition 0 instead
+    // of waiting for the reconciler. null matches a missing field, and MongoDB merges both index
+    // ranges in sort order.
+    let partition = match partition {
+        0 => Bson::Document(doc! {"$in": [0, Bson::Null]}),
+        partition => Bson::Int32(saturating_i32(i64::from(partition))),
+    };
     doc! {
-        "partition": saturating_i32(i64::from(partition)),
+        "partition": partition,
         "jobName": {"$in": job_names},
         "nextRunAt": {"$lte": now},
         "$and": [

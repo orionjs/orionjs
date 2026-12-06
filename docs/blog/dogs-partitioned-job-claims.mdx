@@ -156,6 +156,9 @@ followed by measurement against the real workload.
 - Keep the previous unpartitioned acquisition indexes during a rolling deployment, because older
   instances still require them.
 - Allow the background reconciler to repair legacy records after all instances are upgraded.
+- Since `@orion-js/dogs@4.6.13` and `5.0.1`, partition 0 also claims records without a partition
+  (`partition: {$in: [0, null]}`). Before that, a job scheduled by an older instance or service
+  waited for the reconciler, up to about five minutes.
 - Once no older instances remain, remove `jobName_1_priority_-1_nextRunAt_1` and
   `priority_-1_nextRunAt_1` to eliminate their write amplification.
 - MongoDB versions older than 8 remain supported through the `findOneAndUpdate` fallback and still

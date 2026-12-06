@@ -1,5 +1,12 @@
 # @orion-js/components
 
+## 5.0.1
+
+### Patch Changes
+
+- Updated dependencies
+  - @orion-js/dogs@5.0.1
+
 ## 5.0.0
 
 ### Major Changes
