@@ -109,8 +109,12 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
-                    // Only once logging is set up, so a check before that doesn't use up the log.
-                    if tracing::event_enabled!(tracing::Level::ERROR) {
+                    // Only once logging is set up, so a check before that doesn't use up the log. The
+                    // subscriber's filters still apply to the event.
+                    let has_subscriber = tracing::dispatcher::get_default(|dispatch| {
+                        !dispatch.is::<tracing::subscriber::NoSubscriber>()
+                    });
+                    if has_subscriber {
                         key.logged.call_once(|| tracing::error!(error, "A JWT key can't be used: it refuses every token"));
                     }
                     invalid_key = Some(error);
@@ -253,6 +257,31 @@ mod tests {
         let key = DecodingKey::from_rsa_pem(RSA_1024_PUBLIC_KEY.as_bytes()).unwrap();
         let config = JwtConfig::new(key, Validation::new(Algorithm::RS256));
         assert_eq!(config.decode::<Subject>(RSA_1024_TOKEN).unwrap(), Subject { sub: "user-1".into() });
+    }
+
+    /// Counts the events it receives.
+    struct Count(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
+        fn on_event(&self, _event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn logs_an_unusable_key_once_logging_is_set_up() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let token = hs256("secret", &claims(None));
+        let config = JwtConfig::hs256("");
+        let _ = config.decode::<Claims>(&token);
+
+        let events = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(Count(events.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = config.decode::<Claims>(&token);
+            let _ = config.decode::<Claims>(&token);
+        });
+        assert_eq!(events.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
