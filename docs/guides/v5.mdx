@@ -477,6 +477,51 @@ Use the same `consumerGroup` as the app. The requests password is read from `ech
 `/echoes-services` (override with `.handler_path(...)`). For batch consumers matching
 `createEchoBatchEvent` in JS, use `.batch_event(batch_size, EventOptions::default(), handler)`.
 
+To call the request echoes of other services (`request()` in JS), list their URLs with
+`.service(...)`, like `requests.services`, and use the echoes' `requester()`. It signs with the
+same password and sends the same body as the JS client, so the other service can be Orionjs or
+orionrs:
+
+```rust
+use std::time::Duration;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GetUser {
+    user_id: String,
+}
+
+#[derive(Deserialize)]
+struct User {
+    name: String,
+}
+
+impl EchoRequest for GetUser {
+    const METHOD: &'static str = "getUser";
+    type Response = User;
+}
+
+let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
+let requester = echoes.requester();
+App::new().echoes(echoes) // ...
+
+// Inside a route, job or echo:
+let user = requester.request("users", &GetUser { user_id: id }).await?;
+// Without a params type, and with JS's `retries` and `timeout`:
+let count: u64 = requester
+    .retries(2)
+    .timeout(Duration::from_secs(5))
+    .call("users", "countUsers", serde_json::json!({"active": true}))
+    .await?;
+```
+
+Like JS, the service can also be a URL, a failed HTTP call is retried `retries` times (default 0,
+200 ms apart), and there is no timeout unless you set one. A `UserError` or `ValidationError` thrown
+by the other service comes back as `Error::User` or `Error::Validation`, so returning it with `?`
+answers your own caller with the same error. Any other error, including a `PermissionsError`,
+becomes an internal error (`Echoes request network error calling users/getUser: ...`), as in JS.
+An `undefined` answer or field decodes like JSON: `None` for an `Option`.
+
 ### GraphQL
 
 `@orion-js/graphql` keeps running in the app. The host forwards `/graphql` to it, and since
