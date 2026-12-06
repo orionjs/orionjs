@@ -109,7 +109,10 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
-                    key.logged.call_once(|| tracing::error!(error, "A JWT key can't be used: it refuses every token"));
+                    // Only once logging is set up, so a check before that doesn't use up the log.
+                    if tracing::event_enabled!(tracing::Level::ERROR) {
+                        key.logged.call_once(|| tracing::error!(error, "A JWT key can't be used: it refuses every token"));
+                    }
                     invalid_key = Some(error);
                     continue;
                 }

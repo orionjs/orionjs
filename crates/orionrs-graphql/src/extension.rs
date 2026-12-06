@@ -114,12 +114,11 @@ impl Extension for ApolloExtension {
         let return_type = info.return_type;
         let is_list_item = matches!(info.path_node.segment, QueryPathSegment::Index(_));
         // Like graphql-js, a mutation stops at the first root field that fails without a null.
-        let is_stopped = {
+        if path.len() == 1 {
             let state = self.state();
-            state.is_mutation && state.failed.iter().any(|failed| failed.len() == 1)
-        };
-        if path.len() == 1 && is_stopped {
-            return Ok(Some(Value::Null));
+            if state.is_mutation && state.failed.iter().any(|failed| failed.len() == 1) {
+                return Ok(Some(Value::Null));
+            }
         }
         let result = next.run(ctx, info).await;
         let mut state = self.state();
