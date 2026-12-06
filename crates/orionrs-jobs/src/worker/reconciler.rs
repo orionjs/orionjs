@@ -19,7 +19,7 @@ pub(super) async fn run(shared: Arc<Shared>) {
         let names = shared.all_job_names();
         let modified = shared
             .repo
-            .reconcile_partitions(&names, shared.config.n_partitions, BATCH_SIZE as i64)
+            .reconcile_partitions(&names, shared.config.n_partitions, BATCH_SIZE)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "Job partition reconciliation failed; it will be retried.");
@@ -28,13 +28,13 @@ pub(super) async fn run(shared: Arc<Shared>) {
         let delay = if modified >= BATCH_SIZE {
             BATCH_PAUSE
         } else {
-            INTERVAL + Duration::from_millis(rand::thread_rng().gen_range(0..=JITTER_MS))
+            INTERVAL + Duration::from_millis(rand::rng().random_range(0..=JITTER_MS))
         };
         // New Node jobs are reconciled right away.
         tokio::select! {
-            _ = tokio::time::sleep(delay) => {}
+            () = tokio::time::sleep(delay) => {}
             _ = changes.changed() => {}
-            _ = shared.stopped() => return,
+            () = shared.stopped() => return,
         }
     }
 }

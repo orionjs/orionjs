@@ -45,7 +45,8 @@ pub(crate) async fn bulk_update(
                 .iter()
                 .filter_map(Bson::as_document)
                 .map(|error| {
-                    crate::documents::bson_f64(error.get("code").unwrap_or(&Bson::Null)).unwrap_or(0.0) as i32
+                    let code = crate::documents::bson_f64(error.get("code").unwrap_or(&Bson::Null)).unwrap_or(0.0);
+                    i32::try_from(crate::documents::js_to_int(code)).unwrap_or(0)
                 })
                 .collect()
         })

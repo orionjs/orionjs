@@ -148,6 +148,6 @@ impl Inner {
         } else {
             self.options.poll_interval_ms.min(lease_renewal_interval)
         };
-        let _ = tokio::time::timeout(Duration::from_millis(wait_ms as u64), self.wake.notified()).await;
+        let _ = tokio::time::timeout(Duration::from_millis(wait_ms.max(0).unsigned_abs()), self.wake.notified()).await;
     }
 }

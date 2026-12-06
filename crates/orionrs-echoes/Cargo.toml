@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+keywords = ["orionjs", "events", "pubsub", "rpc"]
+categories = ["asynchronous", "web-programming"]
 
 [dependencies]
 axum.workspace = true
@@ -20,8 +22,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.10"
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "process"] }
 tower.workspace = true
+
+[lints]
+workspace = true

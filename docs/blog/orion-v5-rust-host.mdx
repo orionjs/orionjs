@@ -12,7 +12,7 @@ Orionjs app, which keeps running in Bun or Node behind a private unix socket. Mo
 to Rust is a local change—declare it in Rust, and the JS worker stops receiving it.
 
 The Rust host is opt-in. Without it, a v5 app runs the same way as v4. All `@orion-js/*` npm
-packages and `orionrs*` crates are aligned at `5.0.0`.
+packages and `orionrs*` crates share major version 5.
 
 ## Why the host has to be Rust
 
@@ -41,8 +41,9 @@ Rust falls back to the Orionjs worker over a private unix socket (`ORION_HOST=ru
 `ORION_HOST_SOCKET`, and a per-process `ORION_HOST_TOKEN`):
 
 - **HTTP routes:** Rust routes are plain `axum` handlers. `Error::user`, `Error::validation`,
-  `Error::auth`, and internal errors (`?`) return the same JSON payloads and SHA-1 hashes as
-  `@orion-js/http`, and `Jwt<Claims>` verifies `Authorization: Bearer` tokens using `jwt_secret`
+  `Error::auth`, and explicit internal errors (`.internal()`) return the same JSON payloads and
+  SHA-1 hashes as `@orion-js/http`, a body, path, or query string that doesn't match its type is a `UserError`
+  too, and `Jwt<Claims>` verifies `Authorization: Bearer` tokens using `jwt_secret`
   from your env file. Unmatched paths—and unmatched HTTP methods on a path partially moved to
   Rust—are proxied to Node.
 - **Jobs:** With `.jobs(...)`, `orionrs-jobs` runs the claim loop, adaptive index hint probe, and
@@ -60,7 +61,21 @@ Rust falls back to the Orionjs worker over a private unix socket (`ORION_HOST=ru
   events.
 - **Env and MongoDB:** `orionrs-env` reads the same encrypted `orion-env` YAML file (both
   post-quantum `pq1:` and legacy formats), and `orionrs-mongo` connects with the official MongoDB
-  driver using Orionjs `typed_id`, `random_id`, and BSON/ISO date helpers.
+  driver using Orionjs IDs (`Id<T>`, `random_id`) and BSON/ISO date helpers.
+
+## Typed contracts
+
+The boundary between Rust and JS is where a typo hurts most: a topic, a job name, or a param that
+changed on one side only. In Rust, each one is a type. A job is named by its params type
+(`impl Job for SendEmail`), an event by its params (`impl EchoEvent for ExampleCreated`), and a
+request by its params and response (`impl EchoRequest for CountExamples`). Publishers, schedulers,
+and handlers all take the type, so the Rust side has one definition per contract instead of strings
+scattered across calls; the JS side still declares the same names and fields.
+
+IDs are typed too: an `Id<User>` can't go where an `Id<Example>` is expected. And errors are
+explicit: a database error doesn't become a `500` by itself; you map it to what the client should
+see, or call `.internal()`. The crates deny `unwrap`, `expect`, and `panic!` in library code
+(each remaining exception says why), and CI runs `clippy` in pedantic mode.
 
 The host also owns the worker's lifecycle. In production it runs your built bundle; in development
 you can override the command with `ORION_NODE_COMMAND="bunx orion dev"` so `orion dev` restarts

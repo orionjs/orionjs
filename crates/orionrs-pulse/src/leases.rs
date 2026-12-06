@@ -198,16 +198,16 @@ impl Inner {
         let foreign_retry = if earliest_foreign_expiry == i64::MAX {
             i64::MAX
         } else {
-            earliest_foreign_expiry + rand::thread_rng().gen_range(0..poll.max(1))
+            earliest_foreign_expiry + rand::rng().random_range(0..poll.max(1))
         };
         let next_refresh_at =
             earliest_renewal.min(foreign_retry).min(now + poll.max(self.options.discovery_lock_timeout_ms));
-        if revision != state.local_revision {
+        if revision == state.local_revision {
+            state.discovery_refresh_at = next_refresh_at;
+        } else {
             state.discovery_refresh_at = 0;
             drop(state);
             self.wake_coordinator();
-        } else {
-            state.discovery_refresh_at = next_refresh_at;
         }
     }
 

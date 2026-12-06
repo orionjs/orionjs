@@ -1,5 +1,7 @@
 //! Fixtures are written by the JS implementation (tests/generate-fixtures.ts).
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use orionrs_env::{Env, Error};
 
 fn fixture(name: &str) -> (String, String) {

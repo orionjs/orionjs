@@ -12,12 +12,16 @@
 //!
 //! ```no_run
 //! # async fn run(db: orionrs_pulse::mongodb::Database, node: Option<orionrs_core::node::NodeClient>) -> orionrs_core::Result<()> {
-//! use orionrs_echoes::{EventContext, Echoes};
+//! use orionrs_echoes::{EchoEvent, EchoRequest, EventContext, Echoes};
 //! use orionrs_pulse::ConnectOptions;
 //! use serde::{Deserialize, Serialize};
 //!
-//! #[derive(Deserialize)]
+//! #[derive(Serialize, Deserialize)]
 //! struct UserCreated { user_id: String }
+//!
+//! impl EchoEvent for UserCreated {
+//!     const TOPIC: &'static str = "user.created";
+//! }
 //!
 //! #[derive(Deserialize)]
 //! struct GetUser { user_id: String }
@@ -25,18 +29,23 @@
 //! #[derive(Serialize)]
 //! struct User { name: String }
 //!
+//! impl EchoRequest for GetUser {
+//!     const METHOD: &'static str = "getUser";
+//!     type Response = User;
+//! }
+//!
 //! let echoes = Echoes::new()
 //!     .pulse(ConnectOptions::new(db, "users"))
-//!     .event("user.created", |params: UserCreated, context: EventContext| async move {
+//!     .event(|params: UserCreated, context: EventContext| async move {
 //!         tracing::info!(params.user_id, context.attempt, "user created");
 //!         Ok(())
 //!     })
-//!     .request("getUser", |params: GetUser| async move {
+//!     .request(|params: GetUser| async move {
 //!         Ok(User { name: format!("User {}", params.user_id) })
 //!     });
 //! let publisher = echoes.publisher();
 //! let (router, handle) = echoes.start(node).await?;
-//! publisher.publish("user.created", serde_json::json!({"user_id": "1"})).await?;
+//! publisher.publish(&UserCreated { user_id: "1".into() }).await?;
 //! // serve `router` ... then:
 //! handle.stop().await;
 //! # Ok(()) }
@@ -53,14 +62,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use orionrs_core::Error;
+use orionrs_core::{Error, ResultExt};
 use orionrs_core::node::NodeClient;
 use orionrs_pulse::{ConnectOptions, Pulse, SubscribeOptions};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::task::JoinHandle;
 
-pub use echo::{BatchItem, EventContext, EventOptions};
+pub use echo::{BatchItem, EchoEvent, EchoRequest, EventContext, EventOptions};
 pub use orionrs_pulse;
 pub use publisher::Publisher;
 
@@ -78,6 +87,16 @@ pub struct Echoes {
     password: Option<String>,
     handler_path: String,
     publisher: Publisher,
+}
+
+impl std::fmt::Debug for Echoes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Echoes")
+            .field("events", &self.events.keys())
+            .field("requests", &self.requests.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Echoes {
@@ -125,62 +144,51 @@ impl Echoes {
         self
     }
 
-    /// An event echo. `params` is deserialized from the event's `params`.
-    pub fn event<P, F, Fut>(self, topic: impl Into<String>, handler: F) -> Self
+    /// An event echo of the topic of `P` ([`EchoEvent::TOPIC`]). `params` is deserialized
+    /// from the event's `params`.
+    pub fn event<P, F, Fut>(self, handler: F) -> Self
     where
-        P: DeserializeOwned + Send + 'static,
+        P: EchoEvent + DeserializeOwned + Send + 'static,
         F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
-        self.event_with(topic, EventOptions::default(), handler)
+        self.event_with(EventOptions::default(), handler)
     }
 
-    pub fn event_with<P, F, Fut>(
-        mut self,
-        topic: impl Into<String>,
-        options: EventOptions,
-        handler: F,
-    ) -> Self
+    pub fn event_with<P, F, Fut>(mut self, options: EventOptions, handler: F) -> Self
     where
-        P: DeserializeOwned + Send + 'static,
+        P: EchoEvent + DeserializeOwned + Send + 'static,
         F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         let handler = EventHandler::Single(echo::single_event(handler));
-        self.events.insert(topic.into(), EventEcho { options, handler });
+        self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
         self
     }
 
     /// A batch event echo: up to `batch_size` events per call, retried and acknowledged as
     /// one unit (`createEchoBatchEvent` in JS). Needs MongoDB transactions.
-    pub fn batch_event<P, F, Fut>(
-        mut self,
-        topic: impl Into<String>,
-        batch_size: usize,
-        options: EventOptions,
-        handler: F,
-    ) -> Self
+    pub fn batch_event<P, F, Fut>(mut self, batch_size: usize, options: EventOptions, handler: F) -> Self
     where
-        P: DeserializeOwned + Send + 'static,
+        P: EchoEvent + DeserializeOwned + Send + 'static,
         F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         let handler = EventHandler::Batch { batch_size, handler: echo::batch_event(handler) };
-        self.events.insert(topic.into(), EventEcho { options, handler });
+        self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
         self
     }
 
-    /// A request echo. `Error::User` and `Error::Validation` reach the caller like JS
-    /// `UserError` and `ValidationError`.
-    pub fn request<P, R, F, Fut>(mut self, method: impl Into<String>, handler: F) -> Self
+    /// A request echo of the method of `P` ([`EchoRequest::METHOD`]). `Error::User` and
+    /// `Error::Validation` reach the caller like JS `UserError` and `ValidationError`.
+    pub fn request<P, F, Fut>(mut self, handler: F) -> Self
     where
-        P: DeserializeOwned + Send + 'static,
-        R: Serialize + Send + 'static,
+        P: EchoRequest + DeserializeOwned + Send + 'static,
+        P::Response: Serialize,
         F: Fn(P) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<R, Error>> + Send + 'static,
+        Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
     {
-        let method = method.into();
-        self.requests.insert(method.clone(), echo::request(method, handler));
+        self.requests.insert(P::METHOD.to_string(), echo::request(handler));
         self
     }
 
@@ -211,7 +219,7 @@ impl Echoes {
         let router = requests::router(&self.handler_path, Arc::new(state));
 
         let pulse = match self.pulse {
-            Some(options) => Some(Pulse::connect(options).await?),
+            Some(options) => Some(Pulse::connect(options).await.internal()?),
             None if !self.events.is_empty() => {
                 return Err(Error::internal("Echoes events need a Pulse connection (Echoes::pulse)"));
             }
@@ -221,7 +229,7 @@ impl Echoes {
         if let Some(pulse) = &pulse {
             if let Err(error) = events::subscribe_rust_echoes(pulse, self.events, &self.defaults).await {
                 pulse.close().await;
-                return Err(error.into());
+                return Err(error).internal();
             }
             self.publisher.set(pulse.clone());
         }
@@ -255,6 +263,12 @@ pub struct EchoesHandle {
     pulse: Option<Pulse>,
     watcher: Option<JoinHandle<()>>,
     publisher: Publisher,
+}
+
+impl std::fmt::Debug for EchoesHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("EchoesHandle").finish_non_exhaustive()
+    }
 }
 
 impl EchoesHandle {

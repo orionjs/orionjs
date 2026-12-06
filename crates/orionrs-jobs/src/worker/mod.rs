@@ -27,37 +27,56 @@ use crate::scheduling::Scheduler;
 /// ```no_run
 /// # async fn run(db: orionrs_mongo::mongodb::Database, node: Option<orionrs_core::node::NodeClient>) -> orionrs_core::Result<()> {
 /// use std::time::Duration;
-/// use orionrs_jobs::{EventJob, Jobs, JobsConfig, RecurrentJob, ScheduleOptions};
+/// use orionrs_jobs::{EventJob, Job, Jobs, JobsConfig, RecurrentJob, ScheduleOptions};
 ///
 /// #[derive(serde::Serialize, serde::Deserialize)]
 /// struct SendEmail { to: String }
 ///
-/// let send_email = EventJob::new("sendEmail", |params: SendEmail, _context| async move {
+/// impl Job for SendEmail {
+///     const NAME: &'static str = "sendEmail";
+/// }
+///
+/// let send_email = EventJob::new(|params: SendEmail, _context| async move {
 ///     println!("Sending to {}", params.to);
 ///     Ok(())
 /// });
 /// let jobs = Jobs::new(db)
 ///     .with_config(JobsConfig { workers_count: 8, ..Default::default() })
 ///     .job(RecurrentJob::every("cleanup", Duration::from_secs(60), |_context| async { Ok(()) }))
-///     .job(&send_email);
+///     .job(send_email);
 /// let scheduler = jobs.scheduler();
 /// let handle = jobs.start(node);
 ///
-/// scheduler.schedule(&send_email, SendEmail { to: "a@b.c".into() }, ScheduleOptions::new()).await?;
+/// scheduler.schedule(&SendEmail { to: "a@b.c".into() }, ScheduleOptions::new()).await?;
 /// handle.stop().await;
 /// # Ok(()) }
 /// ```
 pub struct Jobs {
     repo: JobsRepo,
     config: JobsConfig,
-    jobs: HashMap<String, JobDefinition>,
+    definitions: HashMap<String, JobDefinition>,
+}
+
+impl std::fmt::Debug for Jobs {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Jobs")
+            .field("config", &self.config)
+            .field("definitions", &self.definitions.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Jobs {
     pub fn new(db: Database) -> Self {
-        Self { repo: JobsRepo::new(db), config: JobsConfig::default(), jobs: HashMap::new() }
+        Self { repo: JobsRepo::new(db), config: JobsConfig::default(), definitions: HashMap::new() }
     }
 
+    /// Replaces the default [`JobsConfig`].
+    ///
+    /// # Panics
+    ///
+    /// If `config.n_partitions` is 0.
     pub fn with_config(mut self, config: JobsConfig) -> Self {
         assert!(config.n_partitions > 0, "n_partitions must be a positive integer");
         self.config = config;
@@ -67,10 +86,10 @@ impl Jobs {
     /// Adds a Rust job. A job with the same name in Node is not dispatched to Node anymore.
     pub fn job(mut self, job: impl Into<JobDefinition>) -> Self {
         let job = job.into();
-        if self.jobs.contains_key(&job.name) {
+        if self.definitions.contains_key(&job.name) {
             tracing::warn!("Job \"{}\" was added twice; keeping the last one", job.name);
         }
-        self.jobs.insert(job.name.clone(), job);
+        self.definitions.insert(job.name.clone(), job);
         self
     }
 
@@ -89,7 +108,7 @@ impl Jobs {
             state: Mutex::new(State::new(self.config.n_partitions)),
             repo: self.repo,
             config: self.config,
-            rust_jobs: self.jobs,
+            rust_jobs: self.definitions,
             node,
             capacity: watch::channel(0).0,
             changes: watch::channel(0).0,
@@ -110,6 +129,12 @@ impl Jobs {
 pub struct JobsHandle {
     shared: Arc<Shared>,
     tasks: Vec<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for JobsHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("JobsHandle").finish_non_exhaustive()
+    }
 }
 
 impl JobsHandle {
@@ -198,13 +223,13 @@ impl State {
 
 fn shuffled_partitions(n_partitions: u32) -> Vec<u32> {
     let mut partitions: Vec<u32> = (0..n_partitions).collect();
-    partitions.shuffle(&mut rand::thread_rng());
+    partitions.shuffle(&mut rand::rng());
     partitions
 }
 
 impl Shared {
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn is_stopped(&self) -> bool {

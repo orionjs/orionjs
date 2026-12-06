@@ -1,5 +1,6 @@
 //! The Orionjs (Node) process: started, watched and stopped by the host.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
@@ -86,6 +87,12 @@ pub struct NodeProcess {
     task: JoinHandle<()>,
 }
 
+impl std::fmt::Debug for NodeProcess {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("NodeProcess").finish_non_exhaustive()
+    }
+}
+
 impl NodeProcess {
     /// Also returns a receiver that resolves if Node exits by itself.
     /// `services` are the controllers the host runs (`jobs`, `echoes`); the app keeps running
@@ -139,7 +146,10 @@ impl NodeProcess {
 
 fn random_token() -> String {
     let bytes: [u8; 32] = rand::random();
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::with_capacity(64), |mut token, byte| {
+        let _ = write!(token, "{byte:02x}");
+        token
+    })
 }
 
 /// Only this user can reach the socket, so Node can trust what arrives through it.
@@ -157,7 +167,7 @@ async fn supervise(
     exited: oneshot::Sender<ExitStatus>,
     terminate: oneshot::Receiver<()>,
 ) {
-    let pid = child.id().map(|pid| pid as libc::pid_t);
+    let pid = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok());
     tokio::select! {
         status = child.wait() => {
             if let Ok(status) = status {
@@ -175,9 +185,11 @@ async fn supervise(
     }
 }
 
+#[expect(unsafe_code, reason = "kill(2) has no safe wrapper in libc")]
 fn signal_group(pid: Option<libc::pid_t>, signal: libc::c_int) {
     if let Some(pid) = pid {
-        // SAFETY: kill(2) with a negative pid signals the process group we created.
+        // SAFETY: kill(2) takes plain integers and touches no memory of ours; a negative pid
+        // signals the process group Node was spawned into, which only contains our worker.
         unsafe { libc::kill(-pid, signal) };
     }
 }

@@ -33,7 +33,7 @@ use tower_http::trace::TraceLayer;
 
 pub use auth::{Jwt, JwtConfig};
 pub use orionrs_core::node::Node;
-pub use orionrs_core::{Error, Result};
+pub use orionrs_core::{Error, Result, ResultExt, extract};
 pub use {
     axum, orionrs_echoes as echoes, orionrs_env as env, orionrs_jobs as jobs,
     orionrs_mongo as mongo, tokio,
@@ -45,10 +45,12 @@ use orionrs_echoes::{Echoes, EchoesHandle};
 use orionrs_jobs::{Jobs, JobsHandle};
 
 pub mod prelude {
-    pub use crate::echoes::{BatchItem, Echoes, EventContext, EventOptions};
-    pub use crate::jobs::{EventJob, JobContext, Jobs, RecurrentJob, ScheduleOptions};
-    pub use crate::{App, Error, Jwt, JwtConfig, Node, Result, env};
-    pub use axum::extract::{Json, Path, Query, State};
+    pub use crate::echoes::{BatchItem, EchoEvent, EchoRequest, Echoes, EventContext, EventOptions};
+    pub use crate::jobs::{EventJob, Job, JobContext, Jobs, RecurrentJob, ScheduleOptions};
+    pub use crate::mongo::{Id, IdPrefix};
+    pub use crate::{App, Error, Jwt, JwtConfig, Node, Result, ResultExt, env};
+    pub use crate::extract::{Json, Path, Query};
+    pub use axum::extract::State;
     pub use axum::routing::{delete, get, patch, post, put};
     pub use axum::{Router, response::IntoResponse};
 }
@@ -59,6 +61,7 @@ static ENV: OnceLock<orionrs_env::Env> = OnceLock::new();
 ///
 /// # Panics
 /// If the env file can't be read or decrypted.
+#[expect(clippy::expect_used, reason = "documented panic: the host can't run without its env file")]
 pub fn env() -> &'static orionrs_env::Env {
     ENV.get_or_init(|| orionrs_env::Env::load().expect("Unable to load the Orionjs env file"))
 }
@@ -93,6 +96,12 @@ pub struct App {
     jwt: Option<JwtConfig>,
     jobs: Option<Jobs>,
     echoes: Option<Echoes>,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("App").finish_non_exhaustive()
+    }
 }
 
 impl App {
@@ -159,7 +168,7 @@ impl App {
             None => (None, None),
         };
         let client = node.as_ref().map(NodeProcess::client);
-        let controllers = match Controllers::start(self.jobs, self.echoes, &client).await {
+        let controllers = match Controllers::start(self.jobs, self.echoes, client.as_ref()).await {
             Ok(controllers) => controllers,
             Err(error) => {
                 if let Some(node) = node {
@@ -208,16 +217,16 @@ impl Controllers {
     async fn start(
         jobs: Option<Jobs>,
         echoes: Option<Echoes>,
-        node: &Option<NodeClient>,
+        node: Option<&NodeClient>,
     ) -> Result<Self> {
         let (echoes_router, echoes) = match echoes {
             Some(echoes) => {
-                let (router, handle) = echoes.start(node.clone()).await?;
+                let (router, handle) = echoes.start(node.cloned()).await?;
                 (Some(router), Some(handle))
             }
             None => (None, None),
         };
-        let jobs = jobs.map(|jobs| jobs.start(node.clone()));
+        let jobs = jobs.map(|jobs| jobs.start(node.cloned()));
         Ok(Self { jobs, echoes, echoes_router })
     }
 
@@ -256,7 +265,9 @@ fn build_router(router: Router, jwt: Option<JwtConfig>, node: Option<NodeClient>
 }
 
 /// `None` on SIGINT/SIGTERM, the reason when Orionjs exits by itself.
-async fn wait_for_stop(exited: Option<tokio::sync::oneshot::Receiver<std::process::ExitStatus>>) -> Option<String> {
+async fn wait_for_stop(
+    exited: Option<tokio::sync::oneshot::Receiver<std::process::ExitStatus>>,
+) -> Option<String> {
     let node_exited = async {
         match exited {
             Some(exited) => match exited.await {
@@ -266,8 +277,12 @@ async fn wait_for_stop(exited: Option<tokio::sync::oneshot::Receiver<std::proces
             None => std::future::pending().await,
         }
     };
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("Unable to listen to SIGTERM");
+    // Registered once serving, so a SIGTERM during startup still stops the host right away.
+    let mut terminate =
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(terminate) => terminate,
+            Err(error) => return Some(format!("Unable to listen to SIGTERM: {error}")),
+        };
     tokio::select! {
         _ = tokio::signal::ctrl_c() => None,
         _ = terminate.recv() => None,

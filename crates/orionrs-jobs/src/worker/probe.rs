@@ -30,13 +30,13 @@ pub(super) async fn run(shared: Arc<Shared>) {
             // Node jobs may still come.
             tokio::select! {
                 _ = changes.changed() => continue,
-                _ = shared.stopped() => return,
+                () = shared.stopped() => return,
             }
         }
         run_probe(&shared, &names, &mut probe).await;
         tokio::select! {
-            _ = tokio::time::sleep(PROBE_INTERVAL) => {}
-            _ = shared.stopped() => return,
+            () = tokio::time::sleep(PROBE_INTERVAL) => {}
+            () = shared.stopped() => return,
         }
     }
 }
@@ -50,7 +50,7 @@ async fn run_probe(shared: &Shared, names: &[String], probe: &mut Probe) {
     probe.cycle += 1;
     let samples = tokio::select! {
         samples = sample(shared, names, first) => samples,
-        _ = shared.stopped() => return,
+        () = shared.stopped() => return,
     };
     let (by_job_name, global_priority) = match samples {
         Ok(samples) => samples,
@@ -106,7 +106,7 @@ async fn sample(
     let mut by_job_name = Vec::new();
     let mut global_priority = Vec::new();
     for _ in 0..SAMPLES {
-        let partition = rand::thread_rng().gen_range(0..shared.config.n_partitions);
+        let partition = rand::rng().random_range(0..shared.config.n_partitions);
         for hint in [first, first.other()] {
             let time = shared.repo.acquisition_execution_time(names, hint, partition).await?;
             match hint {

@@ -11,7 +11,7 @@ mod writes;
 use std::sync::Arc;
 use std::time::Duration;
 
-use orionrs_core::Result;
+use orionrs_core::{Result, ResultExt};
 use orionrs_mongo::bson::{Document, doc};
 use orionrs_mongo::mongodb::options::IndexOptions;
 use orionrs_mongo::mongodb::{Collection, Database, IndexModel};
@@ -109,7 +109,7 @@ impl JobsRepo {
 
     async fn detect_sorted_update_one(&self) -> Result<bool> {
         self.ensure_indexes().await;
-        let hello = self.db.client().database("admin").run_command(doc! {"hello": 1}).await?;
+        let hello = self.db.client().database("admin").run_command(doc! {"hello": 1}).await.internal()?;
         let wire_version = crate::record::get_number(&hello, "maxWireVersion").unwrap_or(0);
         if wire_version < SORTED_UPDATE_ONE_MIN_WIRE_VERSION {
             tracing::info!(
@@ -117,7 +117,7 @@ impl JobsRepo {
             );
             return Ok(false);
         }
-        let index_names = self.records.list_index_names().await?;
+        let index_names = self.records.list_index_names().await.internal()?;
         if !index_names.iter().any(|name| name == LOCK_ID_INDEX_NAME) {
             tracing::warn!(
                 "MongoDB supports sorted updateOne but index \"{LOCK_ID_INDEX_NAME}\" is unavailable; using findOneAndUpdate for jobs."

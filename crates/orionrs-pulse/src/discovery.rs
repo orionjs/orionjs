@@ -58,17 +58,15 @@ fn pending_delivery(
 
 fn cursor_match(subscription: &SubscriptionDocument) -> Document {
     let topic = &subscription.topic;
-    match subscription.cursor_sequence {
-        Some(cursor) => doc! {"$or": [
-            {"topic": topic, "sequence": {"$gt": cursor}},
-            {
-                "topic": topic,
-                "sequence": cursor,
-                "_id": {"$gt": subscription.cursor_sequence_event_id.clone().unwrap_or_default()},
-            },
-        ]},
-        None => doc! {"topic": topic},
-    }
+    let Some(cursor) = subscription.cursor_sequence else { return doc! {"topic": topic} };
+    doc! {"$or": [
+        {"topic": topic, "sequence": {"$gt": cursor}},
+        {
+            "topic": topic,
+            "sequence": cursor,
+            "_id": {"$gt": subscription.cursor_sequence_event_id.clone().unwrap_or_default()},
+        },
+    ]}
 }
 
 impl Inner {
@@ -95,7 +93,7 @@ impl Inner {
         let branches: Vec<Vec<Document>> = locals
             .iter()
             .map(|local| {
-                let limit = limits[&local.topic] as i64;
+                let limit = i64::try_from(limits[&local.topic]).unwrap_or(i64::MAX);
                 vec![
                     doc! {"$match": cursor_match(&local.document())},
                     doc! {"$sort": {"sequence": 1, "_id": 1}},

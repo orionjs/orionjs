@@ -48,7 +48,7 @@ impl StubNode {
         })
     }
 
-    pub fn set_echoes_manifest(&self, version: u64, echoes: Value) {
+    pub fn set_echoes_manifest(&self, version: u64, echoes: &Value) {
         let manifest: Manifest = serde_json::from_value(json!({
             "instanceId": "stub",
             "version": version,

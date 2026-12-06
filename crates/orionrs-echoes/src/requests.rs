@@ -2,6 +2,7 @@
 //! forwarded to the Orionjs app. Same body, signature and JSON answers as the JS receiver.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Router;
@@ -44,10 +45,14 @@ struct RequestBody {
 
 /// `hex(HMAC-SHA1(password, ""))`. Echoes has always signed an empty payload, so this is
 /// what every version of the JS client sends.
+#[expect(clippy::expect_used, reason = "HMAC accepts keys of any length")]
 pub(crate) fn get_signature(password: &str) -> String {
     let mut mac = Hmac::<Sha1>::new_from_slice(password.as_bytes()).expect("HMAC accepts any key length");
     mac.update(b"");
-    mac.finalize().into_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+    mac.finalize().into_bytes().iter().fold(String::with_capacity(40), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 fn signatures_match(expected: &str, received: Option<&str>) -> bool {
@@ -87,9 +92,8 @@ async fn answer(state: &RequestsState, request: EchoesRequest, echo: Option<Requ
     let Some(echo) = echo else {
         return plain_error(&format!("Echo named {method} not found in this service"));
     };
-    let params = match request.body.serialized_params.as_deref().map(js::parse).transpose() {
-        Ok(params) => params,
-        Err(_) => return plain_error("Error deserializing echo message"),
+    let Ok(params) = request.body.serialized_params.as_deref().map(js::parse).transpose() else {
+        return plain_error("Error deserializing echo message");
     };
     match echo(params).await {
         Ok(result) => json!({"result": js::serialize(&result)}),

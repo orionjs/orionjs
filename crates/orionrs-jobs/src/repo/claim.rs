@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use orionrs_core::{Error, Result};
+use orionrs_core::{Error, Result, ResultExt};
 use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 use orionrs_mongo::mongodb::options::{Hint, ReturnDocument};
 
 use super::JobsRepo;
 use crate::definition::add;
-use crate::record::{JobToRun, JobType, get_number};
+use crate::record::{JobToRun, JobType, get_number, saturating_i32};
 
 /// The two acquisition indexes dogs chooses from (see its SCHEDULER.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub(crate) fn acquisition_selector(
     partition: u32,
 ) -> Document {
     doc! {
-        "partition": partition as i32,
+        "partition": saturating_i32(i64::from(partition)),
         "jobName": {"$in": job_names},
         "nextRunAt": {"$lte": now},
         "$and": [
@@ -89,11 +89,11 @@ impl JobsRepo {
                 .update_one(selector, vec![doc! {"$set": set}])
                 .hint(Hint::Keys(hint.keys()))
                 .sort(acquisition_sort())
-                .await?;
+                .await.internal()?;
             if result.matched_count == 0 {
                 return Ok(None);
             }
-            let Some(record) = self.records.find_one(doc! {"lockId": &execution_id}).await? else {
+            let Some(record) = self.records.find_one(doc! {"lockId": &execution_id}).await.internal()? else {
                 return Ok(None);
             };
             let tries = get_number(&record, "tries").unwrap_or(0);
@@ -110,7 +110,7 @@ impl JobsRepo {
                 .hint(Hint::Keys(hint.keys()))
                 .sort(acquisition_sort())
                 .return_document(ReturnDocument::Before)
-                .await?
+                .await.internal()?
             else {
                 return Ok(None);
             };
@@ -152,9 +152,9 @@ fn to_job_to_run(
         name: record.get_str("jobName").unwrap_or_default().to_string(),
         job_type,
         params: record.get("params").cloned(),
-        tries: tries.max(0) as u32,
+        tries: u32::try_from(tries.max(0)).unwrap_or(u32::MAX),
         lock_time,
-        priority: get_number(record, "priority").unwrap_or(0) as i32,
+        priority: saturating_i32(get_number(record, "priority").unwrap_or(0)),
         unique_identifier: record.get_str("uniqueIdentifier").ok().map(String::from),
         was_stale,
     })

@@ -68,12 +68,12 @@ async fn ensure_records(shared: &Shared) -> bool {
         match try_ensure_records(shared).await {
             Ok(()) => return true,
             Err(error) => {
-                tracing::error!(%error, "Error ensuring the recurrent job records, retrying")
+                tracing::error!(%error, "Error ensuring the recurrent job records, retrying");
             }
         }
         tokio::select! {
-            _ = tokio::time::sleep(shared.config.poll_interval) => {}
-            _ = shared.stopped() => return false,
+            () = tokio::time::sleep(shared.config.poll_interval) => {}
+            () = shared.stopped() => return false,
         }
     }
 }
@@ -82,7 +82,7 @@ async fn try_ensure_records(shared: &Shared) -> Result<()> {
     shared.repo.ensure_indexes().await;
     for job in shared.rust_jobs.values() {
         if let Kind::Recurrent { priority, .. } = job.kind {
-            let partition = rand::thread_rng().gen_range(0..shared.config.n_partitions);
+            let partition = rand::rng().random_range(0..shared.config.n_partitions);
             shared.repo.ensure_recurrent_record(&job.name, priority, partition).await?;
         }
     }
@@ -100,7 +100,7 @@ async fn claim_until_idle(shared: &Arc<Shared>, misses: &mut u32) -> Result<Wait
         if candidates.node_needs_filter && !candidates.node.is_empty() {
             let filtered = tokio::select! {
                 names = node::filter(shared, candidates.node) => names,
-                _ = shared.stopped() => return Ok(Wait::Poll),
+                () = shared.stopped() => return Ok(Wait::Poll),
             };
             names.extend(filtered);
         } else {
@@ -207,16 +207,16 @@ async fn wait_for(
     let sleep = tokio::time::sleep(shared.config.poll_interval);
     match wait {
         Wait::Poll => tokio::select! {
-            _ = sleep => {}
+            () = sleep => {}
             _ = changes.changed() => {}
-            _ = shared.stopped() => {}
+            () = shared.stopped() => {}
         },
         // Also wakes after poll_interval, so a pause of the Node pool ends.
         Wait::Capacity => tokio::select! {
-            _ = sleep => {}
+            () = sleep => {}
             _ = capacity.changed() => {}
             _ = changes.changed() => {}
-            _ = shared.stopped() => {}
+            () = shared.stopped() => {}
         },
     }
 }

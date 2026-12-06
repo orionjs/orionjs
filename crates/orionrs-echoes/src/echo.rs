@@ -12,6 +12,48 @@ use orionrs_pulse::{HandlerError, ReceivedEvent, SubscribeOptions};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// The params of an event, named after its topic. Publishers and echoes share the type, so
+/// they can't disagree on the topic or the params.
+///
+/// ```
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// #[serde(rename_all = "camelCase")]
+/// struct UserCreated {
+///     user_id: String,
+/// }
+///
+/// impl orionrs_echoes::EchoEvent for UserCreated {
+///     const TOPIC: &'static str = "user.created";
+/// }
+/// ```
+pub trait EchoEvent {
+    const TOPIC: &'static str;
+}
+
+/// The params of a request echo, named after its method, and what it answers.
+///
+/// ```
+/// #[derive(serde::Deserialize)]
+/// #[serde(rename_all = "camelCase")]
+/// struct GetUser {
+///     user_id: String,
+/// }
+///
+/// #[derive(serde::Serialize)]
+/// struct User {
+///     name: String,
+/// }
+///
+/// impl orionrs_echoes::EchoRequest for GetUser {
+///     const METHOD: &'static str = "getUser";
+///     type Response = User;
+/// }
+/// ```
+pub trait EchoRequest {
+    const METHOD: &'static str;
+    type Response;
+}
+
 /// Per-event settings, like `createEchoEvent` options in JS.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EventOptions {
@@ -74,13 +116,17 @@ pub struct BatchItem<P> {
 /// `params ?? {}`, like JS echoes.
 fn params_value(value: Option<&Bson>) -> Bson {
     match value {
-        None | Some(Bson::Null) | Some(Bson::Undefined) => Bson::Document(Document::new()),
+        None | Some(Bson::Null | Bson::Undefined) => Bson::Document(Document::new()),
         Some(value) => value.clone(),
     }
 }
 
+/// `{}` also decodes as a unit struct, which publishes `null`.
 pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
-    bson::from_bson(params_value(value))
+    let params = params_value(value);
+    let is_empty = params.as_document().is_some_and(Document::is_empty);
+    bson::from_bson(params)
+        .or_else(|error| if is_empty { bson::from_bson(Bson::Null).map_err(|_| error) } else { Err(error) })
         .map_err(|error| Error::internal(format!("Invalid params for echo {name}: {error}")))
 }
 
@@ -170,18 +216,18 @@ where
     })
 }
 
-pub(crate) fn request<P, R, F, Fut>(method: String, handler: F) -> RequestFn
+pub(crate) fn request<P, F, Fut>(handler: F) -> RequestFn
 where
-    P: DeserializeOwned + Send + 'static,
-    R: Serialize,
+    P: EchoRequest + DeserializeOwned + Send + 'static,
+    P::Response: Serialize,
     F: Fn(P) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<R, Error>> + Send + 'static,
+    Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
 {
     let handler = Arc::new(handler);
     Arc::new(move |params: Option<Bson>| {
-        let (handler, method) = (handler.clone(), method.clone());
+        let (handler, method) = (handler.clone(), P::METHOD);
         async move {
-            let params = decode_params::<P>(&method, params.as_ref())?;
+            let params = decode_params::<P>(method, params.as_ref())?;
             let result = handler(params).await?;
             bson::to_bson(&result).map_err(|error| {
                 Error::internal(format!("Unable to serialize the result of {method}: {error}"))

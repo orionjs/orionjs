@@ -12,7 +12,19 @@ path = "src/main.rs"
 [dependencies]
 orionrs = { path = "../../../crates/orionrs" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [workspace]
+
+# Same lints as the orionrs crates (this is a separate workspace, so it can't inherit them).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+missing_errors_doc = "allow"

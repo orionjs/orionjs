@@ -15,6 +15,12 @@ pub struct JwtConfig {
     validation: Validation,
 }
 
+impl std::fmt::Debug for JwtConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("JwtConfig").finish_non_exhaustive()
+    }
+}
+
 impl JwtConfig {
     /// HMAC-SHA256 with a shared secret.
     pub fn hs256(secret: impl AsRef<[u8]>) -> Self {
@@ -36,6 +42,7 @@ impl JwtConfig {
 ///
 /// `Jwt<Claims>` rejects the request with 401 when the token is missing or invalid;
 /// `Option<Jwt<Claims>>` is `None` without a token and still rejects an invalid one.
+#[derive(Debug)]
 pub struct Jwt<C>(pub C);
 
 fn get_token(parts: &Parts) -> Option<&str> {

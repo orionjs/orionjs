@@ -5,12 +5,12 @@ use futures_util::TryStreamExt;
 use orionrs_pulse::bson::{Document, doc};
 use orionrs_pulse::mongodb::{Client, Database};
 use orionrs_pulse::{ConnectOptions, OffsetReset, SubscribeOptions};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::StubNode;
 use crate::node::NodeHost;
-use crate::{BatchItem, Echoes, EchoesHandle, EventContext, EventOptions};
+use crate::{BatchItem, EchoEvent, Echoes, EchoesHandle, EventContext, EventOptions};
 
 async fn test_database(label: &str) -> Database {
     let client = Client::with_uri_str("mongodb://localhost:3003/?directConnection=true").await.unwrap();
@@ -49,6 +49,34 @@ struct Order {
     id: i32,
 }
 
+impl EchoEvent for Order {
+    const TOPIC: &'static str = "shared.topic";
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct BatchOrder {
+    id: i32,
+}
+
+impl EchoEvent for BatchOrder {
+    const TOPIC: &'static str = "rust.batch";
+}
+
+#[derive(Serialize, Deserialize)]
+struct Ping {}
+
+impl EchoEvent for Ping {
+    const TOPIC: &'static str = "topic";
+}
+
+#[derive(Deserialize)]
+struct Request {}
+
+impl crate::EchoRequest for Request {
+    const METHOD: &'static str = "a";
+    type Response = ();
+}
+
 fn node_manifest(topics: &[&str]) -> Value {
     let events: Vec<Value> = topics
         .iter()
@@ -82,27 +110,27 @@ async fn consumes_rust_echoes_and_delivers_the_rest_to_node() {
     let echoes = Echoes::new()
         .pulse(pulse(&database))
         .subscription_defaults(earliest())
-        .event("shared.topic", move |order: Order, context: EventContext| {
+        .event(move |order: Order, context: EventContext| {
             orders.lock().unwrap().push((order.id, context.attempt));
             async { Ok(()) }
         })
-        .batch_event("rust.batch", 50, EventOptions::default(), move |items: Vec<BatchItem<Order>>| {
+        .batch_event(50, EventOptions::default(), move |items: Vec<BatchItem<BatchOrder>>| {
             batches.lock().unwrap().push(items.iter().map(|item| item.params.id).collect());
             async { Ok(()) }
         });
     let publisher = echoes.publisher();
     let node = StubNode::new();
-    node.set_echoes_manifest(1, node_manifest(&["node.single", "node.batch", "shared.topic"]));
+    node.set_echoes_manifest(1, &node_manifest(&["node.single", "node.batch", "shared.topic"]));
     let (_, handle) = echoes.start_with(Some(node.clone() as Arc<dyn NodeHost>)).await.unwrap();
     let pulse = handle_pulse(&handle).clone();
     assert!(wait_for(|| pulse.subscriptions().len() == 4).await);
 
-    publisher.publish("shared.topic", json!({"id": 1})).await.unwrap();
-    publisher.publish("node.single", json!({"id": 2})).await.unwrap();
-    publisher.publish("node.single", json!({"id": 3, "fail": true})).await.unwrap();
+    publisher.publish_to("shared.topic", json!({"id": 1})).await.unwrap();
+    publisher.publish_to("node.single", json!({"id": 2})).await.unwrap();
+    publisher.publish_to("node.single", json!({"id": 3, "fail": true})).await.unwrap();
     for id in 4..7 {
-        publisher.publish("node.batch", json!({"id": id})).await.unwrap();
-        publisher.publish("rust.batch", json!({"id": id})).await.unwrap();
+        publisher.publish_to("node.batch", json!({"id": id})).await.unwrap();
+        publisher.publish_to("rust.batch", json!({"id": id})).await.unwrap();
     }
 
     assert!(wait_for(|| rust_orders.lock().unwrap().len() == 1).await);
@@ -161,7 +189,7 @@ async fn consumes_rust_echoes_and_delivers_the_rest_to_node() {
     );
 
     // The app drops an echo: the host stops consuming it.
-    node.set_echoes_manifest(2, node_manifest(&["node.batch"]));
+    node.set_echoes_manifest(2, &node_manifest(&["node.batch"]));
     assert!(wait_for(|| !pulse.subscriptions().iter().any(|info| info.topic == "node.single")).await);
     assert_eq!(pulse.subscriptions().len(), 3);
 
@@ -180,13 +208,13 @@ async fn consumes_rust_echoes_and_delivers_the_rest_to_node() {
 
 #[tokio::test]
 async fn requires_pulse_for_events_and_publishing() {
-    let echoes = Echoes::new().event("topic", |_: Document, _| async { Ok(()) });
+    let echoes = Echoes::new().event(|_: Ping, _| async { Ok(()) });
     assert!(echoes.start(None).await.is_err());
 
     let echoes = Echoes::new();
     let publisher = echoes.publisher();
     let (_, handle) = echoes.start(None).await.unwrap();
-    assert!(publisher.publish("topic", json!({})).await.is_err());
+    assert!(publisher.publish(&Ping {}).await.is_err());
     handle.stop().await;
 }
 
@@ -205,7 +233,7 @@ async fn retries_failed_subscriptions_and_keeps_attempts_while_node_is_down() {
     let node = StubNode::new();
     node.set_echoes_manifest(
         1,
-        json!({
+        &json!({
             "events": [
                 {"topic": "node.retry", "receiverMode": "single", "batchSize": 1},
                 {"topic": "node.down", "receiverMode": "single", "batchSize": 1},
@@ -227,7 +255,7 @@ async fn retries_failed_subscriptions_and_keeps_attempts_while_node_is_down() {
     assert!(wait_for(|| pulse.subscriptions().iter().any(|info| info.topic == "node.retry")).await);
 
     // Node is unavailable twice: at-most-once, yet the event is delivered once Node is back.
-    publisher.publish("node.down", json!({"unavailable": true})).await.unwrap();
+    publisher.publish_to("node.down", json!({"unavailable": true})).await.unwrap();
     assert!(wait_for(|| node.delivered().iter().any(|body| body["topic"] == "node.down")).await);
     let deliveries = database.collection::<Document>("orionjs.pulse.deliveries");
     let mut delivery = None;
@@ -244,7 +272,7 @@ async fn retries_failed_subscriptions_and_keeps_attempts_while_node_is_down() {
     assert_eq!(node.unavailable_answers.load(std::sync::atomic::Ordering::SeqCst), 3);
 
     // The app answers "not started" (its manifest no longer has the echo): no attempt is used.
-    let stale = publisher.publish("node.down", json!({"stale": true})).await.unwrap();
+    let stale = publisher.publish_to("node.down", json!({"stale": true})).await.unwrap();
     let mut delivery = None;
     for _ in 0..200 {
         delivery = deliveries.find_one(doc! {"eventId": &stale.id, "status": "v2-success"}).await.unwrap();
@@ -264,5 +292,20 @@ async fn retries_failed_subscriptions_and_keeps_attempts_while_node_is_down() {
 
 #[test]
 fn reports_whether_it_has_pulse() {
-    assert!(!Echoes::new().request("a", |_: Document| async { Ok(()) }).has_pulse());
+    assert!(!Echoes::new().request(|_: Request| async { Ok(()) }).has_pulse());
+}
+
+#[test]
+fn decodes_events_without_params() {
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Empty {}
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Unit;
+
+    assert_eq!(crate::echo::decode_params::<Empty>("a", None).unwrap(), Empty {});
+    assert_eq!(crate::echo::decode_params::<Unit>("a", None).unwrap(), Unit);
+    let unit = crate::echo::decode_params::<Unit>("a", Some(&orionrs_pulse::bson::Bson::Null)).unwrap();
+    assert_eq!(unit, Unit);
+    assert!(crate::echo::decode_params::<Unit>("a", Some(&doc! {"a": 1}.into())).is_err());
 }

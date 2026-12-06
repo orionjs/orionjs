@@ -20,7 +20,7 @@ impl Heartbeat {
     pub fn start(inner: &Arc<Inner>, delivery_id: &str, attempt: AttemptContext) -> Self {
         let lock_lost = Arc::new(AtomicBool::new(false));
         let attempt = Arc::new(Mutex::new(attempt));
-        let period = Duration::from_millis((inner.options.lock_timeout_ms / 3).max(10) as u64);
+        let period = Duration::from_millis((inner.options.lock_timeout_ms / 3).max(10).unsigned_abs());
         let task = tokio::spawn({
             let (inner, lock_lost, attempt) = (inner.clone(), lock_lost.clone(), attempt.clone());
             let delivery_id = delivery_id.to_string();

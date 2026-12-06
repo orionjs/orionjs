@@ -61,7 +61,7 @@ pub(crate) async fn dispatch(
     match answer {
         Ok(ExecuteAnswer::Finished | ExecuteAnswer::Stale) => {}
         Ok(ExecuteAnswer::LockLost) => {
-            tracing::debug!("Orionjs did not run job \"{name}\": its lock was lost")
+            tracing::debug!("Orionjs did not run job \"{name}\": its lock was lost");
         }
         Ok(ExecuteAnswer::Rejected { reason }) => {
             tracing::warn!("Orionjs did not run job \"{name}\": {reason}");

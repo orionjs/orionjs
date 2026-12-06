@@ -1,6 +1,8 @@
 //! The host with a real Orionjs worker (tests/js/worker.ts, run with bun): the app's event
 //! echoes are consumed by Rust and run in Node, and its request echoes are forwarded.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,11 +12,54 @@ use orionrs_core::node::{Node, NodeProcess};
 use orionrs_echoes::orionrs_pulse::bson::{DateTime, Document, doc};
 use orionrs_echoes::orionrs_pulse::mongodb::Client;
 use orionrs_echoes::orionrs_pulse::{ConnectOptions, OffsetReset, SubscribeOptions};
-use orionrs_echoes::{Echoes, EventContext};
+use orionrs_echoes::{EchoEvent, EchoRequest, Echoes, EventContext};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const SIGNATURE: &str = "4b28dcf94896a8825bf4b7c14d2e056a2ab14d20";
+
+/// Handled by the app, which answers with `js.pong`.
+#[derive(Serialize)]
+struct JsPing {
+    n: i32,
+    at: DateTime,
+}
+
+impl EchoEvent for JsPing {
+    const TOPIC: &'static str = "js.ping";
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct JsPong {
+    n: i32,
+    at: DateTime,
+    is_date: bool,
+    attempt: i32,
+}
+
+impl EchoEvent for JsPong {
+    const TOPIC: &'static str = "js.pong";
+}
+
+/// An app echo that always fails.
+#[derive(Serialize)]
+struct JsFail {}
+
+impl EchoEvent for JsFail {
+    const TOPIC: &'static str = "js.fail";
+}
+
+#[derive(Deserialize)]
+struct RustGreet {
+    name: String,
+}
+
+impl EchoRequest for RustGreet {
+    const METHOD: &'static str = "rustGreet";
+    type Response = Value;
+}
 
 async fn wait_for<F: std::future::Future<Output = bool>>(mut condition: impl FnMut() -> F) -> bool {
     for _ in 0..1000 {
@@ -52,7 +97,7 @@ async fn runs_the_apps_echoes_in_node() {
         NodeProcess::start(&Node::command(format!("TEST_MONGO_URL='{url}' bun {script}")), &["echoes"])
             .unwrap();
 
-    let pongs: Arc<Mutex<Vec<(Document, i64)>>> = Arc::default();
+    let pongs: Arc<Mutex<Vec<(JsPong, i64)>>> = Arc::default();
     let sink = pongs.clone();
     let echoes = Echoes::new()
         .password("test-secret")
@@ -65,12 +110,12 @@ async fn runs_the_apps_echoes_in_node() {
             offset_reset: Some(OffsetReset::Earliest),
             ..Default::default()
         })
-        .event("js.pong", move |params: Document, context: EventContext| {
+        .event(move |params: JsPong, context: EventContext| {
             sink.lock().unwrap().push((params, context.attempt));
             async { Ok(()) }
         })
-        .request("rustGreet", |params: Value| async move {
-            Ok(json!({"message": format!("Hi {}", params["name"])}))
+        .request(|params: RustGreet| async move {
+            Ok(json!({"message": format!("Hi {:?}", params.name)}))
         });
     let publisher = echoes.publisher();
     let (router, handle) = echoes.start(Some(process.client())).await.unwrap();
@@ -82,16 +127,16 @@ async fn runs_the_apps_echoes_in_node() {
     assert!(wait_for(subscribed).await, "the host consumes the app's echoes");
 
     let at = DateTime::from_millis(1_785_844_800_123);
-    publisher.publish("js.ping", doc! {"n": 1, "at": at}).await.unwrap();
+    publisher.publish(&JsPing { n: 1, at }).await.unwrap();
     assert!(wait_for(|| async { !pongs.lock().unwrap().is_empty() }).await, "js.ping ran in Node");
     let (pong, attempt) = pongs.lock().unwrap()[0].clone();
-    assert_eq!(pong.get_i32("n").unwrap(), 1);
-    assert_eq!(pong.get_datetime("at").unwrap(), &at);
-    assert!(pong.get_bool("isDate").unwrap());
-    assert_eq!(pong.get_i32("attempt").unwrap(), 1);
+    assert_eq!(pong.n, 1);
+    assert_eq!(pong.at, at);
+    assert!(pong.is_date);
+    assert_eq!(pong.attempt, 1);
     assert_eq!(attempt, 1);
 
-    publisher.publish("js.fail", doc! {}).await.unwrap();
+    publisher.publish(&JsFail {}).await.unwrap();
     let deliveries = database.collection::<Document>("orionjs.pulse.deliveries");
     let dead = || async {
         deliveries.find_one(doc! {"topic": "js.fail", "status": "v2-error"}).await.unwrap().is_some()

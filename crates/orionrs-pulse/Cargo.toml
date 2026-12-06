@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+keywords = ["orionjs", "pubsub", "mongodb", "events", "queue"]
+categories = ["database", "asynchronous"]
 
 [dependencies]
 futures-util = "0.3"
@@ -14,10 +16,13 @@ mongodb.workspace = true
 rand.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "process"] }
 serde_json.workspace = true
-futures-util = "0.3"
+
+[lints]
+workspace = true

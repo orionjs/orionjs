@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::ReturnDocument;
 
-use crate::documents::{AttemptContext, DeliveryDocument, ExecutionError, date, js_int, new_id, now_ms};
+use crate::documents::{
+    AttemptContext, DeliveryDocument, ExecutionError, date, int_to_js, js_int, js_to_int, new_id, now_ms,
+};
 use crate::error::Result;
 use crate::options::{DeliveryMode, ResolvedSubscribeOptions};
 use crate::pulse::Inner;
@@ -53,7 +55,7 @@ fn attempt_outcome(
         outcome.insert("error", error.to_document());
     }
     if expired_event_count > 0 {
-        outcome.insert("expiredEventCount", expired_event_count as i32);
+        outcome.insert("expiredEventCount", count_i32(expired_event_count));
     }
     outcome
 }
@@ -85,7 +87,7 @@ impl Inner {
             None => unset.insert("expiresAt", ""),
         };
         if expired_event_count > 0 {
-            set.insert("expiredEventCount", expired_event_count as i32);
+            set.insert("expiredEventCount", count_i32(expired_event_count));
         } else {
             unset.insert("expiredEventCount", "");
         }
@@ -113,7 +115,7 @@ impl Inner {
         } else {
             None
         };
-        let exponent = (attempt.attempt - 1).max(0) as f64;
+        let exponent = int_to_js((attempt.attempt - 1).max(0));
         let delay = options.retry_delay_ms * options.retry_backoff_multiplier.powf(exponent);
 
         let mut filter =
@@ -131,7 +133,7 @@ impl Inner {
                 "endedAt": ended_at,
             };
             if expired_event_count > 0 {
-                set.insert("expiredEventCount", expired_event_count as i32);
+                set.insert("expiredEventCount", count_i32(expired_event_count));
             }
             set
         } else {
@@ -142,7 +144,7 @@ impl Inner {
                 "status": "v2-pending",
                 "attemptId": new_id(),
                 "attemptCreatedAt": ended_at,
-                "nextAttemptAt": date((now_ms() as f64 + delay) as i64),
+                "nextAttemptAt": date(js_to_int(int_to_js(now_ms()) + delay)),
                 "updatedAt": ended_at,
             }
         };
@@ -168,4 +170,9 @@ impl Inner {
         }
         Ok(result)
     }
+}
+
+/// A count stored as Int32, like the JS package does.
+fn count_i32(count: usize) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
 }

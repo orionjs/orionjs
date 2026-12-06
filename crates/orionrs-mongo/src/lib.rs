@@ -18,11 +18,13 @@ use rand::Rng;
 pub use mongodb::{self, bson};
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("{0} is required")]
     MissingUrl(String),
-    #[error("The MongoDB url has no database name: {0}")]
-    MissingDatabase(String),
+    /// Without the url: it may have credentials.
+    #[error("The MongoDB url has no database name")]
+    MissingDatabase,
     #[error(transparent)]
     Mongo(#[from] mongodb::error::Error),
 }
@@ -41,7 +43,7 @@ pub async fn connect_url(url: &str) -> Result<Database, Error> {
     let client = Client::with_uri_str(url).await?;
     client
         .default_database()
-        .ok_or_else(|| Error::MissingDatabase(url.to_string()))
+        .ok_or(Error::MissingDatabase)
 }
 
 fn get_url(env: &Env, name: &str) -> Result<String, Error> {
@@ -59,13 +61,17 @@ pub fn typed_id(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::now_v7())
 }
 
+mod id;
+
+pub use id::{Id, IdPrefix};
+
 const UNMISTAKABLE_CHARS: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghjkmnopqrstuvwxyz";
 
 /// 17 unmistakable characters, the same as `generateId()` in `@orion-js/helpers`.
 pub fn random_id() -> String {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     (0..17)
-        .map(|_| UNMISTAKABLE_CHARS[rng.gen_range(0..UNMISTAKABLE_CHARS.len())] as char)
+        .map(|_| UNMISTAKABLE_CHARS[rng.random_range(0..UNMISTAKABLE_CHARS.len())] as char)
         .collect()
 }
 
@@ -116,7 +122,9 @@ pub mod date {
         }
         let value = String::deserialize(deserializer)?;
         let parsed = OffsetDateTime::parse(&value, &Rfc3339).map_err(D::Error::custom)?;
-        Ok(DateTime::from_millis((parsed.unix_timestamp_nanos() / 1_000_000) as i64))
+        let millis = i64::try_from(parsed.unix_timestamp_nanos() / 1_000_000)
+            .map_err(|_| D::Error::custom(format!("date out of range: {value}")))?;
+        Ok(DateTime::from_millis(millis))
     }
 
     /// Same output as `Date.prototype.toISOString()`.

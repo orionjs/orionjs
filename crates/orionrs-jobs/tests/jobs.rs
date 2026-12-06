@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::sync::Arc;
@@ -5,9 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use common::*;
-use orionrs_core::Error;
-use orionrs_jobs::{EventJob, Jobs, JobsConfig, OnError, RecurrentJob, ScheduleOptions};
-use orionrs_mongo::bson::{Bson, DateTime, doc};
+use orionrs_core::{Error, ResultExt};
+use orionrs_jobs::{EventJob, Job, Jobs, JobsConfig, OnError, RecurrentJob, ScheduleOptions};
+use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -15,6 +17,41 @@ struct Greeting {
     name: String,
     at: DateTime,
 }
+
+impl Job for Greeting {
+    const NAME: &'static str = "greet";
+}
+
+/// A job defined in JS: `None` schedules it without params.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct JsJob(Option<Document>);
+
+impl Job for JsJob {
+    const NAME: &'static str = "jsJob";
+}
+
+/// Declares jobs whose params are empty.
+macro_rules! empty_jobs {
+    ($($params:ident = $name:literal),* $(,)?) => {$(
+        #[derive(Serialize, Deserialize)]
+        struct $params {}
+
+        impl Job for $params {
+            const NAME: &'static str = $name;
+        }
+    )*};
+}
+
+empty_jobs!(
+    Many = "many",
+    Fail = "fail",
+    Flaky = "flaky",
+    Steal = "steal",
+    Extended = "extended",
+    Stale = "stale",
+    Slow = "slow",
+);
 
 fn counter() -> Arc<AtomicU32> {
     Arc::new(AtomicU32::new(0))
@@ -29,7 +66,7 @@ async fn recurrent_jobs_run_and_reschedule() {
         let runs = job_runs.clone();
         async move {
             assert_eq!(context.tries(), 1);
-            Ok(runs.fetch_add(1, Ordering::SeqCst) as i32)
+            Ok(i32::try_from(runs.fetch_add(1, Ordering::SeqCst)).unwrap())
         }
     })
     .priority(7);
@@ -76,7 +113,7 @@ async fn event_jobs_run_with_typed_params_and_are_deleted() {
     let db = test_db("event").await;
     let received = Arc::new(std::sync::Mutex::new(Vec::new()));
     let job_received = received.clone();
-    let greet = EventJob::new("greet", move |params: Greeting, context| {
+    let greet = EventJob::new(move |params: Greeting, context| {
         let received = job_received.clone();
         async move {
             assert!(!context.record().was_stale);
@@ -84,12 +121,12 @@ async fn event_jobs_run_with_typed_params_and_are_deleted() {
             Ok(doc! {"greeted": params.name})
         }
     });
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&greet);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(greet);
     let scheduler = jobs.scheduler();
     let input = Greeting { name: "Ada".into(), at: DateTime::from_millis(1_735_689_600_000) };
 
     let handle = jobs.start(None);
-    scheduler.schedule(&greet, input.clone(), ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&input, ScheduleOptions::new()).await.unwrap();
     wait_until(async || received.lock().unwrap().len() == 1).await;
     wait_until(async || find_all(&history(&db), by_name("greet")).await.len() == 1).await;
     handle.stop().await;
@@ -112,18 +149,15 @@ async fn scheduled_records_match_the_ones_dogs_writes() {
     let options =
         ScheduleOptions::new().run_in(Duration::from_secs(60)).priority(5).unique_identifier("u1");
 
-    let first = scheduler.schedule_named("jsJob", doc! {"a": 1}, options.clone()).await.unwrap();
-    let duplicate = scheduler.schedule_named("jsJob", doc! {"a": 2}, options).await.unwrap();
-    scheduler.schedule_named("jsJob", (), ScheduleOptions::new()).await.unwrap();
+    let first = scheduler.schedule(&JsJob(Some(doc! {"a": 1})), options.clone()).await.unwrap();
+    let duplicate = scheduler.schedule(&JsJob(Some(doc! {"a": 2})), options).await.unwrap();
+    scheduler.schedule(&JsJob(None), ScheduleOptions::new()).await.unwrap();
     let many = scheduler
-        .schedule_many(
-            &EventJob::new("many", |_: (), _| async { Ok(()) }),
-            [
-                ((), ScheduleOptions::new()),
-                ((), ScheduleOptions::new().unique_identifier("u1")),
-                ((), ScheduleOptions::new().unique_identifier("u2")),
-            ],
-        )
+        .schedule_many([
+            (Many {}, ScheduleOptions::new()),
+            (Many {}, ScheduleOptions::new().unique_identifier("u1")),
+            (Many {}, ScheduleOptions::new().unique_identifier("u2")),
+        ])
         .await;
 
     assert!(first && !duplicate);
@@ -150,7 +184,7 @@ async fn failing_events_retry_until_max_tries() {
     let db = test_db("max_tries").await;
     let runs = counter();
     let job_runs = runs.clone();
-    let fail = EventJob::new("fail", move |_: Bson, context| {
+    let fail = EventJob::new(move |_: Fail, context| {
         let runs = job_runs.clone();
         async move {
             runs.fetch_add(1, Ordering::SeqCst);
@@ -163,11 +197,11 @@ async fn failing_events_retry_until_max_tries() {
         assert_eq!(error.to_string(), "boom");
         OnError::Retry(Duration::ZERO)
     });
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&fail);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(fail);
     let scheduler = jobs.scheduler();
 
     let handle = jobs.start(None);
-    scheduler.schedule(&fail, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&Fail {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || {
         let record = find_one(&records(&db), by_name("fail")).await.unwrap();
         record.get_str("status").is_ok()
@@ -191,7 +225,7 @@ async fn events_without_on_error_run_again_when_the_lock_expires() {
     let db = test_db("no_on_error").await;
     let tries = Arc::new(std::sync::Mutex::new(Vec::new()));
     let job_tries = tries.clone();
-    let flaky = EventJob::new("flaky", move |_: Bson, context| {
+    let flaky = EventJob::new(move |_: Flaky, context| {
         let tries = job_tries.clone();
         async move {
             tries.lock().unwrap().push((context.tries(), context.record().was_stale));
@@ -202,11 +236,11 @@ async fn events_without_on_error_run_again_when_the_lock_expires() {
         }
     })
     .lock_time(Duration::from_millis(200));
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&flaky);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(flaky);
     let scheduler = jobs.scheduler();
 
     let handle = jobs.start(None);
-    scheduler.schedule(&flaky, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&Flaky {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || find_one(&records(&db), by_name("flaky")).await.is_none()).await;
     handle.stop().await;
 
@@ -218,20 +252,20 @@ async fn events_without_on_error_run_again_when_the_lock_expires() {
 async fn a_newer_claim_fences_a_finished_execution() {
     let db = test_db("fencing").await;
     let records_collection = records(&db);
-    let steal = EventJob::new("steal", move |_: Bson, context| {
+    let steal = EventJob::new(move |_: Steal, context| {
         let records = records_collection.clone();
         async move {
             // Another worker takes the job while this execution runs.
             let filter = doc! {"_id": &context.record().job_id};
-            records.update_one(filter, doc! {"$set": {"lockId": "other"}}).await?;
+            records.update_one(filter, doc! {"$set": {"lockId": "other"}}).await.internal()?;
             Ok(())
         }
     });
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&steal);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(steal);
     let scheduler = jobs.scheduler();
 
     let handle = jobs.start(None);
-    scheduler.schedule(&steal, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&Steal {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || find_one(&history(&db), by_name("steal")).await.is_some()).await;
     handle.stop().await;
 
@@ -246,7 +280,7 @@ async fn a_newer_claim_fences_a_finished_execution() {
 async fn long_jobs_extend_their_lock_or_become_stale() {
     let db = test_db("stale").await;
     let lock_time = Duration::from_millis(150);
-    let extended = EventJob::new("extended", |_: Bson, context| async move {
+    let extended = EventJob::new(|_: Extended, context| async move {
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             context.extend_lock_time(Duration::from_millis(150)).await?;
@@ -257,7 +291,7 @@ async fn long_jobs_extend_their_lock_or_become_stale() {
     .lock_time(lock_time);
     let stale_runs = Arc::new(std::sync::Mutex::new(Vec::new()));
     let job_stale_runs = stale_runs.clone();
-    let stale = EventJob::new("stale", move |_: Bson, context| {
+    let stale = EventJob::new(move |_: Stale, context| {
         let runs = job_stale_runs.clone();
         async move {
             let record = context.record();
@@ -270,12 +304,12 @@ async fn long_jobs_extend_their_lock_or_become_stale() {
         }
     })
     .lock_time(lock_time);
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&extended).job(&stale);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(extended).job(stale);
     let scheduler = jobs.scheduler();
 
     let handle = jobs.start(None);
-    scheduler.schedule(&extended, Bson::Null, ScheduleOptions::new()).await.unwrap();
-    scheduler.schedule(&stale, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&Extended {}, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&Stale {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || {
         find_one(&history(&db), doc! {"jobName": "stale", "status": "stale"}).await.is_some()
     })
@@ -303,7 +337,7 @@ async fn stop_waits_for_running_executions_and_respects_capacity() {
     let finished = counter();
     let (job_running, job_max, job_finished) =
         (running.clone(), max_running.clone(), finished.clone());
-    let slow = EventJob::new("slow", move |_: Bson, _| {
+    let slow = EventJob::new(move |_: Slow, _| {
         let (running, max_running, finished) =
             (job_running.clone(), job_max.clone(), job_finished.clone());
         async move {
@@ -316,10 +350,10 @@ async fn stop_waits_for_running_executions_and_respects_capacity() {
         }
     })
     .max_parallel_executions(2);
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(&slow);
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(slow);
     let scheduler = jobs.scheduler();
-    let events = (0..5).map(|_| (Bson::Null, ScheduleOptions::new()));
-    scheduler.schedule_many(&slow, events).await;
+    let events = (0..5).map(|_| (Slow {}, ScheduleOptions::new()));
+    scheduler.schedule_many(events).await;
 
     let handle = jobs.start(None);
     wait_until(async || running.load(Ordering::SeqCst) == 2).await;

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use orionrs_core::Result;
+use orionrs_core::{Result, ResultExt};
 use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 
 use super::JobsRepo;
@@ -38,7 +38,7 @@ impl JobsRepo {
                 doc! {"_id": job_id, "lockId": lock_id},
                 doc! {"$set": {"lockedUntil": locked_until}},
             )
-            .await?;
+            .await.internal()?;
         Ok(result.matched_count > 0)
     }
 
@@ -54,7 +54,7 @@ impl JobsRepo {
                 doc! {"_id": job_id, "lockId": lock_id},
                 doc! {"$set": {"priority": priority}},
             )
-            .await?;
+            .await.internal()?;
         Ok(result.matched_count > 0)
     }
 
@@ -75,7 +75,7 @@ impl JobsRepo {
                 doc! {"_id": &job.job_id, "lockId": &job.lock_id},
                 doc! {"$set": set, "$unset": unlock()},
             )
-            .await?;
+            .await.internal()?;
         Ok(result.matched_count > 0)
     }
 
@@ -93,14 +93,14 @@ impl JobsRepo {
         }
         let update =
             doc! {"$set": {"nextRunAt": next_run_at}, "$inc": {"tries": -1}, "$unset": unlock()};
-        Ok(self.records.update_one(filter, update).await?.matched_count > 0)
+        Ok(self.records.update_one(filter, update).await.internal()?.matched_count > 0)
     }
 
     pub(crate) async fn delete_event_job(&self, job: &JobToRun) -> Result<bool> {
         let result = self
             .records
             .delete_one(doc! {"_id": &job.job_id, "type": "event", "lockId": &job.lock_id})
-            .await?;
+            .await.internal()?;
         Ok(result.deleted_count > 0)
     }
 
@@ -127,7 +127,7 @@ impl JobsRepo {
                 doc! {"_id": &job.job_id, "type": "event", "lockId": &job.lock_id},
                 doc! {"$set": set, "$unset": unset},
             )
-            .await?;
+            .await.internal()?;
         Ok(result.matched_count > 0)
     }
 
@@ -146,7 +146,7 @@ impl JobsRepo {
             "endedAt": ended_at,
             "duration": js_number(ended_at.timestamp_millis() - entry.started_at.timestamp_millis()),
             "expiresAt": add(ended_at, entry.keep_for),
-            "errorMessage": entry.error_message.map(Bson::String).unwrap_or(Bson::Null),
+            "errorMessage": entry.error_message.map_or(Bson::Null, Bson::String),
             "result": entry.result,
         };
         if let Some(unique_identifier) = &job.unique_identifier {
@@ -162,7 +162,7 @@ impl JobsRepo {
                 doc! {"$setOnInsert": set_on_insert, "$set": set},
             )
             .upsert(true)
-            .await?;
+            .await.internal()?;
         Ok(())
     }
 }

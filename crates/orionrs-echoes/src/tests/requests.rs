@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{StubNode, call, call_raw};
-use crate::Echoes;
 use crate::node::NodeHost;
+use crate::{EchoRequest, Echoes};
 
 /// `createHmac('sha1', 'test-secret').update('').digest('hex')`.
 const SIGNATURE: &str = "4b28dcf94896a8825bf4b7c14d2e056a2ab14d20";
@@ -26,18 +26,42 @@ struct Greeting {
     tags: usize,
 }
 
+impl EchoRequest for GreetParams {
+    const METHOD: &'static str = "greet";
+    type Response = Greeting;
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FindUser {
+    user_id: Option<String>,
+}
+
+impl EchoRequest for FindUser {
+    const METHOD: &'static str = "findUser";
+    type Response = Value;
+}
+
+#[derive(Deserialize)]
+struct Crash {}
+
+impl EchoRequest for Crash {
+    const METHOD: &'static str = "crash";
+    type Response = ();
+}
+
 fn echoes() -> Echoes {
     Echoes::new()
         .password("test-secret")
-        .request("greet", |params: GreetParams| async move {
+        .request(|params: GreetParams| async move {
             Ok(Greeting {
                 message: format!("Hello {}", params.name),
                 at: params.at,
                 tags: params.tags.map_or(0, |tags| tags.len()),
             })
         })
-        .request("findUser", |params: Value| async move {
-            match params["userId"].as_str() {
+        .request(|params: FindUser| async move {
+            match params.user_id.as_deref() {
                 Some("missing") => {
                     Err(Error::user_with_extra("notFound", "User was not found", json!({"id": 1})))
                 }
@@ -45,7 +69,7 @@ fn echoes() -> Echoes {
                 None => Err(Error::validation([("userId", "required"), ("name", "notString")])),
             }
         })
-        .request("crash", |_: Value| async move { Err::<(), _>(Error::internal("database is down")) })
+        .request(|_: Crash| async move { Err(Error::internal("database is down")) })
 }
 
 async fn router(node: Option<Arc<StubNode>>) -> axum::Router {

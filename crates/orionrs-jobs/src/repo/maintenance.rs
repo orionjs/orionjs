@@ -1,12 +1,14 @@
 use std::time::Duration;
 
-use orionrs_core::{Error, Result};
+use orionrs_core::{Error, Result, ResultExt};
 use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 use orionrs_mongo::mongodb::options::{ReadPreference, SelectionCriteria};
 use rand::Rng;
 
 use super::claim::{AcquisitionHint, acquisition_selector, acquisition_sort};
 use super::{JobsRepo, RECORDS_COLLECTION};
+use crate::definition::saturating_millis;
+use crate::record::saturating_i32;
 
 impl JobsRepo {
     /// Applies the retention to the `maxTriesReached` events of `job_names`, anchored on when
@@ -22,7 +24,7 @@ impl JobsRepo {
         let selector =
             doc! {"type": "event", "status": "maxTriesReached", "jobName": {"$in": job_names}};
         let Some(retention) = retention else {
-            self.records.update_many(selector, doc! {"$unset": {"expiresAt": ""}}).await?;
+            self.records.update_many(selector, doc! {"$unset": {"expiresAt": ""}}).await.internal()?;
             return Ok(());
         };
         let anchor =
@@ -30,10 +32,10 @@ impl JobsRepo {
         let pipeline = vec![doc! {
             "$set": {
                 "maxTriesReachedAt": anchor.clone(),
-                "expiresAt": {"$add": [anchor, retention.as_millis() as i64]},
+                "expiresAt": {"$add": [anchor, saturating_millis(retention)]},
             },
         }];
-        self.records.update_many(selector, pipeline).await?;
+        self.records.update_many(selector, pipeline).await.internal()?;
         Ok(())
     }
 
@@ -43,7 +45,7 @@ impl JobsRepo {
         &self,
         job_names: &[String],
         n_partitions: u32,
-        batch_size: i64,
+        batch_size: u64,
     ) -> Result<u64> {
         if job_names.is_empty() {
             return Ok(0);
@@ -55,7 +57,7 @@ impl JobsRepo {
                 Bson::Document(doc! {"$or": [
                     {"partition": {"$exists": false}},
                     {"partition": {"$lt": 0}},
-                    {"partition": {"$gte": n_partitions as i32}},
+                    {"partition": {"$gte": saturating_i32(i64::from(n_partitions))}},
                 ]}),
                 Bson::Document(
                     doc! {"$or": [{"lockedUntil": {"$exists": false}}, {"lockedUntil": {"$lte": now}}]},
@@ -70,25 +72,25 @@ impl JobsRepo {
             .records
             .find(doc! {"jobName": {"$in": job_names}, "$and": conditions()})
             .projection(doc! {"_id": 1})
-            .limit(batch_size)
-            .await?;
+            .limit(i64::try_from(batch_size).unwrap_or(i64::MAX))
+            .await.internal()?;
         let mut ids = Vec::new();
-        while cursor.advance().await? {
-            if let Some(id) = cursor.current().get("_id")? {
-                ids.push(Bson::try_from(id)?);
+        while cursor.advance().await.internal()? {
+            if let Some(id) = cursor.current().get("_id").internal()? {
+                ids.push(Bson::try_from(id).internal()?);
             }
         }
 
         let mut modified = 0;
         for id in ids {
-            let partition = rand::thread_rng().gen_range(0..n_partitions) as i32;
+            let partition = saturating_i32(i64::from(rand::rng().random_range(0..n_partitions)));
             let result = self
                 .records
                 .update_one(
                     doc! {"_id": id, "$and": conditions()},
                     doc! {"$set": {"partition": partition}},
                 )
-                .await?;
+                .await.internal()?;
             modified += result.modified_count;
         }
         Ok(modified)
@@ -116,10 +118,11 @@ impl JobsRepo {
             .db
             .run_command(command)
             .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
-            .await?;
+            .await.internal()?;
         let stats = explain.get_document("executionStats").ok();
         match stats.and_then(|stats| stats.get("executionTimeMillis")) {
             Some(Bson::Int32(value)) => Ok(f64::from(*value)),
+            #[expect(clippy::cast_precision_loss, reason = "execution times are far below 2^52 ms")]
             Some(Bson::Int64(value)) => Ok(*value as f64),
             Some(Bson::Double(value)) if value.is_finite() => Ok(*value),
             _ => Err(Error::internal(format!(

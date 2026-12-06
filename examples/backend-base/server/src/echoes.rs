@@ -4,11 +4,7 @@ use orionrs::prelude::*;
 use orionrs::pulse::ConnectOptions;
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ExampleProcessed {
-    example_id: String,
-}
+use crate::events::ExampleProcessed;
 
 #[derive(Deserialize)]
 struct CountExamples {
@@ -20,6 +16,11 @@ struct ExamplesCount {
     count: u64,
 }
 
+impl EchoRequest for CountExamples {
+    const METHOD: &'static str = "countExamples";
+    type Response = ExamplesCount;
+}
+
 /// `example.processed` (published by the JS processExample job) and the `countExamples`
 /// request run here. The JS echoes (`example.created`, `getDataById`) keep running in Node.
 pub fn echoes(db: &Database) -> Echoes {
@@ -27,19 +28,19 @@ pub fn echoes(db: &Database) -> Echoes {
     let processed = examples.clone();
     Echoes::new()
         .pulse(ConnectOptions::new(db.clone(), "backend-base"))
-        .event("example.processed", move |params: ExampleProcessed, _: EventContext| {
+        .event(move |params: ExampleProcessed, _: EventContext| {
             let examples = processed.clone();
             async move {
                 let update = doc! {"$set": {"processedAt": DateTime::now()}};
-                examples.update_one(doc! {"_id": params.example_id}, update).await?;
+                examples.update_one(doc! {"_id": params.example_id}, update).await.internal()?;
                 Ok(())
             }
         })
-        .request("countExamples", move |params: CountExamples| {
+        .request(move |params: CountExamples| {
             let examples = examples.clone();
             async move {
                 let filter = params.name.map(|name| doc! {"name": name}).unwrap_or_default();
-                let count = examples.count_documents(filter).await?;
+                let count = examples.count_documents(filter).await.internal()?;
                 Ok(ExamplesCount { count })
             }
         })

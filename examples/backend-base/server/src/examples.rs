@@ -3,14 +3,15 @@ use orionrs::mongo::bson::{DateTime, doc};
 use orionrs::mongo::mongodb::{Collection, Database};
 use orionrs::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-/// The `examples` collection, written by the JS ExampleRepository.
+use crate::events::ExampleCreated;
+
+/// The `examples` collection, written by the JS `ExampleRepository`.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Example {
     #[serde(rename = "_id")]
-    pub id: String,
+    pub id: Id<Example>,
     pub name: String,
     #[serde(with = "orionrs::mongo::date")]
     pub created_at: DateTime,
@@ -21,14 +22,32 @@ pub struct Example {
     pub processed_at: Option<DateTime>,
 }
 
+/// `typedId('ex')` in the JS `ExampleSchema`.
+impl IdPrefix for Example {
+    const PREFIX: &'static str = "ex";
+}
+
 impl Example {
     pub fn new(name: String) -> Self {
         Self {
-            id: orionrs::mongo::typed_id("ex"),
+            id: Id::new(),
             name,
             created_at: DateTime::now(),
             payment_method: None,
             processed_at: None,
+        }
+    }
+}
+
+/// The errors of the examples routes. Each one says what the client sees.
+enum ExampleError {
+    NotFound,
+}
+
+impl From<ExampleError> for Error {
+    fn from(error: ExampleError) -> Self {
+        match error {
+            ExampleError::NotFound => Error::user("notFound", "Example not found"),
         }
     }
 }
@@ -59,16 +78,17 @@ pub fn routes(db: &Database, publisher: Publisher) -> Router {
         .with_state(state)
 }
 
-/// Replaces the JS route of the same path in ExampleRoutes.
+/// Replaces the JS route of the same path in `ExampleRoutes`.
 async fn get_example(
     State(state): State<ExamplesState>,
-    Path(example_id): Path<String>,
+    Path(example_id): Path<Id<Example>>,
 ) -> Result<Json<Example>> {
     let example = state
         .examples
-        .find_one(doc! {"_id": &example_id})
-        .await?
-        .ok_or_else(|| Error::user("notFound", "Example not found"))?;
+        .find_one(doc! {"_id": example_id})
+        .await
+        .internal()?
+        .ok_or(ExampleError::NotFound)?;
     Ok(Json(example))
 }
 
@@ -80,8 +100,8 @@ async fn create_example(
     Json(input): Json<CreateExample>,
 ) -> Result<Json<Example>> {
     let example = Example::new(input.name);
-    state.examples.insert_one(&example).await?;
-    state.publisher.publish("example.created", json!({"exampleId": example.id})).await?;
+    state.examples.insert_one(&example).await.internal()?;
+    state.publisher.publish(&ExampleCreated { example_id: example.id.clone() }).await?;
     Ok(Json(example))
 }
 
