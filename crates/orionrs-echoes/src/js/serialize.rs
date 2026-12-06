@@ -159,8 +159,8 @@ mod tests {
         assert_eq!(format_number(1.5e300), "1.5e+300");
         assert_eq!(format_number(1e-7), "1e-7");
         assert_eq!(format_number(1.5e-7), "1.5e-7");
-        assert_eq!(format_number(0.000001), "0.000001");
-        assert_eq!(format_number(123456789012345680000.0), "123456789012345680000");
+        assert_eq!(format_number(0.000_001), "0.000001");
+        assert_eq!(format_number(123_456_789_012_345_680_000.0), "123456789012345680000");
         assert_eq!(format_number(0.1 + 0.2), "0.30000000000000004");
     }
 }

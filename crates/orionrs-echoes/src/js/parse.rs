@@ -182,6 +182,11 @@ impl Parser<'_> {
             .iter()
             .find(|(key, _)| key == "length")
             .and_then(|(_, value)| match value {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "non-negative and integral; `as` saturates huge lengths, rejected below"
+                )]
                 Js::Number(length) if *length >= 0.0 && length.fract() == 0.0 => Some(*length as usize),
                 _ => None,
             })
@@ -314,9 +319,11 @@ fn number_to_bson(value: f64) -> Bson {
     {
         return Bson::Double(value);
     }
-    match i32::try_from(value as i64) {
+    #[expect(clippy::cast_possible_truncation, reason = "integral and within ±2^53, so exact in i64")]
+    let integer = value as i64;
+    match i32::try_from(integer) {
         Ok(small) => Bson::Int32(small),
-        Err(_) => Bson::Int64(value as i64),
+        Err(_) => Bson::Int64(integer),
     }
 }
 

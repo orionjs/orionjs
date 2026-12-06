@@ -34,7 +34,7 @@ async fn setup(name: &str, sorted: bool) -> (JobsRepo, orionrs_mongo::mongodb::D
 }
 
 fn names(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| name.to_string()).collect()
+    names.iter().map(|name| (*name).to_string()).collect()
 }
 
 async fn claims_by_priority_with_fencing(sorted: bool) {

@@ -16,6 +16,7 @@ use serde::Deserialize;
 pub use crypto::is_post_quantum;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("No config file found at path {0}")]
     FileNotFound(String),
@@ -37,7 +38,7 @@ pub enum Error {
 #[serde(rename_all = "camelCase")]
 struct Config {
     #[serde(default)]
-    clean_keys: BTreeMap<String, serde_yaml::Value>,
+    clean_keys: BTreeMap<String, yaml_serde::Value>,
     #[serde(default)]
     encrypted_keys: BTreeMap<String, String>,
     #[serde(default)]
@@ -45,9 +46,16 @@ struct Config {
 }
 
 /// Variables from the env file. Values are always strings, like `String(value)` in JS.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Env {
     variables: HashMap<String, String>,
+}
+
+/// Prints the names only: the values are decrypted secrets.
+impl std::fmt::Debug for Env {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Env").field("names", &self.variables.keys()).finish_non_exhaustive()
+    }
 }
 
 impl Env {
@@ -69,7 +77,7 @@ impl Env {
 
     pub fn from_yaml(content: &str, secret_key: Option<&str>) -> Result<Self, Error> {
         let config: Config =
-            serde_yaml::from_str(content).map_err(|error| Error::InvalidFile(error.to_string()))?;
+            yaml_serde::from_str(content).map_err(|error| Error::InvalidFile(error.to_string()))?;
         let (mut variables, secret_from_secrets) = read_secrets(config.read_from_secret.as_ref());
         let secret_key = secret_from_secrets.as_deref().or(secret_key);
 
@@ -110,12 +118,12 @@ impl Env {
     }
 }
 
-fn value_to_string(value: serde_yaml::Value) -> String {
+fn value_to_string(value: yaml_serde::Value) -> String {
     match value {
-        serde_yaml::Value::String(value) => value,
-        serde_yaml::Value::Null => String::new(),
-        serde_yaml::Value::Bool(value) => value.to_string(),
-        serde_yaml::Value::Number(value) => value.to_string(),
+        yaml_serde::Value::String(value) => value,
+        yaml_serde::Value::Null => String::new(),
+        yaml_serde::Value::Bool(value) => value.to_string(),
+        yaml_serde::Value::Number(value) => value.to_string(),
         other => serde_json::to_string(&other).unwrap_or_default(),
     }
 }

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::collections::HashSet;
@@ -169,7 +171,7 @@ async fn retries_then_dead_letters() {
         async move {
             let delivery = deliveries.find_one(doc! {"eventId": event_id}).await.unwrap();
             delivery
-                .filter(|delivery| matches!(delivery.get_str("status"), Ok("v2-success") | Ok("v2-error")))
+                .filter(|delivery| matches!(delivery.get_str("status"), Ok("v2-success" | "v2-error")))
         }
     };
     assert!(wait_for(Duration::from_secs(10), || async { finished(dead.id.clone()).await.is_some() }).await);
@@ -208,6 +210,7 @@ async fn retries_then_dead_letters() {
 }
 
 #[tokio::test]
+#[allow(clippy::manual_assert, reason = "the handler has to panic, like a buggy one would")]
 async fn a_panicking_handler_fails_the_attempt() {
     let test = TestDatabase::new("panic").await;
     let pulse = Pulse::connect(test.options("billing")).await.unwrap();
@@ -259,8 +262,8 @@ async fn two_consumers_in_one_group_do_not_double_process() {
 
     let mut published = HashSet::new();
     for index in 0..60 {
-        let publisher = if index % 2 == 0 { &first } else { &second };
-        published.insert(publisher.publish("work", doc! {"index": index}).await.unwrap().id);
+        let pulse = if index % 2 == 0 { &first } else { &second };
+        published.insert(pulse.publish("work", doc! {"index": index}).await.unwrap().id);
     }
     assert!(wait_for(Duration::from_secs(20), || async { seen.lock().unwrap().len() >= 60 }).await);
     tokio::time::sleep(Duration::from_millis(300)).await;

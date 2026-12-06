@@ -1,11 +1,12 @@
 //! Records created outside executions: recurrent records on startup and scheduled events,
 //! with the same shape as `JobsRepo.ensureJobRecord` / `scheduleJob(s)` in dogs.
 
-use orionrs_core::Result;
+use orionrs_core::{Result, ResultExt};
 use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 use orionrs_mongo::mongodb::error::{Error as MongoError, ErrorKind, WriteFailure};
 
 use super::JobsRepo;
+use crate::record::saturating_i32;
 
 const DUPLICATE_KEY: i32 = 11000;
 
@@ -27,7 +28,7 @@ impl EventRecord {
             "type": "event",
             "priority": self.priority,
             "nextRunAt": self.next_run_at,
-            "partition": self.partition as i32,
+            "partition": saturating_i32(i64::from(self.partition)),
             "params": self.params,
         };
         if let Some(unique_identifier) = self.unique_identifier {
@@ -58,10 +59,10 @@ impl JobsRepo {
             "$setOnInsert": {
                 "_id": uuid::Uuid::now_v7().to_string(),
                 "nextRunAt": DateTime::now(),
-                "partition": partition as i32,
+                "partition": saturating_i32(i64::from(partition)),
             },
         };
-        let result = self.records.update_one(doc! {"jobName": name}, update).upsert(true).await?;
+        let result = self.records.update_one(doc! {"jobName": name}, update).upsert(true).await.internal()?;
         if result.upserted_id.is_some() {
             tracing::debug!("Created job record for \"{name}\"");
         }
@@ -83,7 +84,7 @@ impl JobsRepo {
                 );
                 Ok(false)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error).internal(),
         }
     }
 

@@ -9,13 +9,14 @@ use base64::prelude::{BASE64_STANDARD, Engine};
 use orionrs_core::node::{Manifest, NodeError};
 use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 use orionrs_mongo::mongodb::{Collection, Database};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::NodeHost;
 use crate::definition::{BoxFuture, add};
 use crate::test_support::{find_one, test_db, wait_until};
-use crate::{EventJob, Jobs, JobsConfig, ScheduleOptions};
+use crate::{EventJob, Job, Jobs, JobsConfig, ScheduleOptions};
 
 type Execute = Arc<dyn Fn(Value) -> BoxFuture<Result<Value, NodeError>> + Send + Sync>;
 
@@ -47,7 +48,7 @@ impl NodeHost for FakeNode {
 impl FakeNode {
     fn new(manifest: Option<Value>, execute: Execute) -> Arc<Self> {
         Arc::new(Self {
-            manifest: watch::channel(manifest.map(to_manifest)).0,
+            manifest: watch::channel(manifest.map(|manifest| to_manifest(&manifest))).0,
             execute,
             allowed: None,
             calls: Mutex::default(),
@@ -60,7 +61,7 @@ impl FakeNode {
     }
 }
 
-fn to_manifest(jobs: Value) -> Arc<Manifest> {
+fn to_manifest(jobs: &Value) -> Arc<Manifest> {
     let manifest = json!({"instanceId": "node-1", "version": 1, "services": {"jobs": jobs}});
     Arc::new(serde_json::from_value(manifest).unwrap())
 }
@@ -150,6 +151,13 @@ async fn dispatches_node_jobs_with_extended_json_params() {
     db.drop().await.unwrap();
 }
 
+#[derive(Serialize, Deserialize)]
+struct Shared {}
+
+impl Job for Shared {
+    const NAME: &'static str = "shared";
+}
+
 #[tokio::test]
 async fn rust_jobs_win_over_node_jobs_with_the_same_name() {
     let db = test_db("node_rust_wins").await;
@@ -158,15 +166,15 @@ async fn rust_jobs_win_over_node_jobs_with_the_same_name() {
     let node = FakeNode::new(Some(manifest), js_executor(&db, Duration::ZERO, running, max));
     let runs = Arc::new(AtomicUsize::new(0));
     let rust_runs = runs.clone();
-    let shared = EventJob::new("shared", move |_: Bson, _| {
+    let shared = EventJob::new(move |_: Shared, _| {
         let runs = rust_runs.clone();
         async move { Ok(runs.fetch_add(1, Ordering::SeqCst)) }
     });
-    let jobs = fast_jobs(&db).job(&shared);
+    let jobs = fast_jobs(&db).job(shared);
     let scheduler = jobs.scheduler();
 
     let handle = jobs.start_with(Some(node.clone()));
-    scheduler.schedule(&shared, Bson::Null, ScheduleOptions::new()).await.unwrap();
+    scheduler.schedule(&Shared {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || runs.load(Ordering::SeqCst) == 1).await;
     handle.stop().await;
 
@@ -332,7 +340,7 @@ async fn claims_node_jobs_once_the_app_registers_them_and_stop_waits_for_them() 
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(node.calls("jobs.execute").is_empty());
     node.manifest
-        .send_replace(Some(to_manifest(jobs_manifest(1, json!({"late": {"type": "event"}})))));
+        .send_replace(Some(to_manifest(&jobs_manifest(1, json!({"late": {"type": "event"}})))));
     wait_until(async || running.load(Ordering::SeqCst) == 1).await;
     handle.stop().await;
 
@@ -456,7 +464,7 @@ async fn a_stopped_call_draining_its_jobs_does_not_block_the_others() {
     wait_until(async || first_running.load(Ordering::SeqCst) == 1).await;
     // The first call stops: its job keeps draining and the second call is now group 0.
     let manifest = jobs_manifest(1, json!({"second": {"type": "event"}}));
-    node.manifest.send_replace(Some(to_manifest(manifest)));
+    node.manifest.send_replace(Some(to_manifest(&manifest)));
     scheduler.schedule_named("second", (), ScheduleOptions::new()).await.unwrap();
     wait_until(async || second_max.load(Ordering::SeqCst) == 1).await;
     let actual_first_still_running = first_running.load(Ordering::SeqCst) == 1;

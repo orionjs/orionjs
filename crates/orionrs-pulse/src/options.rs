@@ -7,7 +7,7 @@ use std::time::Duration;
 use mongodb::Database;
 use serde::{Deserialize, Serialize};
 
-use crate::documents::now_ms;
+use crate::documents::{int_to_js, now_ms};
 use crate::error::{PulseError, Result, configuration};
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -32,6 +32,17 @@ pub struct ConnectOptions {
     pub(crate) lock_timeout: Duration,
     pub(crate) discovery_lock_timeout: Duration,
     pub(crate) on_error: Option<ErrorHandler>,
+}
+
+/// Leaves out the connection source: its url may have credentials.
+impl std::fmt::Debug for ConnectOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConnectOptions")
+            .field("consumer_group", &self.consumer_group)
+            .field("collection_prefix", &self.collection_prefix)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConnectOptions {
@@ -370,11 +381,11 @@ fn assert_retry_schedule(options: &ResolvedSubscribeOptions) -> Result<()> {
     let largest_multiplier = if options.retry_backoff_multiplier <= 1.0 {
         1.0
     } else {
-        let exponent = (options.max_retries - 1).max(0) as f64;
+        let exponent = int_to_js((options.max_retries - 1).max(0));
         options.retry_backoff_multiplier.powf(exponent)
     };
     let largest_delay = options.retry_delay_ms * largest_multiplier;
-    if !largest_delay.is_finite() || largest_delay > MAX_DATE_MS - now_ms() as f64 {
+    if !largest_delay.is_finite() || largest_delay > MAX_DATE_MS - int_to_js(now_ms()) {
         return Err(configuration("retry settings produce a nextAttemptAt outside MongoDB Date range."));
     }
     Ok(())

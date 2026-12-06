@@ -44,7 +44,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -157,7 +156,6 @@ version = "0.1.0"
 dependencies = [
  "orionrs",
  "serde",
- "serde_json",
  "tokio",
 ]
 
@@ -1346,6 +1344,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1646,7 +1650,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "orionrs"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "axum",
  "jsonwebtoken",
@@ -1665,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-core"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "axum",
  "http-body-util",
@@ -1673,7 +1677,7 @@ dependencies = [
  "hyper-util",
  "hyperlocal",
  "libc",
- "rand 0.8.8",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -1684,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-echoes"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "axum",
  "base64",
@@ -1703,22 +1707,22 @@ dependencies = [
 
 [[package]]
 name = "orionrs-env"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "aes-gcm",
  "base64",
  "crypto_box",
  "serde",
  "serde_json",
- "serde_yaml",
  "thiserror",
  "tracing",
  "x-wing",
+ "yaml_serde",
 ]
 
 [[package]]
 name = "orionrs-jobs"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "base64",
  "chrono",
@@ -1726,7 +1730,7 @@ dependencies = [
  "croner",
  "orionrs-core",
  "orionrs-mongo",
- "rand 0.8.8",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "tokio",
@@ -1736,11 +1740,11 @@ dependencies = [
 
 [[package]]
 name = "orionrs-mongo"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "mongodb",
  "orionrs-env",
- "rand 0.8.8",
+ "rand 0.9.5",
  "serde",
  "thiserror",
  "time",
@@ -1749,11 +1753,11 @@ dependencies = [
 
 [[package]]
 name = "orionrs-pulse"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "futures-util",
  "mongodb",
- "rand 0.8.8",
+ "rand 0.9.5",
  "serde",
  "thiserror",
  "tokio",
@@ -1946,22 +1950,11 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "rand"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
-dependencies = [
- "libc",
- "rand_chacha 0.3.1",
- "rand_core 0.6.4",
-]
-
-[[package]]
-name = "rand"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
- "rand_chacha 0.9.0",
+ "rand_chacha",
  "rand_core 0.9.5",
 ]
 
@@ -1974,16 +1967,6 @@ dependencies = [
  "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_chacha"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6c10a63a0fa32252be49d21e7709d4d4baf8d231c2dbce1eaa8141b9b127d88"
-dependencies = [
- "ppv-lite86",
- "rand_core 0.6.4",
 ]
 
 [[package]]
@@ -2260,19 +2243,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "serde_yaml"
-version = "0.9.34+deprecated"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a8b1a1a2ebf674015cc02edccce75287f1a0130d394307b36743c2f5d504b47"
-dependencies = [
- "indexmap",
- "itoa",
- "ryu",
- "serde",
- "unsafe-libyaml",
 ]
 
 [[package]]
@@ -2617,7 +2587,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
@@ -2835,12 +2804,6 @@ dependencies = [
  "crypto-common 0.1.7",
  "subtle",
 ]
-
-[[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"
@@ -3195,6 +3158,19 @@ checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
  "curve25519-dalek 5.1.0",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

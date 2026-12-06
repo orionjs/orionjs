@@ -54,7 +54,7 @@ async fn invoke(future: HandlerFuture) -> std::result::Result<(), HandlerError> 
             let panic = error.into_panic();
             let message = panic
                 .downcast_ref::<&str>()
-                .map(|message| message.to_string())
+                .map(|message| (*message).to_string())
                 .or_else(|| panic.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "unknown panic".to_string());
             Err(HandlerError::new("Error", format!("Handler panicked: {message}")))

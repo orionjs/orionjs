@@ -69,7 +69,7 @@ impl JobToRun {
             "type": self.job_type.as_str(),
             "paramsBson": BASE64_STANDARD.encode(params),
             "tries": self.tries,
-            "lockTime": self.lock_time.as_millis() as u64,
+            "lockTime": u64::try_from(self.lock_time.as_millis()).unwrap_or(u64::MAX),
             "priority": self.priority,
             "wasStale": self.was_stale,
         });
@@ -85,6 +85,10 @@ pub(crate) fn get_number(document: &Document, key: &str) -> Option<i64> {
     match document.get(key)? {
         Bson::Int32(value) => Some(i64::from(*value)),
         Bson::Int64(value) => Some(*value),
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "JS integers stored as doubles; `as` drops any fraction and saturates"
+        )]
         Bson::Double(value) if value.is_finite() => Some(*value as i64),
         _ => None,
     }
@@ -94,6 +98,12 @@ pub(crate) fn get_number(document: &Document, key: &str) -> Option<i64> {
 pub(crate) fn js_number(value: i64) -> Bson {
     match i32::try_from(value) {
         Ok(value) => Bson::Int32(value),
+        #[expect(clippy::cast_precision_loss, reason = "a JS number is a double, like the JS driver stores it")]
         Err(_) => Bson::Double(value as f64),
     }
+}
+
+/// An int32 field read from a JS number, saturating values out of range.
+pub(crate) fn saturating_i32(value: i64) -> i32 {
+    i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }

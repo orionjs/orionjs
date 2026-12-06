@@ -9,7 +9,8 @@ use rand::Rng;
 
 use crate::coordinator::{Coordinator, circular_batch};
 use crate::documents::{
-    DeliveryDocument, ExecutionError, SubscriptionDocument, date, now_ms, options_from_document,
+    DeliveryDocument, ExecutionError, SubscriptionDocument, date, int_to_js, js_to_int, now_ms,
+    options_from_document,
 };
 use crate::error::Result;
 use crate::indexes::{
@@ -41,7 +42,7 @@ impl Inner {
             .options
             .poll_interval_ms
             .max(MAX_REAPER_IDLE_INTERVAL_MS.min((self.options.lock_timeout_ms / 3).max(10)));
-        let jitter = (rand::thread_rng().r#gen::<f64>() * idle as f64 * 0.2) as i64;
+        let jitter = js_to_int(rand::rng().random::<f64>() * int_to_js(idle) * 0.2);
         coordinator.next_reap_at = now_ms() + idle + jitter;
         Ok(reaped)
     }
@@ -60,7 +61,7 @@ impl Inner {
             })
             .hint(Hint::Keys(deliveries_processing_key()))
             .sort(doc! {"lockedUntil": 1})
-            .limit(limit as i64)
+            .limit(i64::try_from(limit).unwrap_or(i64::MAX))
             .await?
             .try_collect()
             .await?;
@@ -68,18 +69,17 @@ impl Inner {
         for delivery in candidates {
             let Some(attempt) = delivery.attempt_context() else { continue };
             let local = self.state().locals.get(&delivery.topic).cloned();
-            let options = match local {
-                Some(local) => local.options(),
-                None => {
-                    let subscription: Option<SubscriptionDocument> = self
-                        .collections
-                        .subscriptions
-                        .find_one(doc! {"consumerGroup": &delivery.consumer_group, "topic": &delivery.topic})
-                        .hint(Hint::Keys(subscriptions_group_topic_key()))
-                        .await?;
-                    let Some(subscription) = subscription else { continue };
-                    options_from_document(&subscription, self.options.worker_count)
-                }
+            let options = if let Some(local) = local {
+                local.options()
+            } else {
+                let subscription: Option<SubscriptionDocument> = self
+                    .collections
+                    .subscriptions
+                    .find_one(doc! {"consumerGroup": &delivery.consumer_group, "topic": &delivery.topic})
+                    .hint(Hint::Keys(subscriptions_group_topic_key()))
+                    .await?;
+                let Some(subscription) = subscription else { continue };
+                options_from_document(&subscription, self.options.worker_count)
             };
             let error = ExecutionError {
                 code: "worker_lost".to_string(),
@@ -151,7 +151,7 @@ impl Inner {
                 .find(filter)
                 .projection(doc! {"_id": 1})
                 .hint(Hint::Keys(deliveries_sequence_acquisition_key()))
-                .limit(remaining as i64)
+                .limit(i64::try_from(remaining).unwrap_or(i64::MAX))
                 .await?
                 .try_collect()
                 .await?;

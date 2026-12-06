@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::Write as _;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -12,15 +12,24 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// Errors with the same HTTP responses as `@orion-js/http`, so clients can't tell
 /// whether a route runs in Rust or in Node.
 ///
-/// Any `std::error::Error` converts into [`Error::Internal`] with `?`.
+/// Other errors don't convert by themselves: map them to the error the client should see, or
+/// make them a 500 explicitly with [`ResultExt::internal`].
+///
+/// Not `#[non_exhaustive]`: these are the error kinds Orionjs clients know, and matching every
+/// one is how they map to the JS wire formats.
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// `UserError`: 400 `{error: code, message, extra}`.
+    #[error("{code}: {message}")]
     User { code: String, message: String, extra: Option<Value> },
     /// `ValidationError`: 400 `{error: 'validationError', message, validationErrors, labels}`.
+    #[error("Validation Error: {0:?}")]
     Validation(BTreeMap<String, String>),
     /// 401 `{error: 'AuthError', message}`.
+    #[error("AuthError: {0}")]
     Auth(String),
     /// 500 `{error: 500, message: 'Internal server error', hash}`. The message is only logged.
+    #[error("{0}")]
     Internal(String),
 }
 
@@ -46,33 +55,32 @@ impl Error {
     }
 }
 
-impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
-    fn from(error: E) -> Self {
-        Self::Internal(error.to_string())
-    }
+/// Makes any error an [`Error::Internal`] (a 500 for clients) explicitly:
+/// `examples.find_one(filter).await.internal()?`. An orionrs [`Error`] stays as it is, so a
+/// user error is still a 400.
+pub trait ResultExt<T> {
+    fn internal(self) -> Result<T>;
 }
 
-impl fmt::Debug for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::User { code, message, .. } => write!(formatter, "{code}: {message}"),
-            Self::Validation(errors) => write!(formatter, "Validation Error: {errors:?}"),
-            Self::Auth(message) => write!(formatter, "AuthError: {message}"),
-            Self::Internal(message) => write!(formatter, "{message}"),
-        }
+impl<T, E: std::error::Error + 'static> ResultExt<T> for std::result::Result<T, E> {
+    fn internal(self) -> Result<T> {
+        self.map_err(|error| {
+            let error: Box<dyn std::error::Error> = Box::new(error);
+            match error.downcast::<Error>() {
+                Ok(error) => *error,
+                Err(error) => Error::Internal(error.to_string()),
+            }
+        })
     }
 }
 
 /// First 10 hex chars of the message's sha1, like the JS error handler.
 fn get_error_hash(message: &str) -> String {
     let digest = Sha1::digest(message.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..10].to_string()
+    digest[..5].iter().fold(String::with_capacity(10), |mut hash, byte| {
+        let _ = write!(hash, "{byte:02x}");
+        hash
+    })
 }
 
 impl IntoResponse for Error {
@@ -108,5 +116,19 @@ impl IntoResponse for Error {
             }
         };
         (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, ResultExt};
+
+    #[test]
+    fn internal_keeps_orionrs_errors() {
+        let user: Result<(), Error> = Err(Error::user("notFound", "Not found"));
+        assert!(matches!(user.internal(), Err(Error::User { .. })));
+
+        let io: Result<(), std::io::Error> = Err(std::io::Error::other("disk"));
+        assert!(matches!(io.internal(), Err(Error::Internal(message)) if message == "disk"));
     }
 }

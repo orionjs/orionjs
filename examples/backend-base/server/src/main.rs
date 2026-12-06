@@ -2,6 +2,7 @@
 //! goes to the Orionjs app.
 
 mod echoes;
+mod events;
 mod examples;
 mod jobs;
 

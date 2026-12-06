@@ -85,7 +85,8 @@ When you move routes, jobs, or echoes to the [Orion v5 Rust host](/guides/v5), `
 - `mongo::connect(&env)` connects to `mongo_url` / `MONGO_URL` and returns its default `Database`.
 - `mongo::connect_named(&env, "analytics")` connects to `mongo_url_analytics` / `MONGO_URL_ANALYTICS`, matching named connections in JS.
 - `mongo::connect_url(url)` connects directly from a URI string.
-- `mongo::typed_id("ex")` generates `{prefix}-{uuidv7}` IDs identical to `typedId(prefix)` in `@orion-js/mongodb`.
+- `Id<T>` is the ID of a `T` (an `Id<User>` can't be used where an `Id<Example>` is expected). With `impl IdPrefix for Example { const PREFIX: &'static str = "ex"; }`, `Id::<Example>::new()` generates `{prefix}-{uuidv7}` IDs identical to `typedId(prefix)` in `@orion-js/mongodb`. It is a plain string in MongoDB and JSON and goes straight into `doc!` filters.
+- `mongo::typed_id("ex")` generates the same IDs as plain strings.
 - `mongo::random_id()` generates 17-character unmistakable IDs matching `generateId()` in `@orion-js/helpers`.
 - `#[serde(with = "orionrs::mongo::date")]` (and `orionrs::mongo::date::option` for `Option<DateTime>`) serializes `bson::DateTime` as a BSON date in MongoDB and an ISO 8601 string in JSON.
 

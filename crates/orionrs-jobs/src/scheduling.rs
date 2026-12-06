@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use orionrs_core::Result;
+use orionrs_core::{Result, ResultExt};
 use orionrs_mongo::bson::{self, Bson, DateTime};
 use orionrs_mongo::mongodb::Database;
 use rand::Rng;
 use serde::Serialize;
 
-use crate::definition::{EventJob, add};
+use crate::definition::{Job, add};
 use crate::repo::{EventRecord, JobsRepo};
 
 /// When and how an event runs, like the options of `job.schedule()` in dogs.
@@ -71,17 +71,32 @@ pub struct ScheduleManyResult {
 /// ```no_run
 /// # async fn run(db: orionrs_mongo::mongodb::Database) -> orionrs_core::Result<()> {
 /// use std::time::Duration;
-/// use orionrs_jobs::{ScheduleOptions, Scheduler};
+/// use orionrs_jobs::{Job, ScheduleOptions, Scheduler};
+///
+/// // A job defined in the Orionjs app: Rust only needs its name and params.
+/// #[derive(serde::Serialize)]
+/// #[serde(rename_all = "camelCase")]
+/// struct SendWelcomeEmail { user_id: String }
+///
+/// impl Job for SendWelcomeEmail {
+///     const NAME: &'static str = "sendWelcomeEmail";
+/// }
 ///
 /// let scheduler = Scheduler::new(db, 1);
 /// let options = ScheduleOptions::new().run_in(Duration::from_secs(10)).unique_identifier("welcome-1");
-/// scheduler.schedule_named("sendWelcomeEmail", serde_json::json!({"userId": "1"}), options).await?;
+/// scheduler.schedule(&SendWelcomeEmail { user_id: "1".into() }, options).await?;
 /// # Ok(()) }
 /// ```
 #[derive(Clone)]
 pub struct Scheduler {
     repo: JobsRepo,
     n_partitions: u32,
+}
+
+impl std::fmt::Debug for Scheduler {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Scheduler").finish_non_exhaustive()
+    }
 }
 
 impl Scheduler {
@@ -94,30 +109,24 @@ impl Scheduler {
         Self { repo, n_partitions: n_partitions.max(1) }
     }
 
-    /// Returns `false` if an event with the same `unique_identifier` already exists.
-    pub async fn schedule<P: Serialize>(
-        &self,
-        job: &EventJob<P>,
-        params: P,
-        options: ScheduleOptions,
-    ) -> Result<bool> {
-        self.schedule_named(job.name(), params, options).await
+    /// Schedules the job of `params` ([`Job::NAME`]). Returns `false` if an event with the
+    /// same `unique_identifier` already exists.
+    pub async fn schedule<P: Job + Serialize>(&self, params: &P, options: ScheduleOptions) -> Result<bool> {
+        self.schedule_named(P::NAME, params, options).await
     }
 
-    /// Schedules a job by name, for example one defined in Node.
-    pub async fn schedule_named(
+    pub(crate) async fn schedule_named(
         &self,
         name: impl Into<String>,
         params: impl Serialize,
         options: ScheduleOptions,
     ) -> Result<bool> {
-        let record = self.record(name.into(), bson::to_bson(&params)?, options);
+        let record = self.record(name.into(), bson::to_bson(&params).internal()?, options);
         self.repo.insert_event(record).await
     }
 
-    pub async fn schedule_many<P: Serialize>(
+    pub async fn schedule_many<P: Job + Serialize>(
         &self,
-        job: &EventJob<P>,
         events: impl IntoIterator<Item = (P, ScheduleOptions)>,
     ) -> ScheduleManyResult {
         let mut errors = Vec::new();
@@ -127,7 +136,7 @@ impl Scheduler {
             match bson::to_bson(&params) {
                 Ok(params) => {
                     indexes.push(index);
-                    records.push(self.record(job.name().to_string(), params, options));
+                    records.push(self.record(P::NAME.to_string(), params, options));
                 }
                 Err(error) => errors.push((index, error.to_string())),
             }
@@ -149,7 +158,7 @@ impl Scheduler {
             next_run_at: options.next_run_at(),
             priority: options.priority.unwrap_or(100),
             unique_identifier: options.unique_identifier,
-            partition: rand::thread_rng().gen_range(0..self.n_partitions),
+            partition: rand::rng().random_range(0..self.n_partitions),
         }
     }
 }

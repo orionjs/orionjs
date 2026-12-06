@@ -1,6 +1,8 @@
 //! Rust Pulse against the JS package (packages/pulse/dist, run with bun): events published
 //! by one are consumed by the other, and both can share a consumer group.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::collections::HashSet;
@@ -82,7 +84,7 @@ async fn js_consumes_events_published_by_rust() {
         let event = pulse
             .publish_with_headers(
                 "order.created",
-                doc! {"params": {"index": index as i32, "at": at}},
+                doc! {"params": {"index": i32::try_from(index).unwrap(), "at": at}},
                 Some(headers),
             )
             .await

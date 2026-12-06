@@ -5,6 +5,7 @@ use mongodb::error::{ErrorKind, WriteFailure};
 /// Errors from Pulse itself (configuration, indexes, MongoDB). Handler failures are
 /// [`HandlerError`]s and are recorded on the delivery instead.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum PulseError {
     #[error("{0}")]
     Configuration(String),

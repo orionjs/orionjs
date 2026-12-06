@@ -166,7 +166,7 @@ pub(crate) async fn watch_manifest(
         apply_manifest(&shared, current.as_deref());
         tokio::select! {
             changed = manifest.changed() => if changed.is_err() { return },
-            _ = shared.stopped() => return,
+            () = shared.stopped() => return,
         }
     }
 }

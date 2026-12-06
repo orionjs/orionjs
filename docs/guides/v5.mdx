@@ -50,13 +50,13 @@ and v5 hosts can share jobs and Pulse consumer groups during a rolling deploy.
 
 ## The Rust host
 
-All crates are version `5.0.0`, target Rust edition 2024 (Rust `1.88+`), and live in
+All crates are version 5, target Rust edition 2024 (Rust `1.88+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
 | Crate | What it does |
 | --- | --- |
 | `orionrs` | The host: `App`, axum routes, JWT extractor, env loader, re-exports the other crates |
-| `orionrs-core` | Shared `Error` / `Result` types and the Node worker process, socket, and HTTP proxy |
+| `orionrs-core` | Shared `Error` / `Result` types, the `Json` / `Path` / `Query` extractors, and the Node worker process, socket, and HTTP proxy |
 | `orionrs-jobs` | Jobs scheduler and runner, compatible with `@orion-js/dogs` |
 | `orionrs-echoes` | Echoes (events and requests), compatible with `@orion-js/echoes` |
 | `orionrs-pulse` | A Rust port of `@orion-js/pulse` |
@@ -79,7 +79,6 @@ rust-version = "1.88"
 [dependencies]
 orionrs = "5"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -125,22 +124,42 @@ Rust routes are plain [axum](https://docs.rs/axum) routes. Unmatched paths—and
 methods on a path handled by Rust—are forwarded to the Orionjs app, so you can move `GET /items` to
 Rust while `POST /items` stays in JS.
 
+The prelude's `Json`, `Path`, and `Query` are axum's extractors with Orionjs errors: a body, path,
+or query string that doesn't match its type answers `400` with a `UserError` (`invalidJson`,
+`invalidPath`, or `invalidQuery`, with the details in `extra.reason`) instead of axum's plain-text
+rejection.
+
 Errors answer with the same JSON shape as `@orion-js/http`, so clients can't tell where a route
-runs:
+runs. Every error says what the client sees: other errors don't convert into `Error` by themselves,
+so a database error can't become a `500` by accident. Give each domain an error enum, map it with an
+exhaustive `match`, and make the rest a `500` explicitly with `.internal()`:
 
 ```rust
 use orionrs::mongo::bson::doc;
 use orionrs::mongo::mongodb::Collection;
 use orionrs::prelude::*;
 
+enum ExampleError {
+    NotFound,
+}
+
+impl From<ExampleError> for Error {
+    fn from(error: ExampleError) -> Self {
+        match error {
+            ExampleError::NotFound => Error::user("notFound", "Example not found"),
+        }
+    }
+}
+
 async fn get_example(
     State(examples): State<Collection<Example>>,
-    Path(id): Path<String>,
+    Path(id): Path<Id<Example>>,
 ) -> Result<Json<Example>> {
     let example = examples
-        .find_one(doc! {"_id": &id})
-        .await?
-        .ok_or_else(|| Error::user("notFound", "Example not found"))?;
+        .find_one(doc! {"_id": id})
+        .await
+        .internal()?
+        .ok_or(ExampleError::NotFound)?;
     Ok(Json(example))
 }
 ```
@@ -149,8 +168,9 @@ async fn get_example(
   (`UserError` JSON).
 - `Error::validation(errors)` answers `400` (`ValidationError` JSON).
 - `Error::auth(message)` answers `401` (`AuthError` JSON).
-- `Error::internal(message)` and any `std::error::Error` converted with `?` answer `500` with the
-  same 10-character SHA-1 hash as `@orion-js/http` (while logging the underlying message).
+- `Error::internal(message)` and `.internal()` (from `ResultExt`, on any `Result` whose error is a
+  `'static` `std::error::Error`) answer `500` with the same 10-character SHA-1 hash as `@orion-js/http`
+  (while logging the underlying message). An `Error` passes through `.internal()` unchanged.
 
 The `Jwt<Claims>` extractor validates `Authorization: Bearer <token>` headers using `jwt_secret` /
 `JWT_SECRET` (HS256) automatically from the env file, or a custom `JwtConfig` passed via
@@ -162,11 +182,13 @@ invalid tokens still return `401`).
 
 `orionrs::env()` loads the app's encrypted env file once (`ORION_ENV_FILE_PATH` +
 `ORION_ENV_SECRET_KEY`). `orionrs::mongo` connects with the official `mongodb` driver and provides
-Orionjs-compatible IDs and dates:
+Orionjs-compatible IDs and dates. `Id<T>` is the ID of a `T`, so an `Id<User>` can't be passed where
+an `Id<Example>` is expected; it is a plain string in MongoDB and JSON:
 
 ```rust
 use orionrs::mongo;
 use orionrs::mongo::bson::DateTime;
+use orionrs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 let db = mongo::connect(env()).await?;
@@ -177,7 +199,7 @@ let db = mongo::connect(env()).await?;
 #[serde(rename_all = "camelCase")]
 pub struct Example {
     #[serde(rename = "_id")]
-    pub id: String,
+    pub id: Id<Example>,
     pub name: String,
     #[serde(with = "orionrs::mongo::date")]
     pub created_at: DateTime,
@@ -185,7 +207,12 @@ pub struct Example {
     pub processed_at: Option<DateTime>,
 }
 
-let id = mongo::typed_id("ex"); // "ex-<uuidv7>", same as typedId('ex')
+// Same prefix as typedId('ex') in the app.
+impl IdPrefix for Example {
+    const PREFIX: &'static str = "ex";
+}
+
+let id = Id::<Example>::new(); // "ex-<uuidv7>", same as typedId('ex')
 let random = mongo::random_id(); // 17-char ID, same as generateId()
 ```
 
@@ -197,16 +224,35 @@ claimed by the host and run in Node, keeping their JS `onError`, `onStale`, `get
 `executionGuard`, `canTakeJobs`, `getJobsFilter`, and `maxParallelExecutionsPerServer`. Call
 `startWorkers` in the app as before: with the host it registers the jobs instead of polling.
 
+An event job is named by its params type (`impl Job`), so Rust code that schedules and runs it uses
+the same name and params. Jobs that still run in Node only need the type in Rust; keep its name and
+fields matching the app's `createEventJob`. A job without params takes an empty struct
+(`struct Cleanup {}`), which also accepts jobs scheduled from JS without params.
+
 ```rust
 use std::time::Duration;
 use orionrs::jobs::JobsConfig;
 use orionrs::prelude::*;
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct SendEmail {
     to: String,
+}
+
+impl Job for SendEmail {
+    const NAME: &'static str = "sendEmail";
+}
+
+// Defined in the app (createEventJob): Rust only schedules it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessExample {
+    example_id: Id<Example>,
+}
+
+impl Job for ProcessExample {
+    const NAME: &'static str = "processExample";
 }
 
 let jobs = Jobs::new(db.clone())
@@ -224,7 +270,7 @@ let jobs = Jobs::new(db.clone())
         })?,
     )
     .job(
-        EventJob::new("sendEmail", |params: SendEmail, _context: JobContext| async move {
+        EventJob::new(|params: SendEmail, _context: JobContext| async move {
             tracing::info!(to = params.to, "Sending email");
             Ok(())
         })
@@ -237,12 +283,12 @@ App::new().jobs(jobs) // ...
 
 // Schedule from Rust, including jobs that still run in Node:
 scheduler
-    .schedule_named("processExample", json!({"exampleId": id}), ScheduleOptions::new())
+    .schedule(&ProcessExample { example_id: id }, ScheduleOptions::new())
     .await?;
 ```
 
-Events scheduled from JS with `job.schedule()` or from Rust with `scheduler.schedule(...)`,
-`scheduler.schedule_named(...)`, or `scheduler.schedule_many(...)` run wherever the job is defined.
+Events scheduled from JS with `job.schedule()` or from Rust with `scheduler.schedule(...)` or
+`scheduler.schedule_many(...)` run wherever the job is defined.
 A job defined in both runs in Rust. Long-running Rust jobs can renew their lock with
 `context.extend_lock_time(duration).await` and check `context.is_stale()`.
 
@@ -254,16 +300,34 @@ the app through `echoes.deliver` with the same retries and dead letters. If you 
 the host handles Rust request echoes and forwards other requests while the app keeps consuming its
 own Pulse events.
 
+Like jobs, events and requests are named by their params type: `impl EchoEvent` gives the topic and
+`impl EchoRequest` the method and the response type. Rust publishers and handlers share the type;
+for echoes that run in the app, keep the topic and fields matching its `createEchoEvent`, and the
+method, params, and response matching its `createEchoRequest`.
+
 ```rust
 use orionrs::prelude::*;
 use orionrs::pulse::ConnectOptions;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExampleCreated {
+    example_id: Id<Example>,
+}
+
+impl EchoEvent for ExampleCreated {
+    const TOPIC: &'static str = "example.created";
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExampleProcessed {
-    example_id: String,
+    example_id: Id<Example>,
+}
+
+impl EchoEvent for ExampleProcessed {
+    const TOPIC: &'static str = "example.processed";
 }
 
 #[derive(Deserialize)]
@@ -276,13 +340,18 @@ struct ExamplesCount {
     count: u64,
 }
 
+impl EchoRequest for CountExamples {
+    const METHOD: &'static str = "countExamples";
+    type Response = ExamplesCount;
+}
+
 let echoes = Echoes::new()
     .pulse(ConnectOptions::new(db.clone(), "my-service"))
-    .event("example.processed", |params: ExampleProcessed, _context: EventContext| async move {
-        tracing::info!(example_id = params.example_id, "Processed");
+    .event(|params: ExampleProcessed, _context: EventContext| async move {
+        tracing::info!(example_id = %params.example_id, "Processed");
         Ok(())
     })
-    .request("countExamples", |params: CountExamples| async move {
+    .request(|params: CountExamples| async move {
         let _ = params.name;
         Ok(ExamplesCount { count: 0 })
     });
@@ -290,13 +359,13 @@ let echoes = Echoes::new()
 let publisher = echoes.publisher();
 App::new().echoes(echoes) // ...
 
-publisher.publish("example.created", json!({"exampleId": id})).await?;
+publisher.publish(&ExampleCreated { example_id: id }).await?;
 ```
 
 Use the same `consumerGroup` as the app. The requests password is read from `echoes_password` /
 `ECHOES_PASSWORD` (or set explicitly with `.password(...)`), and the handler path defaults to
 `/echoes-services` (override with `.handler_path(...)`). For batch consumers matching
-`createEchoBatchEvent` in JS, use `.batch_event(topic, batch_size, EventOptions::default(), handler)`.
+`createEchoBatchEvent` in JS, use `.batch_event(batch_size, EventOptions::default(), handler)`.
 
 ## A full example
 

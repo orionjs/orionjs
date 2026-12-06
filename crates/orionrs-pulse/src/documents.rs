@@ -16,9 +16,22 @@ pub(crate) fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+/// An integer as a JS number (a double), the way the JS package computes with it.
+#[expect(clippy::cast_precision_loss, reason = "JS numbers are doubles; this mirrors the JS math")]
+pub(crate) fn int_to_js(value: i64) -> f64 {
+    value as f64
+}
+
+/// A JS number as an integer: truncated toward zero, saturating out of range values (NaN is 0).
+#[expect(clippy::cast_possible_truncation, reason = "truncating and saturating is the intent")]
+pub(crate) fn js_to_int(value: f64) -> i64 {
+    value as i64
+}
+
 /// A number as the JS driver serializes it: Int32 when it is an integer that fits, else Double.
 pub(crate) fn js_number(value: f64) -> Bson {
     if value.fract() == 0.0 && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX) {
+        #[expect(clippy::cast_possible_truncation, reason = "an integer checked to fit in i32")]
         Bson::Int32(value as i32)
     } else {
         Bson::Double(value)
@@ -28,14 +41,14 @@ pub(crate) fn js_number(value: f64) -> Bson {
 pub(crate) fn js_int(value: i64) -> Bson {
     match i32::try_from(value) {
         Ok(value) => Bson::Int32(value),
-        Err(_) => Bson::Double(value as f64),
+        Err(_) => Bson::Double(int_to_js(value)),
     }
 }
 
 pub(crate) fn bson_f64(value: &Bson) -> Option<f64> {
     match value {
         Bson::Int32(value) => Some(f64::from(*value)),
-        Bson::Int64(value) => Some(*value as f64),
+        Bson::Int64(value) => Some(int_to_js(*value)),
         Bson::Double(value) => Some(*value),
         _ => None,
     }
@@ -47,12 +60,12 @@ fn lenient_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Err
 }
 
 fn lenient_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    lenient_f64(deserializer).map(|value| value as i64)
+    lenient_f64(deserializer).map(js_to_int)
 }
 
 fn lenient_option_i64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
     let value = Option::<Bson>::deserialize(deserializer)?;
-    Ok(value.as_ref().and_then(bson_f64).map(|value| value as i64))
+    Ok(value.as_ref().and_then(bson_f64).map(js_to_int))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,11 +221,11 @@ impl PersistedConfig {
             config_version: document.config_version.unwrap_or(0),
             offset_reset: document.offset_reset.clone(),
             delivery: document.delivery.clone(),
-            max_retries: document.max_retries as f64,
+            max_retries: int_to_js(document.max_retries),
             retry_delay_ms: document.retry_delay_ms,
             retry_backoff_multiplier: document.retry_backoff_multiplier,
             receiver_mode: document.receiver_mode.clone().unwrap_or_else(|| "single".to_string()),
-            batch_size: document.batch_size.unwrap_or(1) as f64,
+            batch_size: int_to_js(document.batch_size.unwrap_or(1)),
         }
     }
 
@@ -221,11 +234,11 @@ impl PersistedConfig {
             config_version: options.config_version,
             offset_reset: options.offset_reset.as_str().to_string(),
             delivery: options.delivery.as_str().to_string(),
-            max_retries: options.max_retries as f64,
+            max_retries: int_to_js(options.max_retries),
             retry_delay_ms: options.retry_delay_ms,
             retry_backoff_multiplier: options.retry_backoff_multiplier,
             receiver_mode: options.receiver_mode.as_str().to_string(),
-            batch_size: options.batch_size as f64,
+            batch_size: int_to_js(options.batch_size),
         }
     }
 
@@ -260,7 +273,7 @@ impl PersistedConfig {
 }
 
 pub(crate) fn format_number(value: f64) -> String {
-    if value.fract() == 0.0 && value.abs() < 1e21 { format!("{}", value as i64) } else { value.to_string() }
+    if value.fract() == 0.0 && value.abs() < 1e21 { format!("{}", js_to_int(value)) } else { value.to_string() }
 }
 
 /// The local options of a subscription from its document (`optionsFromDocument` in JS).

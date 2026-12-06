@@ -64,7 +64,7 @@ for pkg in packages/*/; do (cd "$pkg" && npm publish --otp=<code>); done  # Publ
 
 ### Rust host (v5)
 
-`crates/` holds the Rust crates (`orionrs`, `orionrs-core`, `orionrs-jobs`, `orionrs-echoes`, `orionrs-pulse`, `orionrs-mongo`, `orionrs-env`). The `orionrs` host owns the port, the job scheduler and the Pulse consumers, and runs the Orionjs app as a worker (`ORION_HOST=rust`) behind a unix socket. Run `cargo test` at the repo root; the Mongo tests use the local replica set at `localhost:3003`.
+`crates/` holds the Rust crates (`orionrs`, `orionrs-core`, `orionrs-jobs`, `orionrs-echoes`, `orionrs-pulse`, `orionrs-mongo`, `orionrs-env`). The `orionrs` host owns the port, the job scheduler and the Pulse consumers, and runs the Orionjs app as a worker (`ORION_HOST=rust`) behind a unix socket. Run `cargo test` at the repo root; the Mongo tests use the local replica set at `localhost:3003`. CI runs `cargo clippy --workspace --all-targets -- -D warnings` (pedantic; `unwrap`/`expect`/`panic` denied outside tests). Don't run `cargo fmt`: the crates are hand-formatted.
 
 ### Core Concepts
 

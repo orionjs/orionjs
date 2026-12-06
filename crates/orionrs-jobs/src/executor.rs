@@ -99,7 +99,7 @@ async fn watch_task(context: &JobContext, mut task: JoinHandle<Result<Bson>>) ->
                 let result = result.unwrap_or_else(|error| Err(Error::internal(format!("Job panicked: {error}"))));
                 return Outcome::Finished(result);
             }
-            _ = tokio::time::sleep_until(current.deadline) => {
+            () = tokio::time::sleep_until(current.deadline) => {
                 context.mark_lost();
                 return Outcome::Stale;
             }
@@ -122,7 +122,7 @@ async fn handle_max_tries_reached(shared: &Shared, record: &JobToRun) {
             record.name
         ),
         Err(error) => {
-            tracing::error!(%error, "Error marking job \"{}\" as maxTriesReached", record.name)
+            tracing::error!(%error, "Error marking job \"{}\" as maxTriesReached", record.name);
         }
     }
 }
@@ -184,7 +184,7 @@ impl Execution<'_> {
             Ok(true) => self.save_execution(status, error_message, result).await,
             Ok(false) => self.mark_stale(None).await,
             Err(error) => {
-                tracing::error!(%error, "Unhandled error executing job \"{}\"", self.record.name)
+                tracing::error!(%error, "Unhandled error executing job \"{}\"", self.record.name);
             }
         }
     }

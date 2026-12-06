@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+keywords = ["orionjs", "env", "secrets", "config"]
+categories = ["config"]
 
 [dependencies]
 aes-gcm.workspace = true
@@ -14,7 +16,10 @@ base64.workspace = true
 crypto_box.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
+yaml_serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 x-wing.workspace = true
+
+[lints]
+workspace = true

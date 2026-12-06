@@ -61,7 +61,7 @@ impl Inner {
     pub fn report_error(&self, error: PulseError) {
         let on_error = self.options.on_error.clone();
         // User error reporting must never stop Pulse workers.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_error(&error)));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || on_error(&error)));
     }
 
     async fn close(&self) {
@@ -115,6 +115,12 @@ impl Inner {
 #[derive(Clone)]
 pub struct Pulse {
     inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Pulse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Pulse").finish_non_exhaustive()
+    }
 }
 
 async fn open(source: Source) -> Result<(Client, Database)> {
@@ -342,7 +348,7 @@ impl Pulse {
     /// Stops discovering and claiming, releases the discovery leases and waits for the running
     /// handlers. Called from inside a handler it starts closing and returns right away.
     pub async fn close(&self) {
-        if IN_HANDLER.try_with(|_| ()).is_ok() {
+        if IN_HANDLER.try_with(|()| ()).is_ok() {
             let inner = self.inner.clone();
             tokio::spawn(async move { inner.close().await });
             return;
@@ -357,6 +363,12 @@ pub struct Subscription {
     inner: Arc<Inner>,
     local: Arc<LocalSubscription>,
     unsubscribed: AtomicBool,
+}
+
+impl std::fmt::Debug for Subscription {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Subscription").field("info", &self.info).finish_non_exhaustive()
+    }
 }
 
 impl Subscription {

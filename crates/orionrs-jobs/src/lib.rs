@@ -23,7 +23,7 @@ mod worker;
 
 pub use config::{DEFAULT_MAX_TRIES_REACHED_RETENTION, JobsConfig};
 pub use context::JobContext;
-pub use definition::{EventJob, JobDefinition, OnError, RecurrentJob};
+pub use definition::{EventJob, Job, JobDefinition, OnError, RecurrentJob};
 pub use record::{JobToRun, JobType};
 pub use scheduling::{ScheduleManyResult, ScheduleOptions, Scheduler};
 pub use worker::{Jobs, JobsHandle};

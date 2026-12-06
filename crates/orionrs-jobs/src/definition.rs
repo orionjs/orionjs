@@ -8,8 +8,8 @@ use std::time::Duration;
 use chrono::Utc;
 use chrono_tz::Tz;
 use croner::Cron;
-use orionrs_core::{Error, Result};
-use orionrs_mongo::bson::{self, Bson, DateTime};
+use orionrs_core::{Error, Result, ResultExt};
+use orionrs_mongo::bson::{self, Bson, DateTime, Document};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -58,7 +58,12 @@ impl Schedule {
 }
 
 pub(crate) fn add(date: DateTime, duration: Duration) -> DateTime {
-    DateTime::from_millis(date.timestamp_millis() + duration.as_millis() as i64)
+    DateTime::from_millis(date.timestamp_millis().saturating_add(saturating_millis(duration)))
+}
+
+/// The duration in milliseconds, as BSON stores them. Saturates absurdly long durations.
+pub(crate) fn saturating_millis(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[derive(Clone)]
@@ -76,6 +81,12 @@ pub struct JobDefinition {
     pub(crate) save_executions_for: Option<Duration>,
     pub(crate) on_error: Option<ErrorHandler>,
     pub(crate) handler: Handler,
+}
+
+impl std::fmt::Debug for JobDefinition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("JobDefinition").field("name", &self.name).finish_non_exhaustive()
+    }
 }
 
 impl JobDefinition {
@@ -144,6 +155,7 @@ macro_rules! common_options {
 /// .unwrap()
 /// .priority(50);
 /// ```
+#[derive(Debug)]
 pub struct RecurrentJob(JobDefinition);
 
 impl RecurrentJob {
@@ -168,7 +180,7 @@ impl RecurrentJob {
         Fut: Future<Output = Result<R>> + Send + 'static,
         R: Serialize,
     {
-        let cron = Cron::from_str(expression)?;
+        let cron = Cron::from_str(expression).internal()?;
         let timezone = Tz::from_str(timezone)
             .map_err(|_| Error::internal(format!("Unknown timezone \"{timezone}\"")))?;
         let schedule = Schedule::Cron { cron: Arc::new(cron), timezone };
@@ -207,18 +219,39 @@ impl From<RecurrentJob> for JobDefinition {
     }
 }
 
-/// A job that runs once per scheduled event, with typed params, like `createEventJob` in dogs.
-/// Clone it to schedule events with [`Scheduler::schedule`](crate::Scheduler::schedule).
+/// The params of an event job, named after the job: scheduling them runs the job, wherever it
+/// is defined (Rust or the Orionjs app).
 ///
 /// ```
-/// use orionrs_jobs::EventJob;
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// struct SendEmail {
+///     to: String,
+/// }
+///
+/// impl orionrs_jobs::Job for SendEmail {
+///     const NAME: &'static str = "sendEmail";
+/// }
+/// ```
+pub trait Job {
+    const NAME: &'static str;
+}
+
+/// A job that runs once per scheduled event, with typed params, like `createEventJob` in dogs.
+/// Its name is the one of its params ([`Job::NAME`]).
+///
+/// ```
+/// use orionrs_jobs::{EventJob, Job};
 ///
 /// #[derive(serde::Serialize, serde::Deserialize)]
 /// struct SendEmail {
 ///     to: String,
 /// }
 ///
-/// let send_email = EventJob::new("sendEmail", |params: SendEmail, context| async move {
+/// impl Job for SendEmail {
+///     const NAME: &'static str = "sendEmail";
+/// }
+///
+/// let send_email = EventJob::new(|params: SendEmail, context| async move {
 ///     println!("Sending to {} (try {})", params.to, context.tries());
 ///     Ok(())
 /// })
@@ -229,21 +262,21 @@ pub struct EventJob<P> {
     params: PhantomData<fn(P) -> P>,
 }
 
-impl<P> Clone for EventJob<P> {
-    fn clone(&self) -> Self {
-        Self { definition: self.definition.clone(), params: PhantomData }
+impl<P> std::fmt::Debug for EventJob<P> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("EventJob").field(&self.definition).finish()
     }
 }
 
-impl<P: DeserializeOwned + 'static> EventJob<P> {
-    pub fn new<F, Fut, R>(name: impl Into<String>, handler: F) -> Self
+impl<P: Job + DeserializeOwned + 'static> EventJob<P> {
+    pub fn new<F, Fut, R>(handler: F) -> Self
     where
         F: Fn(P, JobContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<R>> + Send + 'static,
         R: Serialize,
     {
         let handler: Handler =
-            Arc::new(move |params, context| match bson::from_bson::<P>(params) {
+            Arc::new(move |params, context| match decode_params::<P>(params) {
                 Ok(params) => {
                     let future = handler(params, context);
                     Box::pin(async move { future.await.map(|result| to_bson(&result)) })
@@ -255,15 +288,11 @@ impl<P: DeserializeOwned + 'static> EventJob<P> {
                 }
             });
         let kind = Kind::Event { max_tries: None, max_parallel: None };
-        Self { definition: JobDefinition::new(name.into(), kind, handler), params: PhantomData }
+        Self { definition: JobDefinition::new(P::NAME.to_string(), kind, handler), params: PhantomData }
     }
 }
 
 impl<P> EventJob<P> {
-    pub fn name(&self) -> &str {
-        &self.definition.name
-    }
-
     /// Overrides `JobsConfig::max_tries` for this job.
     pub fn max_tries(mut self, max_tries: u32) -> Self {
         if let Kind::Event { max_tries: current, .. } = &mut self.definition.kind {
@@ -289,13 +318,51 @@ impl<P> From<EventJob<P>> for JobDefinition {
     }
 }
 
-impl<P> From<&EventJob<P>> for JobDefinition {
-    fn from(job: &EventJob<P>) -> Self {
-        job.definition.clone()
-    }
+/// Jobs scheduled without params (`null`) decode as `{}`, so params structs like
+/// `struct Cleanup {}` work wherever the job was scheduled; `{}` also decodes as a unit struct.
+fn decode_params<P: DeserializeOwned>(params: Bson) -> std::result::Result<P, bson::de::Error> {
+    let fallback = match &params {
+        Bson::Null | Bson::Undefined => Some(Bson::Document(Document::new())),
+        Bson::Document(document) if document.is_empty() => Some(Bson::Null),
+        _ => None,
+    };
+    bson::from_bson(params).or_else(|error| match fallback {
+        Some(fallback) => bson::from_bson(fallback).map_err(|_| error),
+        None => Err(error),
+    })
 }
 
 /// Like `result || null` in dogs.
 fn to_bson<R: Serialize>(result: &R) -> Bson {
     bson::to_bson(result).unwrap_or(Bson::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use orionrs_mongo::bson::{Bson, Document, doc};
+    use serde::Deserialize;
+
+    use super::decode_params;
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Empty {}
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Unit;
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Named {
+        name: Option<String>,
+    }
+
+    #[test]
+    fn decodes_jobs_scheduled_without_params() {
+        assert_eq!(decode_params::<Empty>(Bson::Null).unwrap(), Empty {});
+        assert_eq!(decode_params::<Named>(Bson::Null).unwrap(), Named { name: None });
+        assert_eq!(decode_params::<Unit>(Bson::Null).unwrap(), Unit);
+        assert_eq!(decode_params::<Unit>(Bson::Document(Document::new())).unwrap(), Unit);
+        let named = decode_params::<Named>(Bson::Document(doc! {"name": "a"})).unwrap();
+        assert_eq!(named, Named { name: Some("a".into()) });
+        assert!(decode_params::<Named>(Bson::Int32(1)).is_err());
+    }
 }

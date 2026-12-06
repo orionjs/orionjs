@@ -43,6 +43,7 @@ impl Manifest {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum NodeError {
     /// The action didn't reach the app: Node isn't running, or hasn't registered the service
     /// yet (it is starting). Safe to retry; nothing ran.
@@ -65,7 +66,14 @@ pub struct NodeClient {
     token: HeaderValue,
 }
 
+impl std::fmt::Debug for NodeClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("NodeClient").finish_non_exhaustive()
+    }
+}
+
 impl NodeClient {
+    #[expect(clippy::expect_used, reason = "the host token is always random hex, a valid header value")]
     pub(crate) fn new(socket: NodeSocket, token: &str) -> Self {
         let http = Client::builder(TokioExecutor::new()).build(UnixConnector);
         let token = HeaderValue::from_str(token).expect("A hex token");
@@ -83,13 +91,12 @@ impl NodeClient {
             return Err(NodeError::Unavailable);
         }
         let uri = hyperlocal::Uri::new(self.socket.path(), &format!("/__orion/host/{action}"));
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(Uri::from(uri))
-            .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
-            .header(proxy::HOST_TOKEN, self.token.clone())
-            .body(Body::from(serde_json::to_vec(body)?))
-            .expect("A valid host action request");
+        let mut request = Request::new(Body::from(serde_json::to_vec(body)?));
+        *request.method_mut() = Method::POST;
+        *request.uri_mut() = Uri::from(uri);
+        let headers = request.headers_mut();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(proxy::HOST_TOKEN, self.token.clone());
 
         let interrupted = || NodeError::Interrupted { action: action.to_string() };
         let response = self.http.request(request).await.map_err(|error| {

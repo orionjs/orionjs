@@ -1,6 +1,8 @@
 //! The serialize-javascript parser and writer against output of the real JS serializer
 //! (fixtures/serialize-javascript.json, from generate-fixtures.ts).
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 use std::process::Stdio;
 
@@ -45,11 +47,11 @@ fn expected() -> Vec<(&'static str, Bson)> {
                 "negative": -7,
                 "float": 1.5,
                 "tiny": 1e-7,
-                "small": 0.000001,
+                "small": 0.000_001,
                 "huge": 1e21,
-                "big": 123456789012345680000.0,
+                "big": 123_456_789_012_345_680_000.0,
                 "long": 9_007_199_254_740_991_i64,
-                "sum": 0.30000000000000004,
+                "sum": 0.300_000_000_000_000_04,
                 "infinity": f64::INFINITY,
                 "negativeInfinity": f64::NEG_INFINITY,
                 "notANumber": null,
