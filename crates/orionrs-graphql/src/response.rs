@@ -122,7 +122,9 @@ fn request_errors(errors: Vec<ServerError>, kinds: &[ErrorKind]) -> Response {
             _ => None,
         })
         .unwrap_or("GRAPHQL_VALIDATION_FAILED");
-    operation_errors(StatusCode::BAD_REQUEST, errors, code)
+    // Apollo checks variables only once the document is valid.
+    let errors = errors.into_iter().zip(kinds).filter(|(_, kind)| **kind != ErrorKind::BadInput).map(|(error, _)| error);
+    operation_errors(StatusCode::BAD_REQUEST, errors.collect(), code)
 }
 
 fn operation_errors(status: StatusCode, errors: Vec<ServerError>, code: &str) -> Response {

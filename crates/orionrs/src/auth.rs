@@ -37,6 +37,8 @@ struct JwtKey {
     /// A key that can't be built (an empty HMAC secret) rejects every token.
     key: Result<DecodingKey, String>,
     validation: Validation,
+    /// Logs the key's error the first time a token reaches it, once logging is set up.
+    logged: std::sync::Once,
 }
 
 impl std::fmt::Debug for JwtConfig {
@@ -57,12 +59,12 @@ impl JwtConfig {
     }
 
     fn from_key(key: Result<DecodingKey, String>, validation: Validation) -> Self {
-        Self { keys: vec![Arc::new(JwtKey { key, validation })], header: None }
+        Self { keys: vec![Arc::new(JwtKey { key, validation, logged: std::sync::Once::new() })], header: None }
     }
 
     /// Another key, tried after the previous ones for the algorithms its `validation` accepts.
     pub fn key(mut self, key: DecodingKey, validation: Validation) -> Self {
-        self.keys.push(Arc::new(JwtKey { key: Ok(key), validation }));
+        self.keys.push(Arc::new(JwtKey { key: Ok(key), validation, logged: std::sync::Once::new() }));
         self
     }
 
@@ -107,6 +109,7 @@ impl JwtConfig {
             let decoding_key = match &key.key {
                 Ok(decoding_key) => decoding_key,
                 Err(error) => {
+                    key.logged.call_once(|| tracing::error!(error, "A JWT key can't be used: it refuses every token"));
                     invalid_key = Some(error);
                     continue;
                 }
@@ -125,10 +128,7 @@ impl JwtConfig {
 }
 
 fn hs256_key(secret: &[u8]) -> Result<DecodingKey, String> {
-    DecodingKey::from_secret(secret).map_err(|error| {
-        tracing::error!(%error, "The JWT secret can't be used: tokens this key would verify are refused");
-        error.to_string()
-    })
+    DecodingKey::from_secret(secret).map_err(|error| error.to_string())
 }
 
 fn invalid_token(error: &jsonwebtoken::errors::Error) -> Error {

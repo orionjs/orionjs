@@ -12,11 +12,12 @@ use async_graphql::extensions::{
     Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextPrepareRequest, NextResolve,
     NextValidation, ResolveInfo,
 };
-use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition};
+use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition, OperationType};
 use async_graphql::{QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
 
 /// The extension [`crate::schema`] adds. Add it yourself with
-/// `Schema::build(...).extension(orionrs_graphql::Apollo)` to build the schema another way.
+/// `Schema::build(...).extension(orionrs_graphql::Apollo)` to build the schema another way,
+/// before other extensions, so it sees the request they prepare.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Apollo;
 
@@ -34,6 +35,7 @@ struct ApolloExtension {
 #[derive(Default)]
 struct State {
     operation_name: Option<String>,
+    is_mutation: bool,
     /// Required variables the request doesn't set, answered once the document validates.
     missing_variables: Vec<ServerError>,
     /// Errors of failed fields, which this extension answers as `null` instead of failing them.
@@ -73,6 +75,7 @@ impl Extension for ApolloExtension {
         let document = next.run(ctx, query, variables).await?;
         let mut state = self.state();
         if let Some(operation) = get_operation(&document, state.operation_name.as_deref()) {
+            state.is_mutation = operation.ty == OperationType::Mutation;
             state.missing_variables = get_missing_variables(operation, variables);
         }
         Ok(document)
@@ -111,7 +114,11 @@ impl Extension for ApolloExtension {
         let return_type = info.return_type;
         let is_list_item = matches!(info.path_node.segment, QueryPathSegment::Index(_));
         // Like graphql-js, a mutation stops at the first root field that fails without a null.
-        if path.len() == 1 && self.state().failed.iter().any(|failed| failed.len() == 1) {
+        let is_stopped = {
+            let state = self.state();
+            state.is_mutation && state.failed.iter().any(|failed| failed.len() == 1)
+        };
+        if path.len() == 1 && is_stopped {
             return Ok(Some(Value::Null));
         }
         let result = next.run(ctx, info).await;
@@ -150,29 +157,16 @@ impl Extension for ApolloExtension {
 
 /// Sets `null` at `path` in `data`, if it is still there.
 fn set_null(data: &mut Value, path: &[String]) {
-    let Some((last, parents)) = path.split_last() else { return };
-    let mut current = data;
-    for segment in parents {
-        let next = match current {
-            Value::Object(fields) => fields.get_mut(segment.as_str()),
-            Value::List(items) => segment.parse::<usize>().ok().and_then(|index| items.get_mut(index)),
-            _ => None,
-        };
-        let Some(next) = next else { return };
-        current = next;
+    if let Some(value) = path.iter().try_fold(data, |value, segment| get_child(value, segment)) {
+        *value = Value::Null;
     }
-    match current {
-        Value::Object(fields) => {
-            if let Some(value) = fields.get_mut(last.as_str()) {
-                *value = Value::Null;
-            }
-        }
-        Value::List(items) => {
-            if let Some(item) = last.parse::<usize>().ok().and_then(|index| items.get_mut(index)) {
-                *item = Value::Null;
-            }
-        }
-        _ => {}
+}
+
+fn get_child<'a>(value: &'a mut Value, segment: &str) -> Option<&'a mut Value> {
+    match value {
+        Value::Object(fields) => fields.get_mut(segment),
+        Value::List(items) => items.get_mut(segment.parse::<usize>().ok()?),
+        _ => None,
     }
 }
 

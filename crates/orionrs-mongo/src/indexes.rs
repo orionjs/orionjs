@@ -93,7 +93,8 @@ async fn create_or_replace_index<T: Send + Sync>(collection: &Collection<T>, ind
     let is_named = |existing: &IndexModel| existing.options.as_ref().and_then(|options| options.name.as_deref()) == Some(&name);
     // An equivalent index with another name and other options: the only index with these keys.
     let same_keys = || {
-        let mut matches = existing.iter().filter(|existing| existing.keys == index.keys);
+        // In order: `{a: 1, b: 1}` isn't `{b: 1, a: 1}`.
+        let mut matches = existing.iter().filter(|existing| existing.keys.iter().eq(index.keys.iter()));
         matches.next().filter(|_| matches.next().is_none()).cloned()
     };
     // Only an index this collection has, which can be restored, is dropped.

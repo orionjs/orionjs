@@ -367,9 +367,14 @@ async fn checks_variables_before_running_mutations() {
     assert_eq!(body["data"], Value::Null);
     assert_eq!(WRITES.load(std::sync::atomic::Ordering::SeqCst), before, "a mutation stops at a failed non-null field");
 
+    // Queries run every root field: both errors are reported.
+    let (_, body) = query("{ required notFound }").await;
+    assert_eq!((&body["data"], body["errors"].as_array().unwrap().len()), (&Value::Null, 2));
+
     let both = json!({"query": "query($value: Int!) { count(value: $value) missing }", "variables": {"value": "x"}});
     let (status, body) = post(both).await;
     assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_VALIDATION_FAILED")));
+    assert_eq!(body["errors"].as_array().unwrap().len(), 1, "{body}");
 
     let invalid = json!({"query": "query($value: Int!) { missing }"});
     let (status, body) = post(invalid).await;
