@@ -1,5 +1,11 @@
 # @orion-js/env
 
+## 4.6.1
+
+### Patch Changes
+
+- Export the env file encryption (`generateKeys`, `getEncryptKey`, `encrypt`, `decrypt` and `isPostQuantum`) so apps can keep other files in the env format, under their own keypair, with post-quantum encryption.
+
 ## 4.6.0
 
 ### Minor Changes
