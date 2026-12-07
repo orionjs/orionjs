@@ -28,9 +28,9 @@ This re-encrypts every value with a new post-quantum keypair and prints the new 
 
 ## Encrypting values from code
 
-The scheme used by env files is exported, so apps can keep other files in the same format under their own keypair:
+The scheme used by env files is exported from `@orion-js/env/crypto`, so apps can keep other files in the same format under their own keypair:
 
-    import {decrypt, encrypt, generateKeys, getEncryptKey, isPostQuantum} from '@orion-js/env'
+    import {decrypt, encrypt, generateKeys, getEncryptKey, isPostQuantum} from '@orion-js/env/crypto'
 
     const {encryptKey, decryptKey} = generateKeys() // post-quantum keypair
     const encrypted = encrypt(encryptKey, 'value')

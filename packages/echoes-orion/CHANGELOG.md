@@ -1,5 +1,11 @@
 # @orion-js/echoes-orion
 
+## 4.6.2
+
+### Patch Changes
+
+- @orion-js/http@4.6.3
+
 ## 4.6.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @orion-js/env
 
+## 4.6.2
+
+### Patch Changes
+
+- Move the env file encryption to `@orion-js/env/crypto`. The `app/env.d.ts` that `orion dev` generates declares the `@orion-js/env` module with only `env`, which hid the types of exports added to the root entry.
+
 ## 4.6.1
 
 ### Patch Changes

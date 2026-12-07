@@ -1,5 +1,12 @@
 # @orion-js/http
 
+## 4.6.3
+
+### Patch Changes
+
+- Updated dependencies
+  - @orion-js/env@4.6.2
+
 ## 4.6.2
 
 ### Patch Changes

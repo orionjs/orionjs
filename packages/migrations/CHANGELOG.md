@@ -1,5 +1,12 @@
 # @orion-js/migrations
 
+## 4.6.2
+
+### Patch Changes
+
+- @orion-js/mongodb@4.6.2
+- @orion-js/dogs@4.6.15
+
 ## 4.6.1
 
 ### Patch Changes

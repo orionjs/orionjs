@@ -1,5 +1,13 @@
 # @orion-js/graphql
 
+## 4.6.2
+
+### Patch Changes
+
+- Updated dependencies
+  - @orion-js/env@4.6.2
+  - @orion-js/http@4.6.3
+
 ## 4.6.1
 
 ### Patch Changes
