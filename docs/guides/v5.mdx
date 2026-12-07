@@ -525,7 +525,7 @@ Like JS, the service can also be a URL, a failed HTTP call is retried `retries` 
 by the other service comes back as `Error::User` or `Error::Validation`, so returning it with `?`
 answers your own caller with the same error. Any other error, including a `PermissionsError`,
 becomes an internal error (`Echoes request network error calling users/getUser: ...`), as in JS.
-An `undefined` answer or field decodes like JSON: `None` for an `Option`.
+An `undefined` answer or field decodes like `undefined` params: `null`, so `None` for an `Option`.
 
 ### GraphQL
 
