@@ -1,5 +1,11 @@
 # @orion-js/echoes
 
+## 5.0.1
+
+### Patch Changes
+
+- bd145d7: `request()` no longer calls an error the service answered a network error: it throws `Echoes request error calling <service>/<method>: <message>`. Calls that get no answer (connection errors, non-200 statuses) still throw `Echoes request network error calling ...`.
+
 ## 5.0.0
 
 ### Major Changes

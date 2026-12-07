@@ -16,7 +16,7 @@
     "dev": "tsup --watch"
   },
   "peerDependencies": {
-    "@orion-js/echoes": "^5.0.0",
+    "@orion-js/echoes": "^5.0.1",
     "@orion-js/helpers": "5.0.0",
     "@orion-js/http": "5.0.0",
     "@orion-js/logger": "5.0.0",
@@ -24,7 +24,7 @@
     "@orion-js/services": "5.0.0"
   },
   "devDependencies": {
-    "@orion-js/echoes": "5.0.0",
+    "@orion-js/echoes": "5.0.1",
     "@orion-js/helpers": "5.0.0",
     "@orion-js/http": "5.0.0",
     "@orion-js/logger": "5.0.0",
