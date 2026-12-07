@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.3`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.4`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -606,6 +606,18 @@ Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`,
 `job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with
 `context.extend_lock_time(duration).await` and check `context.is_stale()`.
 
+To be told when an event job runs out of tries, like `onMaxTriesReached` in `startWorkers`, pass
+`.on_max_tries_reached(...)` to `Jobs`. Like in JS, it runs after the job is marked
+`maxTriesReached` (and only if the mark was written), and an error it returns is logged with the
+job still marked. Jobs that run in Node keep using the app's `onMaxTriesReached`:
+
+```rust
+let jobs = Jobs::new(db).on_max_tries_reached(|job| async move {
+    tracing::error!(job = job.name, tries = job.tries, "Job gave up");
+    Ok(())
+});
+```
+
 ## Echoes
 
 With `App::echoes(...)`, the host answers request echoes on `POST /echoes-services` and, when
@@ -717,9 +729,11 @@ impl EchoRequest for GetUser {
 
 let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
 let requester = echoes.requester();
+// Works right away, before `run`, to load something at boot:
+let user = requester.request("users", &GetUser { user_id: id }).await?;
 App::new().echoes(echoes) // ...
 
-// Inside a route, job or echo:
+// Or inside a route, job or echo:
 let user = requester.request("users", &GetUser { user_id: id }).await?;
 // Without a params type, and with JS's `retries` and `timeout`:
 let count: u64 = requester
@@ -728,6 +742,10 @@ let count: u64 = requester
     .call("users", "countUsers", serde_json::json!({"active": true}))
     .await?;
 ```
+
+The requester uses the password and services of its `Echoes`, also the ones set after taking it,
+and doesn't need echoes to be started: a service that only calls others can use
+`Echoes::new().service(...).requester()` without passing the echoes to `App`.
 
 Like JS, the service can also be a URL, a failed HTTP call is retried `retries` times (default 0,
 200 ms apart), and there is no timeout unless you set one. A `UserError` or `ValidationError`
@@ -750,7 +768,9 @@ follows, each event is a JSON line in the logger's format, so log queries keep w
 ```
 
 `fileName` is the module that logged and `metadata.value` has the event's fields. Call
-`orionrs::logging::init()` first in `main` to keep what is logged before `App::run`.
+`orionrs::logging::init()` first in `main` to keep what is logged before `App::run`. Like in
+Node, an error is logged once, by whatever answered it: the host doesn't log `5xx` responses
+again (its request traces are at `debug`).
 
 `orionrs::logging::init_with(layer)` adds a layer that gets the same events, like Sentry's, which
 an Orionjs app may get errors from `logger.error` with:
@@ -806,7 +826,8 @@ restarts both.
 
 - **Routes and WebSockets:** Unmatched paths, and unmatched HTTP methods on a path handled by Rust,
   are forwarded to the Node worker, so you can move `GET /items` to Rust while `POST /items` stays
-  in JS. WebSocket upgrades (`Connection: upgrade`) are forwarded too, and the host tunnels the
+  in JS. The forwarded answer is the worker's, without an `Allow` header listing the Rust methods
+  (axum adds one; Express doesn't). WebSocket upgrades (`Connection: upgrade`) are forwarded too, and the host tunnels the
   connection both ways (supported since `orionrs` 5.0.3, so subscriptions on `/subscriptions` work
   unchanged).
 - **GraphQL:** `@orion-js/graphql` keeps running in Node on `/graphql`. Because a GraphQL schema

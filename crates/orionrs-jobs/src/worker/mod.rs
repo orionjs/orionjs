@@ -17,7 +17,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::config::JobsConfig;
-use crate::definition::JobDefinition;
+use crate::definition::{BoxFuture, JobDefinition};
+use crate::record::JobToRun;
 use crate::node::{self, NodeHost, NodeJobs};
 use crate::repo::{AcquisitionHint, JobsRepo};
 use crate::scheduling::Scheduler;
@@ -55,7 +56,10 @@ pub struct Jobs {
     repo: JobsRepo,
     config: JobsConfig,
     definitions: HashMap<String, JobDefinition>,
+    on_max_tries_reached: Option<MaxTriesHandler>,
 }
+
+pub(crate) type MaxTriesHandler = Arc<dyn Fn(JobToRun) -> BoxFuture<orionrs_core::Result<()>> + Send + Sync>;
 
 impl std::fmt::Debug for Jobs {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,7 +73,12 @@ impl std::fmt::Debug for Jobs {
 
 impl Jobs {
     pub fn new(db: Database) -> Self {
-        Self { repo: JobsRepo::new(db), config: JobsConfig::default(), definitions: HashMap::new() }
+        Self {
+            repo: JobsRepo::new(db),
+            config: JobsConfig::default(),
+            definitions: HashMap::new(),
+            on_max_tries_reached: None,
+        }
     }
 
     /// Replaces the default [`JobsConfig`].
@@ -93,6 +102,19 @@ impl Jobs {
         self
     }
 
+    /// Runs after an event job of Rust is marked `maxTriesReached`, to tell someone
+    /// (`onMaxTriesReached` in dogs). It runs only if the mark was written, and the job keeps
+    /// its slot until it ends. An error is logged and the job stays marked. Jobs that run in
+    /// Node use the app's own `onMaxTriesReached`.
+    pub fn on_max_tries_reached<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(JobToRun) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = orionrs_core::Result<()>> + Send + 'static,
+    {
+        self.on_max_tries_reached = Some(Arc::new(move |job| Box::pin(handler(job))));
+        self
+    }
+
     pub fn scheduler(&self) -> Scheduler {
         Scheduler::from_repo(self.repo.clone(), self.config.n_partitions)
     }
@@ -109,6 +131,7 @@ impl Jobs {
             repo: self.repo,
             config: self.config,
             rust_jobs: self.definitions,
+            on_max_tries_reached: self.on_max_tries_reached,
             node,
             capacity: watch::channel(0).0,
             changes: watch::channel(0).0,
@@ -179,6 +202,7 @@ pub(crate) struct Shared {
     pub repo: JobsRepo,
     pub config: JobsConfig,
     pub rust_jobs: HashMap<String, JobDefinition>,
+    pub on_max_tries_reached: Option<MaxTriesHandler>,
     pub node: Option<Arc<dyn NodeHost>>,
     state: Mutex<State>,
     /// Bumped whenever an execution releases its capacity.

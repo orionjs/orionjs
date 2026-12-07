@@ -88,9 +88,7 @@ pub struct Echoes {
     defaults: SubscribeOptions,
     events: BTreeMap<String, EventEcho>,
     requests: BTreeMap<String, RequestFn>,
-    password: Option<String>,
     handler_path: String,
-    services: BTreeMap<String, String>,
     publisher: Publisher,
     requester: Requester,
     layers: Vec<RouterLayer>,
@@ -121,9 +119,7 @@ impl Echoes {
             defaults: SubscribeOptions::default(),
             events: BTreeMap::new(),
             requests: BTreeMap::new(),
-            password: None,
             handler_path: DEFAULT_HANDLER_PATH.to_string(),
-            services: BTreeMap::new(),
             publisher: Publisher::default(),
             requester: Requester::default(),
             layers: Vec::new(),
@@ -160,8 +156,8 @@ impl Echoes {
 
     /// The shared secret of echoes requests, received and sent. Defaults to `echoes_password` /
     /// `ECHOES_PASSWORD` from the process or the Orionjs env file.
-    pub fn password(mut self, password: impl Into<String>) -> Self {
-        self.password = Some(password.into());
+    pub fn password(self, password: impl Into<String>) -> Self {
+        self.requester.set_password(password.into());
         self
     }
 
@@ -173,8 +169,8 @@ impl Echoes {
 
     /// The echoes URL of a service the [`Requester`] calls, with its handler path
     /// (`http://users:3000/echoes-services`), like `requests.services` in JS.
-    pub fn service(mut self, name: impl Into<String>, url: impl Into<String>) -> Self {
-        self.services.insert(name.into(), url.into());
+    pub fn service(self, name: impl Into<String>, url: impl Into<String>) -> Self {
+        self.requester.add_service(name.into(), url.into());
         self
     }
 
@@ -237,7 +233,8 @@ impl Echoes {
         self.publisher.clone()
     }
 
-    /// Calls the request echoes of other services once echoes started. Clone it freely.
+    /// Calls the request echoes of other services, with this password and services, also the
+    /// ones set after taking it. Works before echoes starts. Clone it freely.
     pub fn requester(&self) -> Requester {
         self.requester.clone()
     }
@@ -253,8 +250,7 @@ impl Echoes {
         self,
         node: Option<Arc<dyn NodeHost>>,
     ) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
-        let signature = requests::get_signature(&self.password.unwrap_or_else(default_password));
-        self.requester.set(signature.clone(), self.services)?;
+        let signature = self.requester.signature();
         let state = requests::RequestsState { echoes: self.requests, signature, node: node.clone() };
         let mut router = requests::router(&self.handler_path, Arc::new(state));
         for layer in self.layers {
@@ -285,7 +281,7 @@ impl Echoes {
     }
 }
 
-fn default_password() -> String {
+pub(crate) fn default_password() -> String {
     if let Some(password) = std::env::var("echoes_password").ok().filter(|password| !password.is_empty()) {
         return password;
     }

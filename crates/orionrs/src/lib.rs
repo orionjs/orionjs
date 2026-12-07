@@ -35,7 +35,7 @@ use axum::response::IntoResponse;
 use axum::routing::Route;
 use axum::{Extension, Router};
 use tower::{Layer, Service};
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{DefaultOnFailure, TraceLayer};
 
 pub use auth::{Jwt, JwtConfig};
 pub use jsonwebtoken;
@@ -242,7 +242,9 @@ impl App {
         let shutdown = async move {
             let _ = reason_tx.send(wait_for_stop(exited).await);
         };
-        let served = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        let service = fallback::without_axum_allow(router);
+        let service = axum::ServiceExt::<Request>::into_make_service_with_connect_info::<SocketAddr>(service);
+        let served = axum::serve(listener, service)
             .with_graceful_shutdown(shutdown)
             .await;
 
@@ -306,12 +308,18 @@ struct RouterOptions {
 }
 
 fn build_router(rust_routes: Router, options: RouterOptions) -> Router {
+    let has_fallbacks = !options.fallbacks.is_empty();
     let mut router = fallback::with_fallback(rust_routes, options.fallbacks);
     for layer in options.layers {
         router = layer(router);
     }
-    // Outside the app's layers, so they can read the JWT config and are traced.
-    router = router.layer(TraceLayer::new_for_http());
+    if has_fallbacks {
+        router = fallback::mark_without_allow(router);
+    }
+    // Outside the app's layers, so they can read the JWT config and are traced. A 5xx is
+    // logged by whatever answered it (like Node), so the trace only logs it at debug.
+    let failure = DefaultOnFailure::new().level(tracing::Level::DEBUG);
+    router = router.layer(TraceLayer::new_for_http().on_failure(failure));
     match options.jwt {
         Some(jwt) => router.layer(Extension(jwt)),
         None => router,
