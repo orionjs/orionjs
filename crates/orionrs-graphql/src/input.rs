@@ -57,9 +57,21 @@ pub trait ToBson {
     fn to_bson(&self) -> Bson;
 }
 
+impl ToBson for str {
+    fn to_bson(&self) -> Bson {
+        Bson::String(self.to_string())
+    }
+}
+
 impl ToBson for String {
     fn to_bson(&self) -> Bson {
         Bson::String(self.clone())
+    }
+}
+
+impl<T: ToBson + ?Sized> ToBson for &T {
+    fn to_bson(&self) -> Bson {
+        (**self).to_bson()
     }
 }
 
@@ -165,6 +177,34 @@ impl Patch {
         self.set_with(key, value, ToBson::to_bson)
     }
 
+    /// Writes `value` at `key` when it was sent, and `default` when it wasn't or was `null`: a
+    /// `defaultValue` of Orionjs schemas.
+    #[must_use]
+    pub fn set_or<T: ToBson>(mut self, key: &str, value: &MaybeUndefined<T>, default: impl ToBson) -> Self {
+        let value = match value {
+            MaybeUndefined::Value(value) => value.to_bson(),
+            MaybeUndefined::Null | MaybeUndefined::Undefined => default.to_bson(),
+        };
+        self.0.insert(key, value);
+        self
+    }
+
+    /// Writes `value` at `key`.
+    #[must_use]
+    pub fn set_value(mut self, key: &str, value: impl ToBson) -> Self {
+        self.0.insert(key, value.to_bson());
+        self
+    }
+
+    /// Writes `value` at `key` when it's `Some`.
+    #[must_use]
+    pub fn set_some(mut self, key: &str, value: Option<impl ToBson>) -> Self {
+        if let Some(value) = value {
+            self.0.insert(key, value.to_bson());
+        }
+        self
+    }
+
     /// Writes `convert(value)` at `key`, when it was sent: for nested inputs and values that
     /// change (a wrapped longitude, an enum).
     #[must_use]
@@ -245,5 +285,18 @@ mod tests {
         };
         assert_eq!(patch.into_document(), expected);
         assert!(Patch::new().set("name", &MaybeUndefined::<String>::Undefined).is_empty());
+    }
+
+    #[test]
+    fn writes_defaults_and_values() {
+        let patch = Patch::new()
+            .set_or("enabled", &MaybeUndefined::<bool>::Undefined, true)
+            .set_or("weight", &MaybeUndefined::<f64>::Null, 1.0)
+            .set_or("name", &MaybeUndefined::Value(String::from("Ana")), "none")
+            .set_value("status", "active")
+            .set_some("source", Some(&String::from("web")))
+            .set_some("branch", None::<String>);
+        let expected = doc! {"enabled": true, "weight": 1, "name": "Ana", "status": "active", "source": "web"};
+        assert_eq!(patch.into_document(), expected);
     }
 }

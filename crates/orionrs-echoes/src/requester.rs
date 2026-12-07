@@ -53,8 +53,10 @@ impl RequestsConfig {
 ///
 /// A remote `UserError` or `ValidationError` comes back as [`Error::User`] or
 /// [`Error::Validation`], so a handler that returns it with `?` answers its own caller like
-/// JS would. Anything else (including a remote `PermissionsError`) is an [`Error::Internal`]
-/// with the JS message: `Echoes request network error calling users/getUser: ...`.
+/// JS would. Any other error the service answered (including a `PermissionsError`) is an
+/// [`Error::Internal`] with its message, `Echoes request error calling users/getUser: ...`, and
+/// a call that got no answer (a connection error, a non-2xx status, a timeout) is
+/// `Echoes request network error calling users/getUser: ...`, like in JS.
 ///
 /// ```no_run
 /// # async fn run() -> orionrs_core::Result<()> {
@@ -107,6 +109,12 @@ impl std::fmt::Debug for Requester {
 enum Hop {
     Redirect(String),
     Answer(u16, Value),
+}
+
+/// Why a call failed: it got no answer, or the service answered an error.
+enum Failure {
+    Network(String),
+    Remote(Error),
 }
 
 impl Requester {
@@ -165,25 +173,23 @@ impl Requester {
             },
             "signature": config.signature,
         });
-        let result = match self.answer(config, service, &body).await {
-            Err(Error::Internal(message)) => {
-                return Err(Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}")));
-            }
-            result => result?,
-        };
+        let result = self.answer(config, service, &body).await.map_err(|failure| match failure {
+            Failure::Network(message) => Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}")),
+            Failure::Remote(Error::Internal(message)) => Error::Internal(format!("Echoes request error calling {service}/{method}: {message}")),
+            Failure::Remote(error) => error,
+        })?;
         decode(result).map_err(|error| Error::internal(format!("Invalid answer of {service}/{method}: {error}")))
     }
 
-    /// The result, or the error the service answered. `call` adds the JS prefix to the internal
-    /// ones.
-    async fn answer(&self, config: &RequestsConfig, service: &str, body: &Value) -> Result<Bson, Error> {
-        let url = config.url(service)?;
-        let (status, data) = self.post(config, url, body).await.map_err(Error::Internal)?;
+    /// The result, or why there is none. `call` adds the JS prefixes.
+    async fn answer(&self, config: &RequestsConfig, service: &str, body: &Value) -> Result<Bson, Failure> {
+        let url = config.url(service).map_err(|error| Failure::Network(error.message()))?;
+        let (status, data) = self.post(config, url, body).await.map_err(Failure::Network)?;
         if status != 200 {
-            return Err(Error::internal(format!("Wrong status code {status}")));
+            return Err(Failure::Network(format!("Wrong status code {status}")));
         }
         if is_truthy(data.get("error")) {
-            return Err(remote_error(&data));
+            return Err(Failure::Remote(remote_error(&data)));
         }
         let parsed = match data.get("result") {
             None => Ok(Bson::Undefined),
@@ -191,7 +197,7 @@ impl Requester {
             Some(value @ (Value::Null | Value::Bool(_) | Value::Number(_))) => js::parse(&value.to_string()).map_err(drop),
             Some(_) => Err(()),
         };
-        parsed.map_err(|()| Error::internal("Error deserializing echo message"))
+        parsed.map_err(|()| Failure::Network("Error deserializing echo message".to_string()))
     }
 
     async fn post(&self, config: &RequestsConfig, url: &str, body: &Value) -> Result<(u16, Value), String> {
@@ -350,8 +356,8 @@ fn remote_error(data: &Value) -> Error {
     Error::Internal(text(data.get("error")))
 }
 
-/// Like params: an `undefined` answer, field or item is `null`, or if that doesn't decode, a
-/// field that isn't there.
+/// Like params: an `undefined` answer, field or item is `Bson::Undefined` in a `Bson` or a
+/// `Document`, and `null` (`None`) in everything else.
 fn decode<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
-    crate::echo::from_js_bson(value)
+    crate::js::from_js_bson(value)
 }

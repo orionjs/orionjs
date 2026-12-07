@@ -74,12 +74,12 @@ async fn calls_a_js_service() {
     assert_eq!(*labels, vec![("userId".to_string(), "User".to_string())]);
     assert_eq!(
         internal_message(fail("permissions").await.unwrap_err()),
-        "Echoes request network error calling app/jsFail: Client is not allowed to perform this action [users.read]"
+        "Echoes request error calling app/jsFail: Client is not allowed to perform this action [users.read]"
     );
-    assert_eq!(internal_message(fail("crash").await.unwrap_err()), "Echoes request network error calling app/jsFail: JS crashed");
+    assert_eq!(internal_message(fail("crash").await.unwrap_err()), "Echoes request error calling app/jsFail: JS crashed");
 
     let error = self::requester(&port, "wrong").await.call::<Value>("app", "jsNothing", json!({})).await.unwrap_err();
-    assert_eq!(internal_message(error), "Echoes request network error calling app/jsNothing: Echoes invalid signature");
+    assert_eq!(internal_message(error), "Echoes request error calling app/jsNothing: Echoes invalid signature");
 
     process.kill().await.unwrap();
 }

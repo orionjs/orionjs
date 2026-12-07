@@ -1,6 +1,6 @@
 [package]
 name = "orionrs-mongo"
-description = "A thin layer over the official MongoDB driver for Orionjs apps: connection from env and Orionjs ids"
+description = "A thin layer over the official MongoDB driver for Orionjs apps: connection from env, Orionjs ids and errors"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,8 +13,10 @@ categories = ["database"]
 [dependencies]
 futures-util = "0.3"
 mongodb.workspace = true
+orionrs-core.workspace = true
 orionrs-env.workspace = true
 rand.workspace = true
+regex = "1"
 serde.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 thiserror.workspace = true

@@ -40,7 +40,7 @@ use tower_http::trace::TraceLayer;
 pub use auth::{Jwt, JwtConfig};
 pub use jsonwebtoken;
 pub use orionrs_core::node::Node;
-pub use orionrs_core::{Error, Result, ResultExt, ValidationCode, Validator, extract, validation};
+pub use orionrs_core::{Error, Result, ResultExt, ValidationCode, Validator, extract, js, validation};
 pub use {
     axum, orionrs_echoes as echoes, orionrs_env as env, orionrs_jobs as jobs,
     orionrs_mongo as mongo, tokio,

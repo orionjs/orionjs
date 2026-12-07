@@ -56,11 +56,11 @@ All crates are version 5, target Rust edition 2024 (Rust `1.88+`), and live in
 | Crate | What it does |
 | --- | --- |
 | `orionrs` | The host: `App`, axum routes, JWT extractor, env loader, re-exports the other crates |
-| `orionrs-core` | Shared `Error` / `Result` types, `Validator`, the `Json` / `Path` / `Query` / `QsQuery` extractors, and the Node worker process, socket, and HTTP proxy |
+| `orionrs-core` | Shared `Error` / `Result` types, `Validator`, the `Json` / `Path` / `Query` / `QsQuery` extractors, the JS helpers of `orionrs::js` (`trim`, `Number(string)`, `String(number)`, `hashObject`), and the Node worker process, socket, and HTTP proxy |
 | `orionrs-jobs` | Jobs scheduler and runner, compatible with `@orion-js/dogs` |
 | `orionrs-echoes` | Echoes (events and requests), compatible with `@orion-js/echoes` |
 | `orionrs-pulse` | A Rust port of `@orion-js/pulse` |
-| `orionrs-mongo` | A thin layer over the official MongoDB driver: connections, IDs, BSON/JSON dates |
+| `orionrs-mongo` | A thin layer over the official MongoDB driver: connections, IDs, BSON/JSON dates, and errors like Orionjs collections |
 | `orionrs-env` | Reads the encrypted `orion-env` YAML file |
 | `orionrs-graphql` | GraphQL on `async-graphql`, answered like `@orion-js/graphql` (Apollo Server) |
 
@@ -181,6 +181,10 @@ async fn get_example(
 - `Error::internal(message)` and `.internal()` (from `ResultExt`, on any `Result` whose error is a
   `'static` `std::error::Error`) answer `500` with the same 10-character SHA-1 hash as `@orion-js/http`
   (while logging the underlying message). An `Error` passes through `.internal()` unchanged.
+- `.mongo()` (from `orionrs::mongo::MongoResultExt`, on a `mongodb` result) answers like an Orionjs
+  collection: a duplicate key is a `ValidationError` with `notUnique` for each field of the index
+  (`{email: notUnique}`), and any other error an internal error with the server's message, like the
+  Node driver's. `orionrs::mongo::orion_error(&error)` converts one error.
 
 The `Jwt<Claims>` extractor validates `Authorization: Bearer <token>` headers using `jwt_secret` /
 `JWT_SECRET` (HS256) automatically from the env file, or a custom `JwtConfig` passed via
@@ -291,13 +295,15 @@ fn validate(name: Option<&String>, email: Option<&String>, location: Option<&Loc
 ```
 
 - **Rules:** `string` (`min_len`, `max_len` in UTF-16 units like JS `length`, `one_of`),
-  `number` and `integer` (`min`, `max`), `email`, and `required`. A value is optional unless
+  `number` and `integer` (`min`, `max`), `email`, `object` (any JSON object, a `blackbox` in
+  Orionjs: `notAnObject` otherwise), and `required`. A value is optional unless
   `.required()`, which for strings also rejects `""`. The rules of a value run at the end of its
   statement, in the order of `@orion-js/schema` (a required `""` with a `min_len` is
   `stringTooShort`, as in JS).
 - **Objects and lists:** `nest` and `list` validate inside a value, with dotted keys. Inside a
-  list, `""` is the item itself (`tags.1`). Like JS, a key keeps its first error and a value with
-  an error isn't validated inside.
+  list, `""` is the item itself (`tags.1`). `list` takes anything iterable, so
+  `list("branches", Some([&branch]), ...)` checks one item as `branches.0`. Like JS, a key keeps its
+  first error and a value with an error isn't validated inside.
 - **Custom rules:** `push(key, code)` adds any code. A JS validator that *returns*
   `new Error(msg)` reports `Error: msg` in the message and `{}` in `validationErrors`:
   `push(key, ValidationCode::error(msg))` does the same.
@@ -528,10 +534,12 @@ A request echo answers `null` for `None`. To answer `undefined`, like a JS handl
 nothing, use `type Response = orionrs::echoes::OrUndefined<T>`: `OrUndefined(None)` is
 `undefined`.
 
-A property a JS caller sends as `undefined` (`{experimentId: undefined}`) reaches the params as
-`null`, which is what the MongoDB driver of Node writes for it: a filter built from the params
-matches what it matches in Node, and an `Option` field is `None`. A `#[serde(default)]` field gets
-its default.
+A property a JS caller sends as `undefined` (`{experimentId: undefined}`) is `None` in an `Option`
+field, and a `#[serde(default)]` field gets its default. Params read raw, as a `Document` or a
+`Bson`, keep it as `Bson::Undefined`, so the handler tells it apart from `null` like in JS. The
+Rust driver would write it as `undefined`, a deprecated BSON type: before writing raw params,
+`orionrs::mongo::remove_undefined(&mut document)` leaves those properties out, like the schema of
+an Orionjs collection does. For a filter, the Node driver writes `undefined` as `null`.
 
 `Echoes::layer(...)` adds a middleware to the echoes requests only, such as a guard that refuses
 requests from outside the private network.
@@ -582,9 +590,12 @@ let count: u64 = requester
 Like JS, the service can also be a URL, a failed HTTP call is retried `retries` times (default 0,
 200 ms apart), and there is no timeout unless you set one. A `UserError` or `ValidationError` thrown
 by the other service comes back as `Error::User` or `Error::Validation`, so returning it with `?`
-answers your own caller with the same error. Any other error, including a `PermissionsError`,
-becomes an internal error (`Echoes request network error calling users/getUser: ...`), as in JS.
-An `undefined` answer or field decodes like `undefined` params: `null`, so `None` for an `Option`.
+answers your own caller with the same error. Any other error the service answers, including a
+`PermissionsError`, becomes an internal error (`Echoes request error calling users/getUser: ...`),
+and a call that gets no answer (a connection error, a non-2xx status, a timeout) is
+`Echoes request network error calling users/getUser: ...`, as in JS.
+An `undefined` answer or field decodes like `undefined` params: `None` for an `Option`,
+`Bson::Undefined` in a `Bson` or a `Document`.
 
 ### GraphQL
 
@@ -698,8 +709,10 @@ Arguments and input fields read like the params of Orionjs resolvers:
   `MaybeUndefined` or `Vec` of them) like `@orion-js/schema` does before it validates, so `"   "`
   fails a required string.
 - `MaybeUndefined<T>` tells a field left out from one sent as `null`, and `Patch` writes only the
-  fields sent, for a `$set` that leaves the others alone. Numbers are written like the Node
-  driver writes JS numbers (an int32 when they fit, a double otherwise; `orionrs::mongo::js_number`).
+  fields sent, for a `$set` that leaves the others alone. `set_or(key, &value, default)` writes the
+  default when the field is missing or `null` (a `defaultValue`), `set_value` always writes, and
+  `set_some` writes an `Option` when it's `Some`. Numbers are written like the Node driver writes
+  JS numbers (an int32 when they fit, a double otherwise; `orionrs::mongo::js_number`).
 
 ```rust
 use async_graphql::{InputObject, MaybeUndefined};
@@ -733,7 +746,7 @@ Paginated queries answer like `createPaginatedResolver` of `@orion-js/paginated-
 `hasPreviousPage`, and `items`, which only runs when the query selects it:
 
 ```rust
-use orionrs_graphql::{BigInt, Paginated, Pagination, paginated_id};
+use orionrs_graphql::{BigInt, Paginated, Pagination, Patch, paginated_id};
 
 #[Object]
 impl ExamplesQuery {
@@ -744,20 +757,17 @@ impl ExamplesQuery {
         limit: Option<BigInt>,
         sort_by: Option<String>,
         sort_type: Option<String>,
-        filter: Option<String>,
+        filter: MaybeUndefined<String>,
     ) -> Result<Paginated<Example>> {
         let pagination = Pagination::new(page, limit)
             .sort(sort_by, sort_type, &["createdAt", "name"], (Some("createdAt"), Some("desc")));
         pagination.validate()?;
-        // The `_id` hashes the params like Orionjs: leave out the ones the request didn't send.
-        let mut params = pagination.params();
-        if let Some(filter) = &filter {
-            params.insert("filter".into(), filter.clone().into());
-        }
+        // The `_id` hashes the params like Orionjs: the ones the request sent, `null` included.
+        let params = pagination.params_with(Patch::new().set("filter", &filter));
         let user_id = context.data_opt::<Claims>().map(|claims| claims.sub.as_str());
         let id = paginated_id(None, user_id, &params);
 
-        let query = doc! {"name": {"$regex": filter.unwrap_or_default()}};
+        let query = doc! {"name": {"$regex": filter.value().cloned().unwrap_or_default()}};
         let count = examples().count_documents(query.clone()).await.internal()?;
         let options = mongo::options::FindOptions::builder()
             .skip(pagination.skip())
