@@ -21,12 +21,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.10"
 time = { version = "0.3", features = ["parsing"] }
+tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-orionrs = { path = "../orionrs", version = "5.1.1" }
-tokio = { workspace = true, features = ["macros", "rt"] }
+orionrs = { path = "../orionrs", version = "5.1.2" }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tower.workspace = true
 
 [lints]

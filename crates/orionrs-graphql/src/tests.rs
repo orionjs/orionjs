@@ -7,12 +7,12 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use http_body_util::BodyExt;
-use orionrs_core::Error;
+use orionrs_core::{Error, Validator};
 use orionrs_mongo::bson::DateTime;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{Date, GraphQLRequest, Params, ParamsQuery, ResolverInfo, execute};
+use crate::{BigInt, Date, GraphQLRequest, Paginated, Pagination, Params, ParamsQuery, ResolverInfo, execute, paginated_id};
 
 #[derive(Default)]
 struct ExamplesQuery;
@@ -86,7 +86,53 @@ impl ExamplesQuery {
     async fn epoch(&self) -> Date {
         Date(DateTime::from_millis(0))
     }
+
+    async fn ratios(&self) -> Vec<f64> {
+        vec![1.0, 1.5, -0.0, 1e300]
+    }
+
+    async fn big(&self, value: BigInt) -> BigInt {
+        value
+    }
+
+    async fn search_examples(
+        &self,
+        #[graphql(process_with = "crate::trim")] name: Option<String>,
+        #[graphql(process_with = "crate::trim")] tags: Option<Vec<Option<String>>>,
+        limit: Option<BigInt>,
+    ) -> Result<Option<String>, Error> {
+        let mut validator = Validator::new();
+        Pagination::new(None, limit).validate_into(&mut validator);
+        validator.string("name", name.as_ref()).required().max_len(5);
+        validator.list("tags", tags.as_deref(), |validator, tag| {
+            validator.string("", tag.as_ref()).required();
+        });
+        validator.label("name", "Nombre");
+        validator.finish()?;
+        Ok(name)
+    }
+
+    async fn paginated_examples(
+        &self,
+        page: Option<BigInt>,
+        limit: Option<BigInt>,
+        sort_by: Option<String>,
+        sort_type: Option<String>,
+    ) -> Result<Paginated<Example>, Error> {
+        let pagination = Pagination::new(page, limit).sort(sort_by, sort_type, &["name"], (Some("name"), Some("asc")));
+        pagination.validate()?;
+        let id = paginated_id(None, Some("user-1"), &pagination.params());
+        let (skip, limit) = (pagination.skip(), pagination.limit());
+        let items = async move {
+            ITEMS_QUERIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let names = (0..45_u64).skip(usize::try_from(skip).unwrap()).take(limit.map_or(usize::MAX, |limit| usize::try_from(limit).unwrap()));
+            Ok(names.map(|_| Example).collect())
+        };
+        Ok(Paginated::new(id, &pagination, 45, items))
+    }
 }
+
+static ITEMS_QUERIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Example;
 
@@ -110,6 +156,21 @@ struct SumInput {
     values: Vec<i32>,
 }
 
+#[derive(async_graphql::InputObject)]
+struct UpdateInput {
+    name: async_graphql::MaybeUndefined<String>,
+    tags: Option<Vec<Option<String>>>,
+}
+
+/// What an argument got: `undefined`, `null` or its value.
+fn describe<T: std::fmt::Debug>(value: &async_graphql::MaybeUndefined<T>) -> String {
+    match value {
+        async_graphql::MaybeUndefined::Undefined => "undefined".into(),
+        async_graphql::MaybeUndefined::Null => "null".into(),
+        async_graphql::MaybeUndefined::Value(value) => format!("{value:?}"),
+    }
+}
+
 #[derive(MergedObject, Default)]
 struct Query(ExamplesQuery, ParamsQuery);
 
@@ -126,6 +187,16 @@ impl Mutation {
     async fn write(&self, value: Option<i32>) -> Option<i32> {
         WRITES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         value
+    }
+
+    async fn update(
+        &self,
+        active: async_graphql::MaybeUndefined<bool>,
+        #[graphql(default = 10)] limit: i32,
+        input: Option<UpdateInput>,
+    ) -> String {
+        let input = input.map(|input| format!("{} {:?}", describe(&input.name), input.tags));
+        format!("{} {limit} {input:?}", describe(&active))
     }
 
     async fn rename(&self, name: String) -> Result<Option<String>, Error> {
@@ -437,4 +508,72 @@ async fn answers_permissions_errors_and_labels_like_orionjs() {
 async fn rounds_dates_down_like_javascript() {
     let (_, body) = query("{ date(date: \"1969-12-31T23:59:59.9995Z\") }").await;
     assert_eq!(body["data"]["date"], "1969-12-31T23:59:59.999Z");
+}
+
+/// graphql-js leaves out arguments set to variables the request doesn't send.
+#[tokio::test]
+async fn leaves_out_arguments_of_variables_not_sent() {
+    let mutation = "mutation($active: Boolean, $limit: Int, $name: String, $tag: String) {
+        update(active: $active, limit: $limit, input: {name: $name, tags: [$tag]})
+    }";
+    let (status, body) = post(json!({"query": mutation, "variables": {}})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"data": {"update": "undefined 10 Some(\"undefined Some([None])\")"}}));
+    let variables = json!({"active": null, "limit": 3, "name": null, "tag": "a"});
+    let (_, body) = post(json!({"query": mutation, "variables": variables})).await;
+    assert_eq!(body, json!({"data": {"update": "null 3 Some(\"null Some([Some(\\\"a\\\")])\")"}}));
+    let fragment = "mutation M($active: Boolean) { ...F } fragment F on Mutation { update(active: $active) }";
+    let (_, body) = post(json!({"query": fragment, "variables": {}})).await;
+    assert_eq!(body, json!({"data": {"update": "undefined 10 None"}}));
+}
+
+/// `createPaginatedResolver` of `@orion-js/paginated-mongodb`.
+#[tokio::test]
+async fn answers_paginated_queries_like_orionjs() {
+    let (_, body) = query("{ paginatedExamples(page: 2) { _id totalCount totalPages hasNextPage hasPreviousPage items { name } } }").await;
+    let page = &body["data"]["paginatedExamples"];
+    // hashObject({modelName: undefined, userId: 'user-1', params: {page: 2, limit: 20, sortBy: 'name', sortType: 'asc'}})
+    assert_eq!(page["_id"], "c42180a991e082f8e9913b5ccb6afa836c5f6614e4eead64d4e4e3fa8d9b7081");
+    assert_eq!((&page["totalCount"], &page["totalPages"]), (&json!(45), &json!(3)));
+    assert_eq!((&page["hasNextPage"], &page["hasPreviousPage"]), (&json!(true), &json!(true)));
+    assert_eq!(page["items"].as_array().unwrap().len(), 20);
+
+    let before = ITEMS_QUERIES.load(std::sync::atomic::Ordering::SeqCst);
+    let (_, body) = query("{ paginatedExamples(limit: 0) { totalPages hasNextPage hasPreviousPage } }").await;
+    assert_eq!(body, json!({"data": {"paginatedExamples": {"totalPages": 1, "hasNextPage": false, "hasPreviousPage": false}}}));
+    assert_eq!(ITEMS_QUERIES.load(std::sync::atomic::Ordering::SeqCst), before);
+
+    let (_, body) = query("{ paginatedExamples(page: 0, limit: 300, sortType: \"up\") { _id } }").await;
+    assert_eq!(body["errors"][0]["message"], "Validation Error: {page: numberTooSmall, limit: numberTooBig, sortType: notAnAllowedValue}");
+    let (_, body) = query("{ __type(name: \"PaginatedExample\") { fields { name type { name kind } } } }").await;
+    let fields: Vec<String> = body["data"]["__type"]["fields"].as_array().unwrap().iter().map(|field| format!("{} {}", field["name"], field["type"]["kind"])).collect();
+    assert_eq!(fields, ["\"_id\" \"SCALAR\"", "\"totalCount\" \"SCALAR\"", "\"totalPages\" \"SCALAR\"", "\"hasNextPage\" \"SCALAR\"", "\"hasPreviousPage\" \"SCALAR\"", "\"items\" \"LIST\""]);
+}
+
+/// `JSON.stringify` writes floats that are integers without a fraction.
+#[tokio::test]
+async fn writes_floats_like_javascript() {
+    let (_, body) = query("{ ratios }").await;
+    assert_eq!(serde_json::to_string(&body).unwrap(), r#"{"data":{"ratios":[1,1.5,0,1e+300]}}"#);
+}
+
+#[tokio::test]
+async fn reads_big_ints_like_orionjs() {
+    let (_, body) = post(json!({"query": "query($v: BigInt!) { big(value: $v) }", "variables": {"v": "12"}})).await;
+    assert_eq!(body, json!({"data": {"big": 12}}));
+    let (status, body) = post(json!({"query": "query($v: BigInt!) { big(value: $v) }", "variables": {"v": 1.5}})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["errors"][0]["message"], "Variable \"$v\" got invalid value 1.5; BigInt cannot represent non-integer value: 1.5");
+}
+
+#[tokio::test]
+async fn trims_and_validates_arguments_like_orionjs() {
+    let (_, body) = query(r#"{ searchExamples(name: "  Ana ", tags: [" a "]) }"#).await;
+    assert_eq!(body, json!({"data": {"searchExamples": "Ana"}}));
+    let (_, body) = query(r#"{ searchExamples(name: "   ", tags: ["a", " ", null], limit: 500) }"#).await;
+    let error = &body["errors"][0];
+    assert_eq!(error["message"], "Validation Error: {limit: numberTooBig, name: required, tags.1: required, tags.2: required}");
+    let expected = json!({"limit": "numberTooBig", "name": "required", "tags.1": "required", "tags.2": "required"});
+    assert_eq!(error["extensions"]["info"]["validationErrors"], expected);
+    assert_eq!(error["extensions"]["info"]["labels"], json!({"name": "Nombre"}));
 }

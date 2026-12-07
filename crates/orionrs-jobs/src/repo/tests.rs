@@ -241,3 +241,16 @@ async fn reconciles_invalid_partitions_of_unlocked_records() {
     assert!(time >= 0.0);
     db.drop().await.unwrap();
 }
+
+#[tokio::test]
+async fn probes_a_database_without_the_partition_indexes() {
+    let db = test_db("probe_without_indexes").await;
+    let repo = JobsRepo::new(db.clone());
+    db.collection::<Document>(RECORDS_COLLECTION).insert_one(js_event("job", 100, DateTime::now(), 0)).await.unwrap();
+
+    for hint in [AcquisitionHint::ByJobName, AcquisitionHint::GlobalPriority] {
+        let time = repo.acquisition_execution_time(&names(&["job"]), hint, 0).await.unwrap();
+        assert!(time >= 0.0);
+    }
+    db.drop().await.unwrap();
+}

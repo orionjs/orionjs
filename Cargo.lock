@@ -1267,6 +1267,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyper-rustls"
+version = "0.27.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
+dependencies = [
+ "http",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "tower-service",
+ "webpki-roots",
+]
+
+[[package]]
 name = "hyper-util"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1958,7 +1974,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "orionrs"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "axum",
  "jsonwebtoken",
@@ -1978,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-core"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "axum",
  "http-body-util",
@@ -1991,6 +2007,7 @@ dependencies = [
  "serde_json",
  "serde_qs",
  "sha1",
+ "sha2",
  "thiserror",
  "tokio",
  "tower",
@@ -1999,15 +2016,20 @@ dependencies = [
 
 [[package]]
 name = "orionrs-echoes"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "axum",
  "base64",
  "futures-util",
  "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "orionrs-core",
  "orionrs-env",
  "orionrs-pulse",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -2019,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-env"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2034,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-graphql"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "async-graphql",
  "async-graphql-value",
@@ -2054,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-jobs"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "base64",
  "chrono",
@@ -2072,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-mongo"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "futures-util",
  "mongodb",
@@ -2089,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-pulse"
-version = "5.1.1"
+version = "5.1.2"
 dependencies = [
  "futures-util",
  "mongodb",

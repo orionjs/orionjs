@@ -9,7 +9,8 @@
 //! - [`execute`] runs them and answers with Apollo's status codes and error codes. Resolver
 //!   errors get the message and `extensions` of Orionjs errors, and a failed field is `null` (or
 //!   the closest nullable field above it is), like in graphql-js.
-//! - [`Date`] is the `Date` scalar of Orionjs schemas, and [`ParamsQuery`] the `params` query
+//! - [`Date`] and [`BigInt`] are the `Date` and `integer` scalars of Orionjs schemas,
+//!   [`Paginated`] the result of its paginated queries, and [`ParamsQuery`] the `params` query
 //!   that `AutoForm` reads.
 //!
 //! ```no_run
@@ -66,15 +67,22 @@
 //! Like Apollo Server in production, disable introspection with
 //! `orionrs_graphql::schema(...).disable_introspection()` when `NODE_ENV` is `production`.
 
+mod bigint;
 mod date;
 mod errors;
 mod extension;
+mod input;
+mod paginated;
 mod params;
 mod request;
 mod response;
+mod variables;
 
+pub use bigint::BigInt;
 pub use date::Date;
 pub use extension::Apollo;
+pub use input::{Patch, ToBson, Trim, trim};
+pub use paginated::{Paginated, Pagination, paginated_id};
 pub use params::{Params, ParamsQuery, ResolverInfo};
 pub use request::GraphQLRequest;
 pub use response::execute;

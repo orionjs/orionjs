@@ -4,7 +4,9 @@
 //!   of `data` (`async-graphql` leaves the failed field out);
 //! - required variables are checked after validation and before anything runs (`async-graphql`
 //!   finds a missing one when it reaches it, after earlier mutation fields ran);
-//! - a mutation stops at the first root field that fails without a `null`.
+//! - a mutation stops at the first root field that fails without a `null`;
+//! - an argument set to a variable the request doesn't send is left out, not `null`
+//!   ([`crate::variables`]).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,6 +16,8 @@ use async_graphql::extensions::{
 };
 use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition, OperationType};
 use async_graphql::{QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
+
+use crate::variables::remove_missing_variables;
 
 /// The extension [`crate::schema`] adds. Add it yourself with
 /// `Schema::build(...).extension(orionrs_graphql::Apollo)` to build the schema another way,
@@ -72,12 +76,13 @@ impl Extension for ApolloExtension {
         variables: &Variables,
         next: NextParseQuery<'_>,
     ) -> ServerResult<ExecutableDocument> {
-        let document = next.run(ctx, query, variables).await?;
+        let mut document = next.run(ctx, query, variables).await?;
         let mut state = self.state();
         if let Some(operation) = get_operation(&document, state.operation_name.as_deref()) {
             state.is_mutation = operation.ty == OperationType::Mutation;
             state.missing_variables = get_missing_variables(operation, variables);
         }
+        remove_missing_variables(&mut document, state.operation_name.as_deref(), variables);
         Ok(document)
     }
 

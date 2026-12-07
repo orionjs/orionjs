@@ -158,12 +158,53 @@ fn params_value(value: Option<&Bson>) -> Bson {
 }
 
 /// `{}` also decodes as a unit struct, which publishes `null`.
+///
+/// Properties that are `undefined` (in requests from JS) decode as `null`, which is what the
+/// MongoDB driver of Node writes for them, so a filter or update built from the params matches
+/// what it matches in Node, and an `Option` is `None`. If that fails (a `#[serde(default)]`
+/// field that isn't an `Option`), as if they weren't there.
 pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
     let params = params_value(value);
     let is_empty = params.as_document().is_some_and(Document::is_empty);
-    bson::from_bson(params)
+    from_js_bson(params)
         .or_else(|error| if is_empty { bson::from_bson(Bson::Null).map_err(|_| error) } else { Err(error) })
         .map_err(|error| Error::internal(format!("Invalid params for echo {name}: {error}")))
+}
+
+/// Decodes a value that came from JS, where `undefined` is `null` (what the MongoDB driver of
+/// Node writes for it) or, if that fails, a property that isn't there.
+pub(crate) fn from_js_bson<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
+    if !has_undefined(&value) {
+        return bson::from_bson(value);
+    }
+    let without = remove_undefined(value.clone(), false);
+    bson::from_bson(remove_undefined(value, true)).or_else(|error| bson::from_bson(without).map_err(|_| error))
+}
+
+fn has_undefined(value: &Bson) -> bool {
+    match value {
+        Bson::Undefined => true,
+        Bson::Document(document) => document.values().any(has_undefined),
+        Bson::Array(items) => items.iter().any(has_undefined),
+        _ => false,
+    }
+}
+
+/// `value` with its `undefined` properties as `null` (`as_null`) or left out. In arrays they
+/// are `null`.
+fn remove_undefined(value: Bson, as_null: bool) -> Bson {
+    match value {
+        Bson::Undefined => Bson::Null,
+        Bson::Document(document) => Bson::Document(
+            document
+                .into_iter()
+                .filter(|(_, value)| as_null || *value != Bson::Undefined)
+                .map(|(key, value)| (key, remove_undefined(value, as_null)))
+                .collect(),
+        ),
+        Bson::Array(items) => Bson::Array(items.into_iter().map(|item| remove_undefined(item, as_null)).collect()),
+        value => value,
+    }
 }
 
 fn event_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> {
@@ -261,4 +302,31 @@ where
         }
         .boxed()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use orionrs_pulse::bson::{Bson, Document, doc};
+
+    use super::decode_params;
+
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    struct Filter {
+        experiment_id: Option<String>,
+        #[serde(default)]
+        limit: i32,
+    }
+
+    /// `{experimentId: undefined}` from JS.
+    #[test]
+    fn decodes_undefined_properties_like_the_node_driver() {
+        let params = Bson::Document(doc! {"experiment_id": Bson::Undefined, "nested": [{"a": Bson::Undefined}]});
+        let document: Document = decode_params("echo", Some(&params)).unwrap();
+        assert_eq!(document, doc! {"experiment_id": null, "nested": [{"a": null}]});
+        let filter: Filter = decode_params("echo", Some(&params)).unwrap();
+        assert_eq!(filter, Filter { experiment_id: None, limit: 0 });
+        let params = Bson::Document(doc! {"limit": Bson::Undefined});
+        let filter: Filter = decode_params("echo", Some(&params)).unwrap();
+        assert_eq!(filter, Filter { experiment_id: None, limit: 0 });
+    }
 }

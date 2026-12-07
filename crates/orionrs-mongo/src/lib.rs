@@ -129,6 +129,18 @@ pub fn object_id() -> String {
     bson::oid::ObjectId::new().to_hex()
 }
 
+/// A JS number as the Node MongoDB driver writes it: an integer that fits in an int32 is an
+/// int32, any other number (and `-0`) a double. Documents written from Rust then look like the
+/// ones the app writes.
+pub fn js_number(value: f64) -> bson::Bson {
+    let is_int32 = value.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value);
+    if is_int32 && !(value == 0.0 && value.is_sign_negative()) {
+        #[expect(clippy::cast_possible_truncation, reason = "an integer within the i32 range")]
+        return bson::Bson::Int32(value as i32);
+    }
+    bson::Bson::Double(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +158,18 @@ mod tests {
         assert_eq!(id.len(), 17);
         assert!(id.bytes().all(|byte| UNMISTAKABLE_CHARS.contains(&byte)));
         assert_eq!(random_id_with_length(4).len(), 4);
+    }
+
+    #[test]
+    fn writes_numbers_like_the_node_driver() {
+        use bson::Bson;
+        assert_eq!(js_number(5.0), Bson::Int32(5));
+        assert_eq!(js_number(-2_147_483_648.0), Bson::Int32(i32::MIN));
+        assert_eq!(js_number(2_147_483_648.0), Bson::Double(2_147_483_648.0));
+        assert_eq!(js_number(1.5), Bson::Double(1.5));
+        assert_eq!(js_number(-0.0), Bson::Double(-0.0));
+        assert_eq!(js_number(0.0), Bson::Int32(0));
+        assert!(matches!(js_number(f64::NAN), Bson::Double(value) if value.is_nan()));
     }
 
     #[test]

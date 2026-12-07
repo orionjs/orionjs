@@ -56,7 +56,7 @@ All crates are version 5, target Rust edition 2024 (Rust `1.88+`), and live in
 | Crate | What it does |
 | --- | --- |
 | `orionrs` | The host: `App`, axum routes, JWT extractor, env loader, re-exports the other crates |
-| `orionrs-core` | Shared `Error` / `Result` types, the `Json` / `Path` / `Query` / `QsQuery` extractors, and the Node worker process, socket, and HTTP proxy |
+| `orionrs-core` | Shared `Error` / `Result` types, `Validator`, the `Json` / `Path` / `Query` / `QsQuery` extractors, and the Node worker process, socket, and HTTP proxy |
 | `orionrs-jobs` | Jobs scheduler and runner, compatible with `@orion-js/dogs` |
 | `orionrs-echoes` | Echoes (events and requests), compatible with `@orion-js/echoes` |
 | `orionrs-pulse` | A Rust port of `@orion-js/pulse` |
@@ -172,7 +172,9 @@ async fn get_example(
   (`UserError` JSON).
 - `Error::validation(errors)` answers `400` (`ValidationError` JSON), with the keys in the order
   given, like the JS object. `Error::validation_with_labels(errors, labels)` also sends the labels
-  of the fields with errors, which forms show.
+  of the fields with errors, which forms show. Codes are strings, or a `ValidationCode` for the
+  other values JS validators return (see [Validation](#validation)). To validate params like a
+  resolver does, use `Validator`.
 - `Error::permissions(kind)` answers `400` (`PermissionsError` JSON:
   `{error: 'PermissionsError', message: 'Client is not allowed to perform this action [kind]', type: kind}`).
 - `Error::auth(message)` answers `401` (`AuthError` JSON).
@@ -249,6 +251,63 @@ App::new()
     .routes(Router::new().route("/health-check", get(health_check)))
     .fallback(redirect_short_link) // GET /AbC
 ```
+
+### Validation
+
+Orionjs resolvers, echoes, and models validate their params with `@orion-js/schema`, and clients
+read its errors: `validationErrors` with keys like `address.street` or `items.0.name`, its codes
+(`required`, `stringTooLong`, `notAnAllowedValue`...), their order, and the labels forms show.
+orionrs doesn't port the schemas. The Rust types already check the shape of the input, and
+`Validator` checks the rest where the input is read, answering with the same `ValidationError`:
+
+```rust
+use orionrs::prelude::*;
+use orionrs::validation::codes;
+
+struct Location {
+    lat: Option<f64>,
+    lng: Option<f64>,
+}
+
+fn validate(name: Option<&String>, email: Option<&String>, location: Option<&Location>, tags: &[Option<String>]) -> Result<()> {
+    let mut validator = Validator::new();
+    validator.string("name", name).required().max_len(60);
+    validator.email("email", email);
+    validator.required("location", location);
+    validator.nest("location", location, |validator, location| {
+        validator.number("lat", location.lat).required().min(-90).max(90);
+        validator.number("lng", location.lng).required();
+    });
+    validator.list("tags", Some(tags), |validator, tag| {
+        validator.string("", tag.as_ref()).required().one_of(["red", "blue"]);
+    });
+    if !validator.has_error("email") && email_is_taken(email) {
+        validator.push("email", codes::NOT_UNIQUE);
+    }
+    validator.label("name", "Name");
+    // 400 `Validation Error: {name: required, location.lng: required, tags.1: notAnAllowedValue}`
+    validator.finish()
+}
+```
+
+- **Rules:** `string` (`min_len`, `max_len` in UTF-16 units like JS `length`, `one_of`),
+  `number` and `integer` (`min`, `max`), `email`, and `required`. A value is optional unless
+  `.required()`, which for strings also rejects `""`. The rules of a value run at the end of its
+  statement, in the order of `@orion-js/schema` (a required `""` with a `min_len` is
+  `stringTooShort`, as in JS).
+- **Objects and lists:** `nest` and `list` validate inside a value, with dotted keys. Inside a
+  list, `""` is the item itself (`tags.1`). Like JS, a key keeps its first error and a value with
+  an error isn't validated inside.
+- **Custom rules:** `push(key, code)` adds any code. A JS validator that *returns*
+  `new Error(msg)` reports `Error: msg` in the message and `{}` in `validationErrors`:
+  `push(key, ValidationCode::error(msg))` does the same.
+- **Cleaning** happens before, as in `@orion-js/schema`, and `Validator` never changes values:
+  trim strings (with `orionrs_graphql::trim` in GraphQL), fill defaults, and lowercase emails in
+  the code that reads the input.
+- **Rules of the collection:** a model schema validates every document the JS app writes, so its
+  rules (a list that can't be empty, a default) also apply to updates that come from echoes. In
+  Rust, put them in the function that creates or updates the document, which GraphQL and echoes
+  share.
 
 ### MongoDB and env
 
@@ -469,6 +528,11 @@ A request echo answers `null` for `None`. To answer `undefined`, like a JS handl
 nothing, use `type Response = orionrs::echoes::OrUndefined<T>`: `OrUndefined(None)` is
 `undefined`.
 
+A property a JS caller sends as `undefined` (`{experimentId: undefined}`) reaches the params as
+`null`, which is what the MongoDB driver of Node writes for it: a filter built from the params
+matches what it matches in Node, and an `Option` field is `None`. A `#[serde(default)]` field gets
+its default.
+
 `Echoes::layer(...)` adds a middleware to the echoes requests only, such as a guard that refuses
 requests from outside the private network.
 
@@ -476,6 +540,51 @@ Use the same `consumerGroup` as the app. The requests password is read from `ech
 `ECHOES_PASSWORD` (or set explicitly with `.password(...)`), and the handler path defaults to
 `/echoes-services` (override with `.handler_path(...)`). For batch consumers matching
 `createEchoBatchEvent` in JS, use `.batch_event(batch_size, EventOptions::default(), handler)`.
+
+To call the request echoes of other services (`request()` in JS), list their URLs with
+`.service(...)`, like `requests.services`, and use the echoes' `requester()`. It signs with the
+same password and sends the same body as the JS client, so the other service can be Orionjs or
+orionrs:
+
+```rust
+use std::time::Duration;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GetUser {
+    user_id: String,
+}
+
+#[derive(Deserialize)]
+struct User {
+    name: String,
+}
+
+impl EchoRequest for GetUser {
+    const METHOD: &'static str = "getUser";
+    type Response = User;
+}
+
+let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
+let requester = echoes.requester();
+App::new().echoes(echoes) // ...
+
+// Inside a route, job or echo:
+let user = requester.request("users", &GetUser { user_id: id }).await?;
+// Without a params type, and with JS's `retries` and `timeout`:
+let count: u64 = requester
+    .retries(2)
+    .timeout(Duration::from_secs(5))
+    .call("users", "countUsers", serde_json::json!({"active": true}))
+    .await?;
+```
+
+Like JS, the service can also be a URL, a failed HTTP call is retried `retries` times (default 0,
+200 ms apart), and there is no timeout unless you set one. A `UserError` or `ValidationError` thrown
+by the other service comes back as `Error::User` or `Error::Validation`, so returning it with `?`
+answers your own caller with the same error. Any other error, including a `PermissionsError`,
+becomes an internal error (`Echoes request network error calling users/getUser: ...`), as in JS.
+An `undefined` answer or field decodes like `undefined` params: `null`, so `None` for an `Option`.
 
 ### GraphQL
 
@@ -572,10 +681,99 @@ App::new().routes(Router::new().route("/graphql-rs", get(graphql).post(graphql))
   `NODE_ENV` is `production`.
 - **Viewer:** `Option<Jwt<Claims>>` validates the token like a Rust route, and the claims become
   request data for the resolvers.
-- **Types:** `orionrs_graphql::Date` is the Orionjs `Date` scalar. The Rust schema doesn't share
-  types with the app's schema: keep the types both schemas return in sync. `params` describes the
+- **Variables:** like in graphql-js, an argument or input field set to a nullable variable the
+  request doesn't send is left out: an `async_graphql::MaybeUndefined` argument is `Undefined`
+  (`null` only when the request sends `null`), and an argument with a default gets it. An update
+  that keeps the fields it isn't sent then answers like the app did.
+- **Types:** `orionrs_graphql::Date` is the Orionjs `Date` scalar and `orionrs_graphql::BigInt` the
+  scalar of `integer` fields and params. A float that is an integer is written `1`, not `1.0`,
+  like `JSON.stringify`. The Rust schema doesn't share types with the app's schema: keep the
+  types both schemas return in sync. `params` describes the
   resolvers you register with `Params::resolver`, using the serialized Orionjs schema of their
   params.
+
+Arguments and input fields read like the params of Orionjs resolvers:
+
+- `#[graphql(process_with = "orionrs_graphql::trim")]` trims a `String` (or an `Option`,
+  `MaybeUndefined` or `Vec` of them) like `@orion-js/schema` does before it validates, so `"   "`
+  fails a required string.
+- `MaybeUndefined<T>` tells a field left out from one sent as `null`, and `Patch` writes only the
+  fields sent, for a `$set` that leaves the others alone. Numbers are written like the Node
+  driver writes JS numbers (an int32 when they fit, a double otherwise; `orionrs::mongo::js_number`).
+
+```rust
+use async_graphql::{InputObject, MaybeUndefined};
+use orionrs_graphql::{Patch, trim};
+
+#[derive(InputObject)]
+struct UpdateAddressInput {
+    #[graphql(process_with = "trim")]
+    street: MaybeUndefined<String>,
+    #[graphql(process_with = "trim")]
+    region: MaybeUndefined<String>,
+    lng: MaybeUndefined<f64>,
+}
+
+let mut validator = Validator::new();
+validator.string("street", input.street.value()).max_len(200);
+validator.finish()?;
+// `{street: "Calle 1", region: null}` → `{$set: {street: "Calle 1", region: null}}`, `lng` untouched.
+let set = Patch::new()
+    .set("street", &input.street)
+    .set("region", &input.region)
+    .set_with("lng", &input.lng, |lng| mongo::js_number(wrap_longitude(*lng)))
+    .into_document();
+```
+
+Paginated queries answer like `createPaginatedResolver` of `@orion-js/paginated-mongodb`.
+`Pagination` reads `page` (default 1) and `limit` (default 20, `0` for no limit), and with
+`sort(...)` `sortBy` and `sortType`, validated like Orionjs: `validate()`, or
+`validate_into(&mut validator)` to answer them in one error with the query's other params. `Paginated<T>` is the
+`Paginated{Model}` type, with `_id`, `totalCount`, `totalPages`, `hasNextPage`,
+`hasPreviousPage`, and `items`, which only runs when the query selects it:
+
+```rust
+use orionrs_graphql::{BigInt, Paginated, Pagination, paginated_id};
+
+#[Object]
+impl ExamplesQuery {
+    async fn examples(
+        &self,
+        context: &Context<'_>,
+        page: Option<BigInt>,
+        limit: Option<BigInt>,
+        sort_by: Option<String>,
+        sort_type: Option<String>,
+        filter: Option<String>,
+    ) -> Result<Paginated<Example>> {
+        let pagination = Pagination::new(page, limit)
+            .sort(sort_by, sort_type, &["createdAt", "name"], (Some("createdAt"), Some("desc")));
+        pagination.validate()?;
+        // The `_id` hashes the params like Orionjs: leave out the ones the request didn't send.
+        let mut params = pagination.params();
+        if let Some(filter) = &filter {
+            params.insert("filter".into(), filter.clone().into());
+        }
+        let user_id = context.data_opt::<Claims>().map(|claims| claims.sub.as_str());
+        let id = paginated_id(None, user_id, &params);
+
+        let query = doc! {"name": {"$regex": filter.unwrap_or_default()}};
+        let count = examples().count_documents(query.clone()).await.internal()?;
+        let options = mongo::options::FindOptions::builder()
+            .skip(pagination.skip())
+            .limit(pagination.limit())
+            .sort(pagination.sort_document())
+            .build();
+        let items = async move {
+            let cursor = examples().find(query).with_options(options).await.internal()?;
+            cursor.try_collect().await.internal()
+        };
+        Ok(Paginated::new(id, &pagination, count, items))
+    }
+}
+```
+
+`paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set.
 
 ### Logs
 
@@ -589,6 +787,15 @@ follows, each event is a JSON line in the logger's format, so log queries keep w
 
 `fileName` is the module that logged and `metadata.value` has the event's fields. Call
 `orionrs::logging::init()` first in `main` to keep what is logged before `App::run`.
+
+`orionrs::logging::init_with(layer)` adds a layer that gets the same events, like Sentry's, which
+an Orionjs app may get errors from `logger.error` with:
+
+```rust
+let _sentry = sentry::init(env().get("sentry_dsn", "SENTRY_DSN"));
+orionrs::logging::init_with(sentry_tracing::layer());
+App::new() // ...
+```
 
 ## A full example
 

@@ -64,8 +64,28 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
     if !response.errors.is_empty() {
         body.insert("errors".into(), serde_json::to_value(&response.errors).unwrap_or_default());
     }
-    body.insert("data".into(), response.data.into_json().unwrap_or_default());
+    let mut data = response.data.into_json().unwrap_or_default();
+    write_numbers_like_js(&mut data);
+    body.insert("data".into(), data);
     json_response(StatusCode::OK, &body)
+}
+
+/// `JSON.stringify` writes a `Float` that is an integer without a fraction (`1`, not `1.0`).
+fn write_numbers_like_js(value: &mut Value) {
+    match value {
+        Value::Number(number) if number.is_f64() => {
+            let float = number.as_f64().unwrap_or_default();
+            if float.fract() != 0.0 || float.abs() >= 9_007_199_254_740_992.0 {
+                return;
+            }
+            #[expect(clippy::cast_possible_truncation, reason = "an integer within ±2^53, so exact in i64")]
+            let integer = float as i64;
+            *number = integer.into();
+        }
+        Value::Array(items) => items.iter_mut().for_each(write_numbers_like_js),
+        Value::Object(fields) => fields.values_mut().for_each(write_numbers_like_js),
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,6 +1,7 @@
 //! Tests with a stub Orionjs app (the `NodeHost` the host uses to reach it).
 
 mod events;
+mod requester;
 mod requests;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
