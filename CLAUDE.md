@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Orionjs is a Node.js/TypeScript framework for building GraphQL server applications. It's a monorepo with 21 packages under `/packages/*` managed by Bun workspaces.
+Orionjs is a Node.js/TypeScript framework for building GraphQL server applications. It's a monorepo with 20 packages under `/packages/*` managed by Bun workspaces.
 
 Website: https://orionjs.com
 
@@ -56,7 +56,6 @@ for pkg in packages/*/; do (cd "$pkg" && npm publish --otp=<code>); done  # Publ
 **Feature packages**:
 - `dogs` - Background job scheduling
 - `migrations` - Database migrations
-- `file-manager` - S3 file management
 - `echoes` - Event/message handling (Pulse)
 - `pulse` - MongoDB-backed pub/sub
 - `components` - UI component system

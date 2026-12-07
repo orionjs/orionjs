@@ -898,6 +898,10 @@ upgrade.
   Request echoes (`/echoes-services`) keep the same wire format, so v4 and v5 services can call
   each other.
 
+- **`@orion-js/file-manager` was removed.** It has no v5 release; move the parts you use (S3
+  upload credentials, file model and resolvers) into your app. See
+  [Upgrading to v5](/guides/upgrading-to-v5).
+
 Everything else is compatible with v4: same collections, same job and event protocols. v4 workers
 and v5 hosts can share jobs and Pulse consumer groups during a rolling deploy.
 

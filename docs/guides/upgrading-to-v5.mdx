@@ -5,6 +5,7 @@ description: 'How to upgrade an Orionjs v4 application to v5'
 
 Without the optional Rust host, Orionjs v5 runs the same way as v4. Most applications only need to
 update their `@orion-js/*` dependencies and make sure Echoes uses Pulse instead of Kafka.
+`@orion-js/file-manager` is not part of v5.
 
 <Note>
   Looking for Orionjs v4 documentation? Select **v4** in the version switcher at the top of the
@@ -59,7 +60,13 @@ time while publishers switch over. Follow the
 [v4 incremental Kafka-to-Pulse migration guide](/v4/overview/controllers/echoes#incremental-migration-from-kafka-to-pulse),
 then upgrade to v5 once Kafka consumption is removed.
 
-## 2. Upgrade `@orion-js/*` packages to `5.0.0`
+## 2. Remove `@orion-js/file-manager` (breaking change)
+
+`@orion-js/file-manager` was removed in v5 and has no v5 release. If your app uses it, move the
+parts you need (its S3 upload credentials, file model and resolvers) into your app and drop the
+dependency before upgrading, since `@orion-js/*` packages must stay on the same version.
+
+## 3. Upgrade `@orion-js/*` packages to `5.0.0`
 
 All `@orion-js/*` npm packages are versioned together at `5.0.0`. Update every `@orion-js/*` package
 in your `package.json` to `^5.0.0` so packages inside the same process stay aligned:
@@ -75,7 +82,7 @@ bunx orion check
 bun test
 ```
 
-## 3. Deploy safely alongside v4
+## 4. Deploy safely alongside v4
 
 Everything other than Kafka is wire- and storage-compatible with v4:
 
@@ -88,7 +95,7 @@ Everything other than Kafka is wire- and storage-compatible with v4:
 v4 workers and v5 instances (with or without the Rust host) can share job queues and Pulse consumer
 groups during a rolling deploy.
 
-## 4. Optionally adopt the Rust host
+## 5. Optionally adopt the Rust host
 
 Once your app is running on v5, you can put the `orionrs` Rust host in front of it and move HTTP
 routes, jobs, and echoes to Rust one at a time. See the [Orion v5 guide](/guides/v5) to get

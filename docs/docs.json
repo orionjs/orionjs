@@ -85,7 +85,6 @@
                   "overview/other-modules/cli",
                   "overview/other-modules/env",
                   "overview/other-modules/crypto",
-                  "overview/other-modules/file-manager",
                   "overview/other-modules/helpers",
                   "overview/other-modules/logger",
                   "overview/other-modules/migrations",
@@ -230,12 +229,7 @@
           },
           {
             "tab": "Guides",
-            "pages": [
-              "v4/guides/bun",
-              "v4/guides/repl",
-              "v4/guides/rust",
-              "v4/guides/v4"
-            ]
+            "pages": ["v4/guides/bun", "v4/guides/repl", "v4/guides/rust", "v4/guides/v4"]
           },
           {
             "tab": "Blog",
