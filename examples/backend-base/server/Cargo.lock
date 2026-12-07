@@ -1843,7 +1843,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "orionrs"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "axum",
  "jsonwebtoken",
@@ -1855,6 +1855,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
  "tower",
  "tower-http",
  "tracing",
@@ -1863,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-core"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "axum",
  "http-body-util",
@@ -1884,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-echoes"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "axum",
  "base64",
@@ -1909,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-env"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1924,7 +1925,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-jobs"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "base64",
  "chrono",
@@ -1942,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-mongo"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "futures-util",
  "mongodb",
@@ -1959,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-pulse"
-version = "5.1.6"
+version = "5.1.7"
 dependencies = [
  "futures-util",
  "mongodb",

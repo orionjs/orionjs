@@ -6,7 +6,10 @@
 //!   finds a missing one when it reaches it, after earlier mutation fields ran);
 //! - a mutation stops at the first root field that fails without a `null`;
 //! - an argument set to a variable the request doesn't send is left out, not `null`
-//!   ([`crate::variables`]).
+//!   ([`crate::variables`]);
+//! - a root field selected more than once runs once ([`crate::root_fields`]);
+//! - an error of a field has the field's `path`, also in dynamic schemas (whose resolvers'
+//!   errors `async-graphql` leaves without one).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,8 +18,9 @@ use async_graphql::extensions::{
     NextValidation, ResolveInfo,
 };
 use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition, OperationType};
-use async_graphql::{QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
+use async_graphql::{PathSegment, QueryPathNode, QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
 
+use crate::root_fields::merge_root_fields;
 use crate::variables::remove_missing_variables;
 
 /// The extension [`crate::schema`] adds. Add it yourself with
@@ -83,6 +87,7 @@ impl Extension for ApolloExtension {
             state.missing_variables = get_missing_variables(operation, variables);
         }
         remove_missing_variables(&mut document, state.operation_name.as_deref(), variables);
+        merge_root_fields(&mut document);
         Ok(document)
     }
 
@@ -116,6 +121,7 @@ impl Extension for ApolloExtension {
         next: NextResolve<'_>,
     ) -> ServerResult<Option<Value>> {
         let path = info.path_node.to_string_vec();
+        let segments = path_segments(info.path_node);
         let return_type = info.return_type;
         let is_list_item = matches!(info.path_node.segment, QueryPathSegment::Index(_));
         // Like graphql-js, a mutation stops at the first root field that fails without a null.
@@ -129,7 +135,10 @@ impl Extension for ApolloExtension {
         let mut state = self.state();
         let (value, mut failed) = match result {
             Ok(value) => (value, false),
-            Err(error) => {
+            Err(mut error) => {
+                if error.path.is_empty() {
+                    error.path = segments;
+                }
                 state.errors.push(error);
                 (None, true)
             }
@@ -157,6 +166,21 @@ impl Extension for ApolloExtension {
         // `Some`: list items must have a value.
         Ok(Some(Value::Null))
     }
+}
+
+/// The path of a field as an error's `path`.
+fn path_segments(node: &QueryPathNode<'_>) -> Vec<PathSegment> {
+    let mut segments = Vec::new();
+    let mut node = Some(node);
+    while let Some(current) = node {
+        segments.push(match current.segment {
+            QueryPathSegment::Name(name) => PathSegment::Field(name.to_string()),
+            QueryPathSegment::Index(index) => PathSegment::Index(index),
+        });
+        node = current.parent;
+    }
+    segments.reverse();
+    segments
 }
 
 /// Sets `null` at `path` in `data`, if it is still there.
