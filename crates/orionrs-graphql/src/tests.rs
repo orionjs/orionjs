@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use http_body_util::BodyExt;
-use orionrs_core::Error;
+use orionrs_core::{Error, Validator};
 use orionrs_mongo::bson::DateTime;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -93,6 +93,23 @@ impl ExamplesQuery {
 
     async fn big(&self, value: BigInt) -> BigInt {
         value
+    }
+
+    async fn search_examples(
+        &self,
+        #[graphql(process_with = "crate::trim")] name: Option<String>,
+        #[graphql(process_with = "crate::trim")] tags: Option<Vec<Option<String>>>,
+        limit: Option<BigInt>,
+    ) -> Result<Option<String>, Error> {
+        let mut validator = Validator::new();
+        Pagination::new(None, limit).validate_into(&mut validator);
+        validator.string("name", name.as_ref()).required().max_len(5);
+        validator.list("tags", tags.as_deref(), |validator, tag| {
+            validator.string("", tag.as_ref()).required();
+        });
+        validator.label("name", "Nombre");
+        validator.finish()?;
+        Ok(name)
     }
 
     async fn paginated_examples(
@@ -547,4 +564,16 @@ async fn reads_big_ints_like_orionjs() {
     let (status, body) = post(json!({"query": "query($v: BigInt!) { big(value: $v) }", "variables": {"v": 1.5}})).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["errors"][0]["message"], "Variable \"$v\" got invalid value 1.5; BigInt cannot represent non-integer value: 1.5");
+}
+
+#[tokio::test]
+async fn trims_and_validates_arguments_like_orionjs() {
+    let (_, body) = query(r#"{ searchExamples(name: "  Ana ", tags: [" a "]) }"#).await;
+    assert_eq!(body, json!({"data": {"searchExamples": "Ana"}}));
+    let (_, body) = query(r#"{ searchExamples(name: "   ", tags: ["a", " ", null], limit: 500) }"#).await;
+    let error = &body["errors"][0];
+    assert_eq!(error["message"], "Validation Error: {limit: numberTooBig, name: required, tags.1: required, tags.2: required}");
+    let expected = json!({"limit": "numberTooBig", "name": "required", "tags.1": "required", "tags.2": "required"});
+    assert_eq!(error["extensions"]["info"]["validationErrors"], expected);
+    assert_eq!(error["extensions"]["info"]["labels"], json!({"name": "Nombre"}));
 }

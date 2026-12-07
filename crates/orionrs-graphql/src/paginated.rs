@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 
 use async_graphql::{ID, Object, OutputType, TypeName};
-use orionrs_core::Error;
+use orionrs_core::{Error, Validator};
 use orionrs_core::js::hash_object;
 use orionrs_mongo::bson::{Document, doc};
 use serde_json::{Map, Value, json};
@@ -54,33 +54,22 @@ impl Pagination {
         self
     }
 
-    /// The validation errors of these params, in the order Orionjs lists them. Put the errors
-    /// of the query's other params after them, in one `Error::validation`.
-    pub fn validation_errors(&self) -> Vec<(String, String)> {
-        let mut errors = Vec::new();
-        if self.page < 1 {
-            errors.push(("page".to_string(), "numberTooSmall".to_string()));
-        }
-        if self.limit < 0 {
-            errors.push(("limit".to_string(), "numberTooSmall".to_string()));
-        } else if self.limit > 200 {
-            errors.push(("limit".to_string(), "numberTooBig".to_string()));
-        }
+    /// Adds the errors of these params to `validator`, in the order Orionjs lists them: call it
+    /// before validating the query's other params, so all of them answer in one error.
+    pub fn validate_into(&self, validator: &mut Validator) {
+        validator.integer("page", Some(self.page)).min(1);
+        validator.integer("limit", Some(self.limit)).min(0).max(200);
         if let Some(sort) = &self.sort {
-            if sort.by.as_ref().is_some_and(|by| !sort.allowed.contains(by)) {
-                errors.push(("sortBy".to_string(), "notAnAllowedValue".to_string()));
-            }
-            if sort.kind.as_deref().is_some_and(|kind| kind != "asc" && kind != "desc") {
-                errors.push(("sortType".to_string(), "notAnAllowedValue".to_string()));
-            }
+            validator.string("sortBy", sort.by.as_deref()).one_of(&sort.allowed);
+            validator.string("sortType", sort.kind.as_deref()).one_of(["asc", "desc"]);
         }
-        errors
     }
 
-    /// `Err(Error::Validation)` with [`Pagination::validation_errors`], if any.
+    /// `Err(Error::Validation)` with the errors of these params, if any.
     pub fn validate(&self) -> Result<(), Error> {
-        let errors = self.validation_errors();
-        if errors.is_empty() { Ok(()) } else { Err(Error::validation(errors)) }
+        let mut validator = Validator::new();
+        self.validate_into(&mut validator);
+        validator.finish()
     }
 
     /// The documents before the page: `limit * (page - 1)`.

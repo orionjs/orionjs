@@ -40,10 +40,10 @@ use tower_http::trace::TraceLayer;
 pub use auth::{Jwt, JwtConfig};
 pub use jsonwebtoken;
 pub use orionrs_core::node::Node;
-pub use orionrs_core::{Error, Result, ResultExt, ValidationCode, extract};
+pub use orionrs_core::{Error, Result, ResultExt, ValidationCode, Validator, extract, validation};
 pub use {
     axum, orionrs_echoes as echoes, orionrs_env as env, orionrs_jobs as jobs,
-    orionrs_mongo as mongo, orionrs_schema as schema, tokio,
+    orionrs_mongo as mongo, tokio,
 };
 pub use orionrs_echoes::orionrs_pulse as pulse;
 
@@ -55,7 +55,7 @@ pub mod prelude {
     pub use crate::echoes::{BatchItem, EchoEvent, EchoRequest, Echoes, EventContext, EventOptions};
     pub use crate::jobs::{EventJob, Job, JobContext, Jobs, RecurrentJob, ScheduleOptions};
     pub use crate::mongo::{Id, IdPrefix};
-    pub use crate::{App, Error, Jwt, JwtConfig, Node, Result, ResultExt, env};
+    pub use crate::{App, Error, Jwt, JwtConfig, Node, Result, ResultExt, Validator, env};
     pub use crate::extract::{Json, Path, QsQuery, Query};
     pub use axum::extract::State;
     pub use axum::routing::{delete, get, patch, post, put};

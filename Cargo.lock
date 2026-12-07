@@ -1983,7 +1983,6 @@ dependencies = [
  "orionrs-env",
  "orionrs-jobs",
  "orionrs-mongo",
- "orionrs-schema",
  "serde",
  "serde_json",
  "tokio",
@@ -2123,18 +2122,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "orionrs-schema"
-version = "5.1.2"
-dependencies = [
- "bson",
- "orionrs-core",
- "regex",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

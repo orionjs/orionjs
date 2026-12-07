@@ -1,6 +1,6 @@
 [package]
 name = "orionrs-core"
-description = "The base of orionrs: the error type, the request extractors and the Orionjs (Node) worker"
+description = "The base of orionrs: the error type, validation, the request extractors and the Orionjs (Node) worker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

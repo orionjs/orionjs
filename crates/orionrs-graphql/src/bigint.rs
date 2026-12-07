@@ -24,6 +24,19 @@ impl From<BigInt> for i64 {
     }
 }
 
+/// For [`orionrs_core::Validator::integer`].
+impl orionrs_core::validation::JsNumber for BigInt {
+    fn into_f64(self) -> f64 {
+        self.0.into_f64()
+    }
+}
+
+impl orionrs_core::validation::JsNumber for &BigInt {
+    fn into_f64(self) -> f64 {
+        self.0.into_f64()
+    }
+}
+
 #[Scalar(name = "BigInt")]
 impl ScalarType for BigInt {
     fn parse(value: Value) -> InputValueResult<Self> {
