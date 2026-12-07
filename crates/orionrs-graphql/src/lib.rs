@@ -77,6 +77,7 @@ mod params;
 mod pubsub;
 mod request;
 mod response;
+mod root_fields;
 mod subscriptions;
 mod variables;
 
@@ -108,6 +109,8 @@ where
     Schema::build(query, mutation, subscription).extension(Apollo)
 }
 
+#[cfg(test)]
+mod root_fields_tests;
 #[cfg(test)]
 mod subscriptions_tests;
 #[cfg(test)]

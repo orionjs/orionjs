@@ -23,6 +23,7 @@
 //! ```
 
 mod auth;
+mod complete;
 mod fallback;
 pub mod logging;
 
@@ -107,6 +108,7 @@ pub struct App {
     echoes: Option<Echoes>,
     layers: Vec<RouterLayer>,
     fallback: Option<axum::routing::MethodRouter>,
+    complete_requests: bool,
 }
 
 impl std::fmt::Debug for App {
@@ -181,6 +183,17 @@ impl App {
         self
     }
 
+    /// Finishes every request even when the client leaves, like Node, where a resolver's or an
+    /// echo's promise runs to the end. Otherwise, as in any axum app, a request whose
+    /// connection closes (the client went away, a load balancer or an echoes caller timed out)
+    /// stops at its next `await`, which can leave writes half done. Each request (routes,
+    /// GraphQL, echoes requests) then runs in its own task, and on shutdown the host waits for
+    /// them before stopping jobs, echoes and Orionjs.
+    pub fn complete_requests(mut self) -> Self {
+        self.complete_requests = true;
+        self
+    }
+
     /// What answers the requests no route does, instead of the Orionjs app or a 404. Use it for
     /// catch-all paths, like a short link at `/{identifier}`.
     pub fn fallback<H, T>(mut self, handler: H) -> Self
@@ -235,7 +248,9 @@ impl App {
         }
         let jwt = self.jwt.or_else(|| JwtConfig::from_env(env()));
         let fallbacks = fallback::Fallbacks { node: client, handler: self.fallback };
-        let router = build_router(router, RouterOptions { jwt, fallbacks, layers: self.layers });
+        let requests = self.complete_requests.then(tokio_util::task::TaskTracker::new);
+        let options = RouterOptions { jwt, fallbacks, layers: self.layers, requests: requests.clone() };
+        let router = build_router(router, options);
         tracing::info!(port, "Orionjs host listening");
 
         let (reason_tx, reason_rx) = tokio::sync::oneshot::channel();
@@ -248,6 +263,10 @@ impl App {
             .with_graceful_shutdown(shutdown)
             .await;
 
+        if let Some(requests) = requests {
+            requests.close();
+            requests.wait().await;
+        }
         controllers.stop().await;
         if let Some(node) = node {
             node.stop().await;
@@ -305,6 +324,8 @@ struct RouterOptions {
     jwt: Option<JwtConfig>,
     fallbacks: fallback::Fallbacks,
     layers: Vec<RouterLayer>,
+    /// With [`App::complete_requests`], the running requests.
+    requests: Option<tokio_util::task::TaskTracker>,
 }
 
 fn build_router(rust_routes: Router, options: RouterOptions) -> Router {
@@ -315,6 +336,9 @@ fn build_router(rust_routes: Router, options: RouterOptions) -> Router {
     }
     if has_fallbacks {
         router = fallback::mark_without_allow(router);
+    }
+    if let Some(requests) = options.requests {
+        router = complete::layer(router, requests);
     }
     // Outside the app's layers, so they can read the JWT config and are traced. A 5xx is
     // logged by whatever answered it (like Node), so the trace only logs it at debug.
@@ -400,6 +424,7 @@ mod tests {
             jwt: Some(JwtConfig::hs256("secret").header("x-orion-jwt")),
             fallbacks: super::fallback::Fallbacks { node: None, handler: app.fallback },
             layers: app.layers,
+            requests: None,
         };
         let router = build_router(app.router, options);
         let call = async |uri: &str, token: Option<&str>| {
@@ -420,5 +445,38 @@ mod tests {
         let (status, layered, body) = call("/missing", Some("not-a-token")).await;
         assert_eq!((status, layered), (StatusCode::UNAUTHORIZED, true));
         assert!(body.contains("AuthError"));
+    }
+
+    /// A request dropped halfway (the client left) runs to the end only with `complete_requests`.
+    #[tokio::test]
+    async fn completes_requests_when_the_client_leaves() {
+        for complete in [false, true] {
+            let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = finished.clone();
+            let slow = get(move || {
+                let flag = flag.clone();
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+            let requests = complete.then(tokio_util::task::TaskTracker::new);
+            let options = RouterOptions {
+                jwt: None,
+                fallbacks: super::fallback::Fallbacks { node: None, handler: None },
+                layers: Vec::new(),
+                requests: requests.clone(),
+            };
+            let router = build_router(Router::new().route("/slow", slow), options);
+            let request = Request::get("/slow").body(Body::empty()).unwrap();
+            let call = router.oneshot(request);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(10), call).await.is_err());
+            if let Some(requests) = requests {
+                requests.close();
+                requests.wait().await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert_eq!(finished.load(std::sync::atomic::Ordering::SeqCst), complete);
+        }
     }
 }
