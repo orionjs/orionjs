@@ -290,11 +290,11 @@ async fn retries_failed_calls() {
 }
 
 #[tokio::test]
-async fn decodes_undefined_like_json() {
+async fn decodes_undefined_like_params() {
     let (address, _) = serve().await;
     let requester = requester(address, "test-secret").await;
     let answer: Value = requester.call(&format!("http://{address}/undefined"), "any", json!({})).await.unwrap();
-    assert_eq!(answer, json!({"b": [1, null], "c": {}}));
+    assert_eq!(answer, json!({"a": null, "b": [1, null], "c": {"d": null}}));
 }
 
 #[tokio::test]

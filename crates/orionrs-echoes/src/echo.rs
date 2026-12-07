@@ -166,15 +166,19 @@ fn params_value(value: Option<&Bson>) -> Bson {
 pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
     let params = params_value(value);
     let is_empty = params.as_document().is_some_and(Document::is_empty);
-    let decoded = if has_undefined(&params) {
-        let without = remove_undefined(params.clone(), false);
-        bson::from_bson(remove_undefined(params, true)).or_else(|error| bson::from_bson(without).map_err(|_| error))
-    } else {
-        bson::from_bson(params)
-    };
-    decoded
+    from_js_bson(params)
         .or_else(|error| if is_empty { bson::from_bson(Bson::Null).map_err(|_| error) } else { Err(error) })
         .map_err(|error| Error::internal(format!("Invalid params for echo {name}: {error}")))
+}
+
+/// Decodes a value that came from JS, where `undefined` is `null` (what the MongoDB driver of
+/// Node writes for it) or, if that fails, a property that isn't there.
+pub(crate) fn from_js_bson<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
+    if !has_undefined(&value) {
+        return bson::from_bson(value);
+    }
+    let without = remove_undefined(value.clone(), false);
+    bson::from_bson(remove_undefined(value, true)).or_else(|error| bson::from_bson(without).map_err(|_| error))
 }
 
 fn has_undefined(value: &Bson) -> bool {

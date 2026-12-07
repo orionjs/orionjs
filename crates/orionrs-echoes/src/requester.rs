@@ -334,24 +334,8 @@ fn remote_error(data: &Value) -> Error {
     Error::Internal(text(data.get("error")))
 }
 
-/// Rust types have no `undefined`, so the answer decodes like `JSON.parse(JSON.stringify(answer))`
-/// would see it: `null` for an `undefined` answer or array item, and no field for an `undefined`
-/// field. `Option` reads both as `None`.
+/// Like params: an `undefined` answer, field or item is `null`, or if that doesn't decode, a
+/// field that isn't there.
 fn decode<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
-    bson::from_bson(without_undefined(value))
-}
-
-fn without_undefined(value: Bson) -> Bson {
-    match value {
-        Bson::Undefined => Bson::Null,
-        Bson::Array(items) => Bson::Array(items.into_iter().map(without_undefined).collect()),
-        Bson::Document(document) => Bson::Document(
-            document
-                .into_iter()
-                .filter(|(_, value)| *value != Bson::Undefined)
-                .map(|(key, value)| (key, without_undefined(value)))
-                .collect(),
-        ),
-        value => value,
-    }
+    crate::echo::from_js_bson(value)
 }
