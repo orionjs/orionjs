@@ -106,9 +106,21 @@ impl ConnectOptions {
 
     /// Only for [`ConnectOptions::from_url`]. Defaults to 30 seconds.
     /// The CA file a TLS URL without `tlsCAFile` trusts, for a cluster with a private CA (what
-    /// `NODE_EXTRA_CA_CERTS` does in Node). Defaults to `MONGO_TLS_CA_FILE`; with the CA in the
-    /// Orionjs env file, pass `env.get("mongo_tls_ca_file", "MONGO_TLS_CA_FILE")`. Only for
-    /// [`ConnectOptions::from_url`].
+    /// `NODE_EXTRA_CA_CERTS` does in Node). Defaults to `MONGO_TLS_CA_FILE` from the process.
+    /// Only for [`ConnectOptions::from_url`]. With the CA in the Orionjs env file
+    /// (`env.get("mongo_tls_ca_file", "MONGO_TLS_CA_FILE")`, an `Option`):
+    ///
+    /// ```no_run
+    /// # fn run(url: &str, ca_file_in_env: Option<String>) {
+    /// use orionrs_pulse::ConnectOptions;
+    ///
+    /// let mut options = ConnectOptions::from_url(url, "my-service");
+    /// if let Some(ca_file) = ca_file_in_env {
+    ///     options = options.tls_ca_file(ca_file);
+    /// }
+    /// # let _ = options;
+    /// # }
+    /// ```
     pub fn tls_ca_file(mut self, path: impl Into<PathBuf>) -> Self {
         if let Source::Url { tls_ca_file, .. } = &mut self.source {
             *tls_ca_file = Some(path.into());
