@@ -105,9 +105,11 @@ pub fn typed_id(prefix: &str) -> String {
 mod errors;
 mod id;
 mod indexes;
+mod insert;
 
 pub use errors::{MongoResultExt, orion_error};
 pub use id::{Id, IdPrefix};
+pub use insert::InsertExt;
 pub use indexes::ensure_indexes;
 
 const UNMISTAKABLE_CHARS: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghjkmnopqrstuvwxyz";

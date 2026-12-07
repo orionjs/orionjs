@@ -100,7 +100,7 @@ async fn create_example(
     Json(input): Json<CreateExample>,
 ) -> Result<Json<Example>> {
     let example = Example::new(input.name);
-    state.examples.insert_one(&example).await.internal()?;
+    state.examples.insert(&example).await?;
     state.publisher.publish(&ExampleCreated { example_id: example.id.clone() }).await?;
     Ok(Json(example))
 }

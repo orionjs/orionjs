@@ -12,7 +12,7 @@ pub fn jobs(db: &Database) -> Jobs {
     let create_examples = RecurrentJob::every("createExamples", Duration::from_secs(60), move |_| {
         let examples = examples.clone();
         async move {
-            examples.insert_one(Example::new(orionrs::mongo::random_id())).await.internal()?;
+            examples.insert(&Example::new(orionrs::mongo::random_id())).await?;
             Ok(())
         }
     });

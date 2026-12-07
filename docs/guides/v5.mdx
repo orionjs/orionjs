@@ -324,6 +324,18 @@ let short = mongo::random_id_with_length(4); // same as generateId(4)
 let object_id = mongo::object_id(); // ObjectId hex string, createCollection's default _id
 ```
 
+Insert with `insert` and `insert_all` (`InsertExt`, in the prelude) instead of the driver's
+`insert_one` and `insert_many`. They refuse a document whose `_id` isn't a string: without one, the
+driver stores an `ObjectId`, which Orionjs never writes, and `findOne({_id})` from JS doesn't find
+it. Like an Orionjs collection, they return the ids and answer a duplicate key with
+`{email: notUnique}`:
+
+```rust
+let examples = db.collection::<Example>("examples");
+let id = examples.insert(&Example { id: Id::new(), /* ... */ }).await?;
+let ids = examples.insert_all(&[first, second]).await?;
+```
+
 Connections use a pool of 100 connections, the Node driver's default, unless the url sets
 `maxPoolSize` (the Rust driver's default is 10). When the url enables TLS, `mongo_tls_ca_file` /
 `MONGO_TLS_CA_FILE` sets the CA of clusters with a private CA, what `NODE_EXTRA_CA_CERTS` does in

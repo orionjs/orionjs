@@ -54,7 +54,7 @@ use orionrs_jobs::{Jobs, JobsHandle};
 pub mod prelude {
     pub use crate::echoes::{BatchItem, EchoEvent, EchoRequest, Echoes, EventContext, EventOptions};
     pub use crate::jobs::{EventJob, Job, JobContext, Jobs, RecurrentJob, ScheduleOptions};
-    pub use crate::mongo::{Id, IdPrefix};
+    pub use crate::mongo::{Id, IdPrefix, InsertExt};
     pub use crate::{App, Error, Jwt, JwtConfig, Node, Result, ResultExt, Validator, env};
     pub use crate::extract::{Json, Path, QsQuery, Query};
     pub use axum::extract::State;
