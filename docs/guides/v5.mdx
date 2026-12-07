@@ -63,6 +63,7 @@ All crates are version 5, target Rust edition 2024 (Rust `1.88+`), and live in
 | `orionrs-mongo` | A thin layer over the official MongoDB driver: connections, IDs, BSON/JSON dates |
 | `orionrs-env` | Reads the encrypted `orion-env` YAML file |
 | `orionrs-graphql` | GraphQL on `async-graphql`, answered like `@orion-js/graphql` (Apollo Server) |
+| `orionrs-schema` | Cleans and validates values like `@orion-js/schema` |
 
 The host is built on [tokio](https://tokio.rs) (the async runtime), [tower](https://docs.rs/tower)
 (middleware), and [axum](https://docs.rs/axum) (the web framework).
@@ -172,7 +173,9 @@ async fn get_example(
   (`UserError` JSON).
 - `Error::validation(errors)` answers `400` (`ValidationError` JSON), with the keys in the order
   given, like the JS object. `Error::validation_with_labels(errors, labels)` also sends the labels
-  of the fields with errors, which forms show.
+  of the fields with errors, which forms show. Codes are strings, or a `ValidationCode` for the
+  other values JS validators return (see [Schemas](#schemas)). To validate params like a resolver
+  does, use `orionrs::schema`.
 - `Error::permissions(kind)` answers `400` (`PermissionsError` JSON:
   `{error: 'PermissionsError', message: 'Client is not allowed to perform this action [kind]', type: kind}`).
 - `Error::auth(message)` answers `401` (`AuthError` JSON).
@@ -249,6 +252,72 @@ App::new()
     .routes(Router::new().route("/health-check", get(health_check)))
     .fallback(redirect_short_link) // GET /AbC
 ```
+
+### Schemas
+
+Resolvers, echoes, and models clean and validate their params with `@orion-js/schema` before they
+run. `orionrs::schema` does the same in Rust, so a route or echo that replaces a JS one converts,
+fills in, and rejects the same input with the same `ValidationError`: the same keys
+(`address.street`, `items.0.name`), codes, order, and labels.
+
+```rust
+use orionrs::prelude::*;
+use orionrs::schema::{Field, FieldType, Schema};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct CreateExample {
+    name: String,
+    tags: Vec<String>,
+    #[serde(default)]
+    run_at: Option<orionrs::mongo::bson::DateTime>,
+}
+
+let item = Schema::new().field("name", Field::string()).field("quantity", Field::integer().min(1));
+let params = Schema::new()
+    .field("name", Field::string().label("Name").max(50))
+    .field("tags", Field::array(FieldType::String).default_value(Vec::<String>::new()))
+    .field("status", Field::enumeration(["draft", "active"]).default_value("draft"))
+    .field("items", Field::array(item).optional())
+    .field("run_at", Field::date().optional())
+    .field("email", Field::email().optional().validate(|email, _info| async move {
+        let taken = false; // e.g. look it up in MongoDB
+        Ok(taken.then(|| "notUnique".into()))
+    }));
+
+async fn create_example(State(params): State<Schema>, Json(body): Json<serde_json::Value>) -> Result<Json<serde_json::Value>> {
+    // `{"name": " Ana ", "run_at": "2026-01-01"}` → name `Ana`, tags `[]`, a date for run_at.
+    // `{"items": [{}]}` → 400 `Validation Error: {name: required, items.0.name: required, items.0.quantity: required}`.
+    let input: CreateExample = params.parse(body).await?;
+    // ...
+}
+```
+
+- **Types:** `Field::string()`, `number()`, `integer()`, `boolean()`, `date()`, `id()`, `email()`,
+  `blackbox()`, `any()`, `enumeration(values)`, `array(type)` (JS `[type]`), `schema(schema)`
+  (a nested schema), and `Field::new(CustomType::new(name).clean(...).validate(...))` for a
+  `fieldType`. Options: `optional()`, `min` / `max`, `allowed_values`, `label`, `default_value` /
+  `default_with` (a function), `clean`, and `validate`. A schema's `clean_object`,
+  `validate_object`, and `skip_child_validation` are its `__clean`, `__validate`, and
+  `__skipChildValidation`.
+- **Operations:** `clean`, `validate`, `clean_and_validate`, `validation_errors`, and `parse::<T>`
+  (JSON in: clean, validate, and deserialize). They take [`bson::Bson`](https://docs.rs/bson):
+  dates stay dates, and the cleaned numbers are stored like the Node MongoDB driver stores JS
+  numbers (an integer that fits in an int32 is an int32, any other number a double, including in
+  blackboxes), so documents written from Rust look like the ones the app writes. A missing key (or
+  `Bson::Undefined`) is `undefined`; `Bson::Null` is `null`. `orionrs::schema::from_json` and
+  `to_json` convert like `JSON.parse` and `JSON.stringify`.
+- **Custom functions** are async and get the value (`None` for `undefined`) and an `Info` with
+  `doc`, `current_doc`, and the `keys` of the value. A `clean` returning `None` removes the key; an
+  error in it becomes `Error cleaning field <key>, error: <message>` like in JS. A `validate`
+  returns the error code or `None`; an `Err` fails the validation with that error, like a JS
+  validator that throws. To report errors under the field (`person.name`), return
+  `orionrs::schema::json_code(json!({"name": "required"}))`. A JS validator that *returns*
+  `new Error(msg)` reports `Error: msg` in the message and `{}` in `validationErrors`:
+  `orionrs::ValidationCode::error(msg)` does the same.
+- **Not matched:** JS parses some non-ISO date strings (`Jan 1 2020`, `2020/01/01`) with its legacy
+  parser; here they stay strings and fail with `notADate`. Times without an offset, and
+  `String(date)`, are UTC (what Node does with `TZ=UTC`).
 
 ### MongoDB and env
 

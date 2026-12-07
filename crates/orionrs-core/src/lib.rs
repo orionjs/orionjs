@@ -6,5 +6,5 @@ pub mod extract;
 pub mod node;
 mod response;
 
-pub use error::{Error, Result, ResultExt};
+pub use error::{Error, Result, ResultExt, ValidationCode};
 pub use response::json_response;

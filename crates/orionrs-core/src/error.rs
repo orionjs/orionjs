@@ -24,7 +24,7 @@ pub enum Error {
     /// Keys stay in the order they were added, like the JS object: it shows in the message and
     /// its hash. `labels` has the labels of the keys with errors.
     #[error("{}", validation_message(errors))]
-    Validation { errors: Vec<(String, String)>, labels: Vec<(String, String)> },
+    Validation { errors: Vec<(String, ValidationCode)>, labels: Vec<(String, String)> },
     /// `PermissionsError`: 400 `{error: 'PermissionsError', message, type}`.
     #[error("{message}")]
     Permissions { kind: String, message: String },
@@ -45,19 +45,26 @@ impl Error {
         Self::User { code: code.into(), message: message.into(), extra: Some(extra) }
     }
 
-    pub fn validation<K: Into<String>, V: Into<String>>(errors: impl IntoIterator<Item = (K, V)>) -> Self {
+    pub fn validation<K: Into<String>, V: Into<ValidationCode>>(errors: impl IntoIterator<Item = (K, V)>) -> Self {
         Self::validation_with_labels(errors, Vec::<(String, String)>::new())
     }
 
     /// A validation error with the labels of its fields (`{url: "URL a donde apunta"}`), which
-    /// forms show. Like JS, only the labels of keys with errors are kept.
-    pub fn validation_with_labels<K: Into<String>, V: Into<String>, L: Into<String>, T: Into<String>>(
+    /// forms show. Like JS, only the (non-empty) labels of keys with errors are kept, in the
+    /// order of the errors.
+    pub fn validation_with_labels<K: Into<String>, V: Into<ValidationCode>, L: Into<String>, T: Into<String>>(
         errors: impl IntoIterator<Item = (K, V)>,
         labels: impl IntoIterator<Item = (L, T)>,
     ) -> Self {
-        let errors: Vec<(String, String)> = errors.into_iter().map(|(key, value)| (key.into(), value.into())).collect();
-        let mut labels: Vec<(String, String)> = labels.into_iter().map(|(key, label)| (key.into(), label.into())).collect();
-        labels.retain(|(key, _)| errors.iter().any(|(error_key, _)| error_key == key));
+        let errors: Vec<(String, ValidationCode)> = errors.into_iter().map(|(key, value)| (key.into(), value.into())).collect();
+        let labels: Vec<(String, String)> = labels.into_iter().map(|(key, label)| (key.into(), label.into())).collect();
+        let labels = errors
+            .iter()
+            .filter_map(|(key, _)| {
+                let (_, label) = labels.iter().rfind(|(label_key, _)| label_key == key)?;
+                (!label.is_empty()).then(|| (key.clone(), label.clone()))
+            })
+            .collect();
         Self::Validation { errors, labels }
     }
 
@@ -96,14 +103,83 @@ impl<T, E: std::error::Error + 'static> ResultExt<T> for std::result::Result<T, 
     }
 }
 
+/// The error of a key in an [`Error::Validation`]: almost always a code like `required`.
+///
+/// JS validators may return other values, which the message prints with `String(value)` and
+/// the info sends as JSON: a returned `new Error('Too far')` prints `Error: Too far` and is sent
+/// as `{}`. [`ValidationCode::error`] and [`ValidationCode::with_value`] make those.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidationCode {
+    text: String,
+    value: Value,
+}
+
+impl ValidationCode {
+    pub fn new(code: impl Into<String>) -> Self {
+        let text = code.into();
+        Self { value: Value::String(text.clone()), text }
+    }
+
+    /// A code that prints as `text` in the message and is sent as `value` in the info.
+    pub fn with_value(text: impl Into<String>, value: Value) -> Self {
+        Self { text: text.into(), value }
+    }
+
+    /// What a JS validator that returns `new Error(message)` reports: `Error: message`, sent as
+    /// `{}` (an `Error` has no enumerable properties for `JSON.stringify`).
+    pub fn error(message: impl std::fmt::Display) -> Self {
+        Self { text: format!("Error: {message}"), value: Value::Object(serde_json::Map::new()) }
+    }
+
+    /// The code as the message prints it.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// The code as clients receive it in `validationErrors`.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+}
+
+impl From<&str> for ValidationCode {
+    fn from(code: &str) -> Self {
+        Self::new(code)
+    }
+}
+
+impl From<String> for ValidationCode {
+    fn from(code: String) -> Self {
+        Self::new(code)
+    }
+}
+
+impl std::fmt::Display for ValidationCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+impl PartialEq<str> for ValidationCode {
+    fn eq(&self, other: &str) -> bool {
+        self.text == other
+    }
+}
+
+impl PartialEq<&str> for ValidationCode {
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
 /// `Validation Error: {name: required, mutation: required}`, the JS `ValidationError` message.
-fn validation_message(errors: &[(String, String)]) -> String {
-    let printable: Vec<String> = errors.iter().map(|(key, value)| format!("{key}: {value}")).collect();
+fn validation_message(errors: &[(String, ValidationCode)]) -> String {
+    let printable: Vec<String> = errors.iter().map(|(key, code)| format!("{key}: {code}")).collect();
     format!("Validation Error: {{{}}}", printable.join(", "))
 }
 
-fn ordered_object(entries: &[(String, String)]) -> Value {
-    Value::Object(entries.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect())
+fn ordered_object<'a>(entries: impl IntoIterator<Item = (&'a String, Value)>) -> Value {
+    Value::Object(entries.into_iter().map(|(key, value)| (key.clone(), value)).collect())
 }
 
 impl Error {
@@ -143,8 +219,8 @@ impl Error {
             Self::Validation { errors, labels } => json!({
                 "error": "validationError",
                 "message": "Validation Error",
-                "validationErrors": ordered_object(errors),
-                "labels": ordered_object(labels),
+                "validationErrors": ordered_object(errors.iter().map(|(key, code)| (key, code.value.clone()))),
+                "labels": ordered_object(labels.iter().map(|(key, label)| (key, Value::String(label.clone())))),
             }),
             Self::Permissions { kind, message } => {
                 json!({"error": "PermissionsError", "message": message, "type": kind})
@@ -196,7 +272,17 @@ impl IntoResponse for Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, ResultExt};
+    use super::{Error, ResultExt, ValidationCode};
+
+    #[test]
+    fn prints_and_sends_non_string_codes_like_js() {
+        let error = Error::validation([("name", ValidationCode::error("Too long")), ("age", ValidationCode::with_value("12", serde_json::json!(12)))]);
+        assert_eq!(error.message(), "Validation Error: {name: Error: Too long, age: 12}");
+        assert_eq!(error.info().unwrap()["validationErrors"], serde_json::json!({"name": {}, "age": 12}));
+        let code = ValidationCode::from(String::from("required"));
+        assert!(code == "required");
+        assert_eq!(code.as_str(), "required");
+    }
 
     #[test]
     fn internal_keeps_orionrs_errors() {
@@ -232,6 +318,11 @@ mod tests {
             body.to_string(),
             r#"{"error":"validationError","message":"Validation Error","validationErrors":{"name":"required","mutation":"required"},"labels":{"name":"Name"}}"#
         );
+
+        let error = Error::validation_with_labels([("b", "required"), ("a", "required")], [("a", "A"), ("b", ""), ("c", "C")]);
+        assert_eq!(error.info().unwrap()["labels"].to_string(), r#"{"a":"A"}"#);
+        let error = Error::validation_with_labels([("b", "required"), ("a", "required")], [("a", "A"), ("b", "B")]);
+        assert_eq!(error.info().unwrap()["labels"].to_string(), r#"{"b":"B","a":"A"}"#);
 
         let (status, body) = Error::permissions("read").into_status_and_body();
         assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);

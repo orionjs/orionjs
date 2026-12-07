@@ -20,9 +20,12 @@ orionrs-graphql = { path = "crates/orionrs-graphql", version = "5.1.1" }
 orionrs-jobs = { path = "crates/orionrs-jobs", version = "5.1.1" }
 orionrs-mongo = { path = "crates/orionrs-mongo", version = "5.1.1" }
 orionrs-pulse = { path = "crates/orionrs-pulse", version = "5.1.1" }
+orionrs-schema = { path = "crates/orionrs-schema", version = "5.1.1" }
 aes-gcm = "0.10"
 axum = "0.8.3"
 base64 = "0.22"
+# The bson of `mongodb` 3, so schema values and documents are the same type.
+bson = "2.15"
 crypto_box = "0.9"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
