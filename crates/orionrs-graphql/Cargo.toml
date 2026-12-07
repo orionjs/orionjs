@@ -1,6 +1,6 @@
 [package]
 name = "orionrs-graphql"
-description = "GraphQL for orionrs on async-graphql, answered like @orion-js/graphql (Apollo Server): Orionjs errors, CSRF prevention, status codes and the AutoForm params query"
+description = "GraphQL for orionrs on async-graphql, answered like @orion-js/graphql (Apollo Server): Orionjs errors, CSRF prevention, status codes, the AutoForm params query and subscriptions over WebSocket"
 version.workspace = true
 edition.workspace = true
 # async-graphql 7.2 needs Rust 1.89.
@@ -14,9 +14,11 @@ categories = ["web-programming::http-server"]
 [dependencies]
 async-graphql = { version = "7.2", default-features = false }
 async-graphql-value = "7.2"
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
+futures-util = "0.3"
 orionrs-core.workspace = true
 orionrs-mongo.workspace = true
+redis = { version = "1.8", optional = true, default-features = false, features = ["tokio-comp", "connection-manager"] }
 serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.10"
@@ -24,10 +26,15 @@ time = { version = "0.3", features = ["parsing"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
+[features]
+# A Redis transport for `PubSub`, compatible with `graphql-redis-subscriptions`.
+redis = ["dep:redis"]
+
 [dev-dependencies]
 http-body-util.workspace = true
-orionrs = { path = "../orionrs", version = "5.1.5" }
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+orionrs = { path = "../orionrs", version = "5.1.6" }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = "0.29"
 tower.workspace = true
 
 [lints]

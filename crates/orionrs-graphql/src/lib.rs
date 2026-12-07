@@ -74,8 +74,10 @@ mod extension;
 mod input;
 mod paginated;
 mod params;
+mod pubsub;
 mod request;
 mod response;
+mod subscriptions;
 mod variables;
 
 pub use bigint::BigInt;
@@ -84,8 +86,10 @@ pub use extension::Apollo;
 pub use input::{Patch, ToBson, Trim, trim};
 pub use paginated::{Paginated, Pagination, paginated_id};
 pub use params::{Params, ParamsQuery, ResolverInfo};
+pub use pubsub::{PubSub, PubSubStream, channel_name};
 pub use request::GraphQLRequest;
 pub use response::execute;
+pub use subscriptions::Subscriptions;
 
 use async_graphql::{ObjectType, Schema, SchemaBuilder, SubscriptionType};
 
@@ -104,5 +108,7 @@ where
     Schema::build(query, mutation, subscription).extension(Apollo)
 }
 
+#[cfg(test)]
+mod subscriptions_tests;
 #[cfg(test)]
 mod tests;
