@@ -103,7 +103,7 @@ fn reports_nested_keys_in_order() {
             validator.number("lng", location.lng).required();
         });
     });
-    validator.list("branches", Some(branches.as_slice()), |validator, branch| {
+    validator.list("branches", Some(&branches), |validator, branch| {
         if validator.required("", branch.as_ref()) {
             validator.string("", *branch).required();
         }
@@ -112,15 +112,33 @@ fn reports_nested_keys_in_order() {
         validator.push("other", ValidationCode::error("There should be at least 1 branch for experiment"));
     }
     validator.list("other", Some(empty.as_slice()), |_, _| unreachable!());
+    validator.list("single", Some([&location]), |validator, location| {
+        validator.required("lng", location.lng.as_ref());
+    });
     let expected = [
         ("locationInput.location.lng", "required"),
         ("branches.1", "required"),
         ("branches.2", "required"),
         ("other", "Error: There should be at least 1 branch for experiment"),
+        ("single.0.lng", "required"),
     ];
     assert_eq!(errors(&validator), pairs(&expected));
     assert!(validator.has_error("other"));
     assert!(!validator.has_error("branches"));
+}
+
+/// A `blackbox` field: any object, or `notAnObject`.
+#[test]
+fn validates_objects_like_orionjs() {
+    let (object, list, null) = (json!({"a": 1}), json!([1]), json!(null));
+    let mut validator = Validator::new();
+    validator.object("object", Some(&object)).required();
+    validator.object("list", Some(&list));
+    validator.object("null", Some(&null)).required();
+    validator.object("optional", None);
+    validator.object("missing", None).required();
+    let expected = [("list", "notAnObject"), ("null", "required"), ("missing", "required")];
+    assert_eq!(errors(&validator), pairs(&expected));
 }
 
 #[test]

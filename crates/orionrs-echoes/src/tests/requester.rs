@@ -231,14 +231,14 @@ async fn makes_other_errors_internal() {
     let error = requester.request("users", &find("forbidden")).await.unwrap_err();
     assert_eq!(
         internal_message(error),
-        "Echoes request network error calling users/findUser: Client is not allowed to perform this action [users.read]"
+        "Echoes request error calling users/findUser: Client is not allowed to perform this action [users.read]"
     );
     let error = requester.request("users", &find("crash")).await.unwrap_err();
-    assert_eq!(internal_message(error), "Echoes request network error calling users/findUser: database is down");
+    assert_eq!(internal_message(error), "Echoes request error calling users/findUser: database is down");
 
     let wrong_key = self::requester(address, "wrong").await;
     let error = wrong_key.request("users", &find("1")).await.unwrap_err();
-    assert_eq!(internal_message(error), "Echoes request network error calling users/findUser: Echoes invalid signature");
+    assert_eq!(internal_message(error), "Echoes request error calling users/findUser: Echoes invalid signature");
 
     let error = requester.call::<Value>("billing", "getInvoice", json!({})).await.unwrap_err();
     assert_eq!(

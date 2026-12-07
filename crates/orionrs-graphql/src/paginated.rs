@@ -12,7 +12,7 @@ use orionrs_mongo::bson::{Document, doc};
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 
-use crate::BigInt;
+use crate::{BigInt, Patch};
 
 /// The params every paginated query has: `page` (default 1, at least 1) and `limit` (default
 /// 20, from 0 to 200; 0 is no limit), and with [`Pagination::sort`], `sortBy` and `sortType`.
@@ -106,6 +106,18 @@ impl Pagination {
         }
         params
     }
+
+    /// [`Pagination::params`] and the query's other params, which `patch` has as the request
+    /// sent them: `paginated_id(None, user_id, &pagination.params_with(Patch::new().set("filter",
+    /// &filter)))`.
+    #[must_use]
+    pub fn params_with(&self, patch: Patch) -> Map<String, Value> {
+        let mut params = self.params();
+        for (key, value) in patch.into_document() {
+            params.insert(key, value.into_relaxed_extjson());
+        }
+        params
+    }
 }
 
 /// The `_id` of a paginated result in Orionjs: `hashObject({modelName, userId, params})`.
@@ -196,5 +208,29 @@ impl<T: OutputType> Paginated<T> {
             })
             .await?;
         Ok(Some(items.iter().map(Some).collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_graphql::MaybeUndefined;
+    use serde_json::json;
+
+    use super::{Pagination, paginated_id};
+    use crate::{BigInt, Patch};
+
+    /// Params the request didn't send are left out; `null` ones stay.
+    #[test]
+    fn adds_the_params_the_request_sent() {
+        let pagination = Pagination::new(Some(BigInt(2)), None);
+        let patch = Patch::new()
+            .set("filter", &MaybeUndefined::Value(String::from("ana")))
+            .set("ids", &MaybeUndefined::<Vec<String>>::Null)
+            .set("weight", &MaybeUndefined::Value(2.0))
+            .set("tags", &MaybeUndefined::<Vec<String>>::Undefined);
+        let params = pagination.params_with(patch);
+        let expected = json!({"page": 2, "limit": 20, "filter": "ana", "ids": null, "weight": 2});
+        assert_eq!(serde_json::Value::Object(params.clone()), expected);
+        assert_eq!(paginated_id(None, None, &params), paginated_id(None, None, expected.as_object().unwrap()));
     }
 }

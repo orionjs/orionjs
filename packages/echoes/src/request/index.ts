@@ -51,15 +51,24 @@ export default async function request<TData = any, TParams = any>(
         }
       }
 
-      throw new Error(`${data.error}`)
+      throw new EchoesRemoteError(
+        `Echoes request error calling ${service}/${method}: ${data.error}`,
+      )
     }
 
     const response = deserialize(data.result)
     return response
   } catch (error) {
     const caught = error as any
-    if (caught.isOrionError || caught.isEchoesError) throw caught
+    if (caught.isOrionError || caught.isEchoesError || caught instanceof EchoesRemoteError)
+      throw caught
 
     throw new Error(`Echoes request network error calling ${service}/${method}: ${caught.message}`)
   }
 }
+
+/**
+ * An error the service answered that isn't a UserError or a ValidationError. It's not a
+ * network error: the service got the request.
+ */
+class EchoesRemoteError extends Error {}

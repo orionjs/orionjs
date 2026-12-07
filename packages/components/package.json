@@ -16,7 +16,7 @@
   },
   "peerDependencies": {
     "@orion-js/dogs": "5.0.1",
-    "@orion-js/echoes": "^5.0.0",
+    "@orion-js/echoes": "^5.0.1",
     "@orion-js/graphql": "5.0.0",
     "@orion-js/helpers": "5.0.0",
     "@orion-js/http": "5.0.0",
@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@orion-js/dogs": "5.0.1",
-    "@orion-js/echoes": "5.0.0",
+    "@orion-js/echoes": "5.0.1",
     "@orion-js/echoes-orion": "5.0.0",
     "@orion-js/graphql": "5.0.0",
     "@orion-js/helpers": "5.0.0",

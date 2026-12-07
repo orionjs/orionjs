@@ -5,6 +5,8 @@
 //! [`Validator`] only checks: cleaning (trimming strings, defaults) happens before, in the input
 //! types or the handler, as `@orion-js/schema` cleans before it validates.
 
+use serde_json::Value;
+
 use crate::error::{Error, ValidationCode};
 use crate::js::is_js_space;
 
@@ -124,6 +126,14 @@ impl Validator {
         NumberRule { key: self.full_key(key), validator: self, value, integer, required: false, min: None, max: None }
     }
 
+    /// An object of any shape (a `blackbox` in Orionjs): `notAnObject` when it's another JSON
+    /// value. `null` is missing.
+    pub fn object(&mut self, key: &str, value: Option<&Value>) -> TypeRule<'_> {
+        let value = value.filter(|value| !value.is_null());
+        let valid = value.is_none_or(Value::is_object);
+        TypeRule { key: self.full_key(key), validator: self, missing: value.is_none(), valid, code: codes::NOT_AN_OBJECT, required: false }
+    }
+
     /// Validates the fields of an object at `key`, when it's there and `key` has no error.
     /// `required` is a separate rule: call [`Validator::required`] before.
     pub fn nest<T: ?Sized>(&mut self, key: &str, value: Option<&T>, validate: impl FnOnce(&mut Self, &T)) {
@@ -139,13 +149,15 @@ impl Validator {
     /// Validates each item of a list at `key` (`items.0`, `items.1`), when it's there and `key`
     /// has no error. Inside, the item itself is the key `""`: `validator.required("", item)`
     /// reports `items.0`.
-    pub fn list<T>(&mut self, key: &str, items: Option<&[T]>, mut validate: impl FnMut(&mut Self, &T)) {
+    /// `items` is anything iterable: a `&Vec`, a slice, or `[&branch]` to check one item at its
+    /// own key (`branches.0`).
+    pub fn list<I: IntoIterator>(&mut self, key: &str, items: Option<I>, mut validate: impl FnMut(&mut Self, I::Item)) {
         let Some(items) = items else { return };
         if self.has_error(key) {
             return;
         }
         self.path.push(key.to_string());
-        for (index, item) in items.iter().enumerate() {
+        for (index, item) in items.into_iter().enumerate() {
             self.path.push(index.to_string());
             validate(self, item);
             self.path.pop();
@@ -262,6 +274,34 @@ impl<S: AsRef<str>> StringRule<'_, S> {
 impl<S: AsRef<str>> Drop for StringRule<'_, S> {
     fn drop(&mut self) {
         if let Some(code) = self.code() {
+            self.validator.add(std::mem::take(&mut self.key), code.into());
+        }
+    }
+}
+
+/// The rules of a value that must have a JS type. They run when it's dropped.
+#[derive(Debug)]
+pub struct TypeRule<'a> {
+    validator: &'a mut Validator,
+    key: String,
+    missing: bool,
+    valid: bool,
+    code: &'static str,
+    required: bool,
+}
+
+impl TypeRule<'_> {
+    /// `required` when missing or `null`.
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+}
+
+impl Drop for TypeRule<'_> {
+    fn drop(&mut self) {
+        let code = if self.missing { self.required.then_some(codes::REQUIRED) } else { (!self.valid).then_some(self.code) };
+        if let Some(code) = code {
             self.validator.add(std::mem::take(&mut self.key), code.into());
         }
     }

@@ -51,3 +51,32 @@ it('request does not mutate params before sending them over HTTP', async () => {
   expect(sentParams.order.website).toBeUndefined()
   expect(sentParams.order.items).toBeUndefined()
 })
+
+async function requestWith(makeRequest: () => Promise<any>) {
+  const previousRequests = config.requests
+  config.requests = {key: 'secret', makeRequest}
+  try {
+    return await request({method: 'findUser', service: 'https://users.example.com', params: {}})
+  } finally {
+    config.requests = previousRequests
+  }
+}
+
+it('request tells errors the service answered apart from network errors', async () => {
+  const answered = requestWith(async () => ({statusCode: 200, data: {error: 'database is down'}}))
+  await expect(answered).rejects.toThrow(
+    'Echoes request error calling https://users.example.com/findUser: database is down',
+  )
+
+  const unreachable = requestWith(async () => {
+    throw new Error('connect ECONNREFUSED')
+  })
+  await expect(unreachable).rejects.toThrow(
+    'Echoes request network error calling https://users.example.com/findUser: connect ECONNREFUSED',
+  )
+
+  const wrongStatus = requestWith(async () => ({statusCode: 500, data: {}}))
+  await expect(wrongStatus).rejects.toThrow(
+    'Echoes request network error calling https://users.example.com/findUser: Wrong status code 500',
+  )
+})

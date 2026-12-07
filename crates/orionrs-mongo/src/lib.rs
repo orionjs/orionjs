@@ -102,9 +102,11 @@ pub fn typed_id(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::now_v7())
 }
 
+mod errors;
 mod id;
 mod indexes;
 
+pub use errors::{MongoResultExt, orion_error};
 pub use id::{Id, IdPrefix};
 pub use indexes::ensure_indexes;
 
@@ -141,9 +143,48 @@ pub fn js_number(value: f64) -> bson::Bson {
     bson::Bson::Double(value)
 }
 
+/// `document` without its `undefined` properties, nested ones too; in arrays they are `null`.
+/// What an Orionjs collection writes for a JS object (its schema leaves `undefined` out),
+/// where the Rust driver would write `undefined`, a deprecated BSON type. For params that came
+/// from JS raw, before writing them.
+pub fn remove_undefined(document: &mut bson::Document) {
+    *document = std::mem::take(document)
+        .into_iter()
+        .filter(|(_, value)| *value != bson::Bson::Undefined)
+        .map(|(key, mut value)| {
+            remove_nested_undefined(&mut value);
+            (key, value)
+        })
+        .collect();
+}
+
+fn remove_nested_undefined(value: &mut bson::Bson) {
+    match value {
+        bson::Bson::Document(document) => remove_undefined(document),
+        bson::Bson::Array(items) => {
+            for item in items {
+                if *item == bson::Bson::Undefined {
+                    *item = bson::Bson::Null;
+                } else {
+                    remove_nested_undefined(item);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_undefined_like_orionjs_collections() {
+        use bson::{Bson, doc};
+        let mut document = doc! {"a": Bson::Undefined, "b": null, "c": {"d": Bson::Undefined, "e": 1}, "f": [Bson::Undefined, {"g": Bson::Undefined}]};
+        remove_undefined(&mut document);
+        assert_eq!(document, doc! {"b": null, "c": {"e": 1}, "f": [null, {}]});
+    }
 
     #[test]
     fn typed_ids_match_orionjs() {
