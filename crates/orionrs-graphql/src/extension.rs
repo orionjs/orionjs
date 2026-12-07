@@ -7,7 +7,6 @@
 //! - a mutation stops at the first root field that fails without a `null`;
 //! - an argument set to a variable the request doesn't send is left out, not `null`
 //!   ([`crate::variables`]);
-//! - a root field selected more than once runs once ([`crate::root_fields`]);
 //! - an error of a field has the field's `path`, also in dynamic schemas (whose resolvers'
 //!   errors `async-graphql` leaves without one).
 
@@ -20,7 +19,6 @@ use async_graphql::extensions::{
 use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition, OperationType};
 use async_graphql::{PathSegment, QueryPathNode, QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
 
-use crate::root_fields::merge_root_fields;
 use crate::variables::remove_missing_variables;
 
 /// The extension [`crate::schema`] adds. Add it yourself with
@@ -87,7 +85,6 @@ impl Extension for ApolloExtension {
             state.missing_variables = get_missing_variables(operation, variables);
         }
         remove_missing_variables(&mut document, state.operation_name.as_deref(), variables);
-        merge_root_fields(&mut document);
         Ok(document)
     }
 

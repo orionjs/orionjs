@@ -77,7 +77,6 @@ mod params;
 mod pubsub;
 mod request;
 mod response;
-mod root_fields;
 mod subscriptions;
 mod variables;
 
@@ -110,7 +109,7 @@ where
 }
 
 #[cfg(test)]
-mod root_fields_tests;
+mod error_path_tests;
 #[cfg(test)]
 mod subscriptions_tests;
 #[cfg(test)]

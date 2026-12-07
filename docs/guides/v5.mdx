@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.7`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.8`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -464,9 +464,6 @@ App::new().routes(Router::new().route("/graphql", get(graphql).post(graphql)).wi
   above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
   resolvers to match that behavior. Errors have the `path` of their field, also in dynamic schemas
   (`async_graphql::dynamic`, with `.extension(orionrs_graphql::Apollo)`).
-- **Repeated fields:** a root field selected more than once with the same alias and arguments
-  (directly and in a fragment, say) runs once, like in graphql-js, so a mutation selected twice
-  doesn't run twice. `async-graphql` alone would run it once per selection.
 - **Requests:** CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status
   codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for missing variables
   or variables of the wrong type. `orionrs-graphql` needs Rust 1.89, like `async-graphql`. Like
