@@ -201,7 +201,8 @@ async fn rethrows_user_and_validation_errors() {
     let error = requester.request("users", &find(None)).await.unwrap_err();
     let Error::Validation { errors, labels } = &error else { panic!("expected a validation error, got {error:?}") };
     let pairs = |entries: &[(&str, &str)]| entries.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect::<Vec<_>>();
-    assert_eq!(*errors, pairs(&[("userId", "required"), ("name", "notString")]));
+    let codes: Vec<(String, String)> = errors.iter().map(|(key, code)| (key.clone(), code.to_string())).collect();
+    assert_eq!(codes, pairs(&[("userId", "required"), ("name", "notString")]));
     assert_eq!(*labels, pairs(&[("userId", "User"), ("name", "Name")]));
     // Propagated with `?`, it answers this service's caller like the remote one did.
     assert_eq!(

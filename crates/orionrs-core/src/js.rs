@@ -26,6 +26,65 @@ pub fn number_to_string(value: f64) -> String {
     }
 }
 
+/// The white space `trim()` and `Number()` remove.
+fn is_js_space(character: char) -> bool {
+    matches!(character, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+}
+
+/// `string.trim()`.
+pub fn trim(value: &str) -> &str {
+    value.trim_matches(is_js_space)
+}
+
+/// `Number(string)`: decimal (with `Infinity`), `0x`, `0o` and `0b` literals; `NaN` otherwise.
+pub fn string_to_number(value: &str) -> f64 {
+    let value = trim(value);
+    if value.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = value.strip_prefix(prefix) {
+            return parse_radix(digits, radix);
+        }
+    }
+    let (negative, unsigned) = match value.as_bytes()[0] {
+        b'-' => (true, &value[1..]),
+        b'+' => (false, &value[1..]),
+        _ => (false, value),
+    };
+    let parsed = if unsigned == "Infinity" {
+        f64::INFINITY
+    } else if is_decimal_literal(unsigned) {
+        unsigned.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        return f64::NAN;
+    };
+    if negative { -parsed } else { parsed }
+}
+
+fn parse_radix(digits: &str, radix: u32) -> f64 {
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    digits.chars().try_fold(0.0, |total, digit| Some(total * f64::from(radix) + f64::from(digit.to_digit(radix)?))).unwrap_or(f64::NAN)
+}
+
+/// `1`, `1.`, `.5`, `1.5e-3`: what `StrUnsignedDecimalLiteral` accepts besides `Infinity`.
+fn is_decimal_literal(value: &str) -> bool {
+    let (mantissa, exponent) = match value.find(['e', 'E']) {
+        Some(index) => (&value[..index], Some(&value[index + 1..])),
+        None => (value, None),
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let valid_mantissa = digits(integer) && digits(fraction) && !(integer.is_empty() && fraction.is_empty());
+    let valid_exponent = exponent.is_none_or(|exponent| {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        !exponent.is_empty() && digits(exponent)
+    });
+    valid_mantissa && valid_exponent
+}
+
 /// `hashObject` of `@orion-js/helpers`: the sha256 (hex) of a string that lists object keys in
 /// order with the hashes of their values. `null` is also JS' `undefined`, and a date is its
 /// ISO string (as dates are in JSON).

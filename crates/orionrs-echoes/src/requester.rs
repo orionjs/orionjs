@@ -13,7 +13,7 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use orionrs_core::{Error, ResultExt};
+use orionrs_core::{Error, ResultExt, ValidationCode};
 use orionrs_pulse::bson::{self, Bson, DateTime};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -316,13 +316,29 @@ fn entries(value: Option<&Value>) -> Vec<(String, String)> {
     object.iter().map(|(key, value)| (key.clone(), text(Some(value)))).collect()
 }
 
+/// Validation errors keep what the service sent: a code, or another value a JS validator
+/// returned.
+fn codes(value: Option<&Value>) -> Vec<(String, ValidationCode)> {
+    let Some(Value::Object(object)) = value else { return Vec::new() };
+    object
+        .iter()
+        .map(|(key, value)| {
+            let code = match value {
+                Value::String(code) => ValidationCode::new(code.clone()),
+                value => ValidationCode::with_value(text(Some(value)), value.clone()),
+            };
+            (key.clone(), code)
+        })
+        .collect()
+}
+
 /// The JS client rethrows `UserError` and `ValidationError` answers (with their info) and turns
 /// every other error into a plain `Error` with its message.
 fn remote_error(data: &Value) -> Error {
     let info = data.get("errorInfo").filter(|info| is_truthy(Some(info)));
     if let Some(info) = info {
         if is_truthy(data.get("isValidationError")) {
-            return Error::validation_with_labels(entries(info.get("validationErrors")), entries(info.get("labels")));
+            return Error::validation_with_labels(codes(info.get("validationErrors")), entries(info.get("labels")));
         }
         if is_truthy(data.get("isUserError")) {
             let (code, message) = (text(info.get("error")), text(info.get("message")));

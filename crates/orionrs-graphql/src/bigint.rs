@@ -1,7 +1,7 @@
 //! The `BigInt` scalar of `@orion-js/graphql`, the GraphQL type of `integer` fields.
 
 use async_graphql::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
-use orionrs_core::js::number_to_string;
+use orionrs_core::js::{number_to_string, string_to_number};
 
 /// The largest integer a JS number holds exactly, `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -33,7 +33,7 @@ impl ScalarType for BigInt {
                     "BigInt cannot represent non 53-bit signed integer value: (empty string)",
                 ));
             }
-            Value::String(text) => (parse_js_number(text), text.clone()),
+            Value::String(text) => (string_to_number(text), text.clone()),
             Value::Number(number) => {
                 let number = number.as_f64().unwrap_or(f64::NAN);
                 (number, number_to_string(number))
@@ -55,31 +55,6 @@ impl ScalarType for BigInt {
     fn to_value(&self) -> Value {
         Value::from(self.0)
     }
-}
-
-/// `Number(text)` in JS: decimal, `0x`/`0o`/`0b` and `Infinity` after trimming whitespace,
-/// `0` for blank text and `NaN` for anything else.
-fn parse_js_number(text: &str) -> f64 {
-    let text = text.trim_matches(|character: char| character.is_whitespace() || character == '\u{feff}');
-    if text.is_empty() {
-        return 0.0;
-    }
-    match text {
-        "Infinity" | "+Infinity" => return f64::INFINITY,
-        "-Infinity" => return f64::NEG_INFINITY,
-        _ => {}
-    }
-    for (prefixes, radix) in [(["0x", "0X"], 16), (["0o", "0O"], 8), (["0b", "0B"], 2)] {
-        if let Some(digits) = prefixes.iter().find_map(|prefix| text.strip_prefix(prefix)) {
-            #[expect(clippy::cast_precision_loss, reason = "JS numbers are doubles too")]
-            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |value| value as f64);
-        }
-    }
-    // Rust also reads `inf` and `nan`, which JS doesn't.
-    if !text.chars().all(|character| character.is_ascii_digit() || "+-.eE".contains(character)) {
-        return f64::NAN;
-    }
-    text.parse().unwrap_or(f64::NAN)
 }
 
 #[cfg(test)]

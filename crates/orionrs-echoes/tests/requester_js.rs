@@ -70,7 +70,7 @@ async fn calls_a_js_service() {
     ));
     let error = fail("validation").await.unwrap_err();
     let Error::Validation { errors, labels } = &error else { panic!("expected a validation error, got {error:?}") };
-    assert_eq!(*errors, vec![("userId".to_string(), "required".to_string())]);
+    assert_eq!(*errors, vec![("userId".to_string(), "required".into())]);
     assert_eq!(*labels, vec![("userId".to_string(), "User".to_string())]);
     assert_eq!(
         internal_message(fail("permissions").await.unwrap_err()),
