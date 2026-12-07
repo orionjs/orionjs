@@ -253,8 +253,27 @@ async fn makes_other_errors_internal() {
     let error = requester.call::<u32>("users", "maybeName", json!({"name": "Ada"})).await.unwrap_err();
     assert!(internal_message(error).starts_with("Invalid answer of users/maybeName: "));
 
-    let error = Echoes::new().requester().call::<Value>("users", "greet", json!({})).await.unwrap_err();
-    assert_eq!(internal_message(error), "You must start echoes to make requests");
+    let error = Echoes::new().password("test-secret").requester().call::<Value>("users", "greet", json!({})).await.unwrap_err();
+    assert_eq!(
+        internal_message(error),
+        "Echoes request network error calling users/greet: No URL found in echoes config for service users"
+    );
+}
+
+#[tokio::test]
+async fn calls_before_echoes_start_with_what_was_set_after_taking_the_requester() {
+    let (address, _) = serve().await;
+    let echoes = Echoes::new();
+    let requester = echoes.requester();
+    let echoes = echoes.password("test-secret").service("users", format!("http://{address}/echoes-services"));
+
+    let found: Value = requester.call("users", "findUser", json!({"userId": "1"})).await.unwrap();
+    assert_eq!(found, json!({"ok": true}));
+
+    let echoes = echoes.password("wrong");
+    let error = requester.call::<Value>("users", "findUser", json!({"userId": "1"})).await.unwrap_err();
+    assert_eq!(internal_message(error), "Echoes request error calling users/findUser: Echoes invalid signature");
+    drop(echoes);
 }
 
 #[tokio::test]

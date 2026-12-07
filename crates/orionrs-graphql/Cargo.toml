@@ -26,7 +26,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-orionrs = { path = "../orionrs", version = "5.1.3" }
+orionrs = { path = "../orionrs", version = "5.1.4" }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tower.workspace = true
 

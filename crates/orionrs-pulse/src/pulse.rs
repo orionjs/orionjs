@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
 use mongodb::bson::{self, Bson, DateTime, Document, doc};
-use mongodb::options::{ClientOptions, ReturnDocument};
+use mongodb::options::{ClientOptions, ReturnDocument, Tls};
 use mongodb::{Client, Database};
 use serde::Serialize;
 use tokio::sync::{Notify, OnceCell};
@@ -126,8 +126,9 @@ impl std::fmt::Debug for Pulse {
 async fn open(source: Source) -> Result<(Client, Database)> {
     match source {
         Source::Database(database) => Ok((database.client().clone(), database)),
-        Source::Url { url, database_name, max_pool_size, max_idle_time } => {
+        Source::Url { url, database_name, max_pool_size, max_idle_time, tls_ca_file } => {
             let mut options = ClientOptions::parse(&url).await?;
+            trust_ca_file(&mut options, tls_ca_file);
             options.app_name = Some("orionrs-pulse".to_string());
             options.max_pool_size = Some(max_pool_size);
             options.min_pool_size = Some(0);
@@ -141,6 +142,15 @@ async fn open(source: Source) -> Result<(Client, Database)> {
             let database = client.database(&name);
             Ok((client, database))
         }
+    }
+}
+
+/// The CA file of a TLS connection that doesn't set its own.
+fn trust_ca_file(options: &mut ClientOptions, ca_file: Option<std::path::PathBuf>) {
+    if let Some(Tls::Enabled(tls)) = &mut options.tls
+        && tls.ca_file_path.is_none()
+    {
+        tls.ca_file_path = ca_file;
     }
 }
 
@@ -394,5 +404,27 @@ impl Subscription {
         }
         self.inner.state().discovery_refresh_at = 0;
         self.inner.wake_coordinator();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mongodb::options::{ClientOptions, Tls};
+
+    use super::trust_ca_file;
+
+    #[tokio::test]
+    async fn trusts_the_ca_file_on_tls_urls_without_their_own() {
+        let ca_file = async |url: &str| {
+            let mut options = ClientOptions::parse(url).await.unwrap();
+            trust_ca_file(&mut options, Some("/etc/ca.pem".into()));
+            match options.tls {
+                Some(Tls::Enabled(tls)) => tls.ca_file_path,
+                _ => None,
+            }
+        };
+        assert_eq!(ca_file("mongodb://localhost:3003/db?tls=true").await, Some("/etc/ca.pem".into()));
+        assert_eq!(ca_file("mongodb://localhost:3003/db?tls=true&tlsCAFile=/own.pem").await, Some("/own.pem".into()));
+        assert_eq!(ca_file("mongodb://localhost:3003/db").await, None);
     }
 }

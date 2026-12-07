@@ -197,7 +197,15 @@ async fn failing_events_retry_until_max_tries() {
         assert_eq!(error.to_string(), "boom");
         OnError::Retry(Duration::ZERO)
     });
-    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(fail);
+    let reached = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reached_jobs = reached.clone();
+    let jobs = Jobs::new(db.clone())
+        .with_config(fast_config())
+        .job(fail)
+        .on_max_tries_reached(move |job| {
+            reached_jobs.lock().unwrap().push((job.name, job.tries));
+            async { Err(Error::internal("the alert failed")) }
+        });
     let scheduler = jobs.scheduler();
 
     let handle = jobs.start(None);
@@ -210,6 +218,7 @@ async fn failing_events_retry_until_max_tries() {
     handle.stop().await;
 
     assert_eq!(runs.load(Ordering::SeqCst), 3);
+    assert_eq!(*reached.lock().unwrap(), vec![("fail".to_string(), 4)]);
     let record = find_one(&records(&db), by_name("fail")).await.unwrap();
     assert_eq!(record.get_str("status").unwrap(), "maxTriesReached");
     assert_eq!(record.get_i32("tries").unwrap(), 4);

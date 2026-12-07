@@ -116,7 +116,12 @@ async fn handle_max_tries_reached(shared: &Shared, record: &JobToRun) {
     );
     let retention = shared.config.max_tries_reached_retention;
     match shared.repo.mark_max_tries_reached(record, retention).await {
-        Ok(true) => {}
+        Ok(true) => {
+            let Some(on_max_tries_reached) = &shared.on_max_tries_reached else { return };
+            if let Err(error) = on_max_tries_reached(record.clone()).await {
+                tracing::error!(%error, "Error in onMaxTriesReached callback for job \"{}\"", record.name);
+            }
+        }
         Ok(false) => tracing::warn!(
             "Could not mark job \"{}\" because its lock is no longer owned",
             record.name

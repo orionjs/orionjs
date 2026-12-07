@@ -1,6 +1,7 @@
 //! Connection and subscription options, with the same defaults and validation as JS Pulse.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,13 @@ pub type ErrorHandler = Arc<dyn Fn(&PulseError) + Send + Sync>;
 
 pub(crate) enum Source {
     Database(Database),
-    Url { url: String, database_name: Option<String>, max_pool_size: u32, max_idle_time: Duration },
+    Url {
+        url: String,
+        database_name: Option<String>,
+        max_pool_size: u32,
+        max_idle_time: Duration,
+        tls_ca_file: Option<PathBuf>,
+    },
 }
 
 /// How to connect. Replicas of the same service share a `consumer_group`.
@@ -52,13 +59,16 @@ impl ConnectOptions {
     }
 
     /// Opens its own client, like JS Pulse: at most one pooled connection by default.
-    /// The database comes from the URL unless [`ConnectOptions::database_name`] is set.
+    /// The database comes from the URL unless [`ConnectOptions::database_name`] is set. A
+    /// TLS URL without `tlsCAFile` trusts the CA file in `MONGO_TLS_CA_FILE`, like
+    /// `orionrs_mongo::client_options` (see [`ConnectOptions::tls_ca_file`]).
     pub fn from_url(url: impl Into<String>, consumer_group: impl Into<String>) -> Self {
         let source = Source::Url {
             url: url.into(),
             database_name: None,
             max_pool_size: 1,
             max_idle_time: Duration::from_secs(30),
+            tls_ca_file: std::env::var("MONGO_TLS_CA_FILE").ok().filter(|path| !path.is_empty()).map(PathBuf::from),
         };
         Self::with_source(source, consumer_group.into())
     }
@@ -95,6 +105,17 @@ impl ConnectOptions {
     }
 
     /// Only for [`ConnectOptions::from_url`]. Defaults to 30 seconds.
+    /// The CA file a TLS URL without `tlsCAFile` trusts, for a cluster with a private CA (what
+    /// `NODE_EXTRA_CA_CERTS` does in Node). Defaults to `MONGO_TLS_CA_FILE`; with the CA in the
+    /// Orionjs env file, pass `env.get("mongo_tls_ca_file", "MONGO_TLS_CA_FILE")`. Only for
+    /// [`ConnectOptions::from_url`].
+    pub fn tls_ca_file(mut self, path: impl Into<PathBuf>) -> Self {
+        if let Source::Url { tls_ca_file, .. } = &mut self.source {
+            *tls_ca_file = Some(path.into());
+        }
+        self
+    }
+
     pub fn max_idle_time(mut self, time: Duration) -> Self {
         if let Source::Url { max_idle_time, .. } = &mut self.source {
             *max_idle_time = time;

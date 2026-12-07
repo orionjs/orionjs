@@ -2,7 +2,7 @@
 //! the service called can't tell a Rust caller from a JS one.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
@@ -28,28 +28,40 @@ const RETRY_DELAY: Duration = Duration::from_millis(200);
 
 type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
-struct RequestsConfig {
-    http: HttpClient,
-    signature: String,
+/// What the requesters of one [`crate::Echoes`] share: [`crate::Echoes::password`] and
+/// [`crate::Echoes::service`] write it, so it doesn't matter when the requester was taken.
+#[derive(Default)]
+struct Shared {
+    settings: RwLock<Settings>,
+    http: Mutex<Option<HttpClient>>,
+}
+
+#[derive(Default)]
+struct Settings {
+    password: Option<String>,
+    /// Derived from the password on the first request, or when echoes starts.
+    signature: Option<String>,
     services: BTreeMap<String, String>,
 }
 
-impl RequestsConfig {
+impl Settings {
     /// `getServiceURL`: a service starting with `http` is the URL itself.
-    fn url<'a>(&'a self, service: &'a str) -> Result<&'a str, Error> {
+    fn url(&self, service: &str) -> Result<String, Error> {
         if service.starts_with("http") {
-            return Ok(service);
+            return Ok(service.to_string());
         }
         self.services
             .get(service)
-            .map(String::as_str)
             .filter(|url| !url.is_empty())
+            .cloned()
             .ok_or_else(|| Error::internal(format!("No URL found in echoes config for service {service}")))
     }
 }
 
 /// Calls the request echoes of other services (`request()` in JS), Orionjs or orionrs. Cheap to
-/// clone; works once echoes started, with the password and services of [`crate::Echoes`].
+/// clone. It uses the password and services of the [`crate::Echoes`] it came from, and works
+/// right away: before the app runs (to load something at boot) or without starting echoes at
+/// all, in a service that only calls others.
 ///
 /// A remote `UserError` or `ValidationError` comes back as [`Error::User`] or
 /// [`Error::Validation`], so a handler that returns it with `?` answers its own caller like
@@ -78,7 +90,6 @@ impl RequestsConfig {
 ///
 /// let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
 /// let requester = echoes.requester();
-/// let (_router, _handle) = echoes.start(None).await?;
 ///
 /// let user = requester.request("users", &GetUser { user_id: "1".into() }).await?;
 /// let count: u64 = requester
@@ -91,7 +102,7 @@ impl RequestsConfig {
 /// ```
 #[derive(Clone, Default)]
 pub struct Requester {
-    config: Arc<OnceLock<RequestsConfig>>,
+    shared: Arc<Shared>,
     retries: u32,
     timeout: Option<Duration>,
 }
@@ -118,16 +129,43 @@ enum Failure {
 }
 
 impl Requester {
-    pub(crate) fn set(&self, signature: String, services: BTreeMap<String, String>) -> Result<(), Error> {
+    pub(crate) fn set_password(&self, password: String) {
+        let mut settings = self.shared.settings.write().unwrap_or_else(PoisonError::into_inner);
+        settings.password = Some(password);
+        settings.signature = None;
+    }
+
+    pub(crate) fn add_service(&self, name: String, url: String) {
+        let mut settings = self.shared.settings.write().unwrap_or_else(PoisonError::into_inner);
+        settings.services.insert(name, url);
+    }
+
+    /// The signature of the password, the default one (`echoes_password`) when none was set.
+    pub(crate) fn signature(&self) -> String {
+        let mut settings = self.shared.settings.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(signature) = &settings.signature {
+            return signature.clone();
+        }
+        let password = settings.password.clone().unwrap_or_else(crate::default_password);
+        let signature = crate::requests::get_signature(&password);
+        settings.signature = Some(signature.clone());
+        signature
+    }
+
+    fn http(&self) -> Result<HttpClient, Error> {
+        let mut http = self.shared.http.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = &*http {
+            return Ok(client.clone());
+        }
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(crypto_provider())
             .internal()?
             .https_or_http()
             .enable_http1()
             .build();
-        let http = Client::builder(TokioExecutor::new()).build(connector);
-        let _ = self.config.set(RequestsConfig { http, signature, services });
-        Ok(())
+        let client = Client::builder(TokioExecutor::new()).build(connector);
+        *http = Some(client.clone());
+        Ok(client)
     }
 
     /// Retries of a failed HTTP call (a network error, a non-2xx status or a timeout), 200 ms
@@ -161,7 +199,6 @@ impl Requester {
         method: &str,
         params: impl Serialize,
     ) -> Result<T, Error> {
-        let config = self.config.get().ok_or_else(|| Error::internal("You must start echoes to make requests"))?;
         let params = bson::to_bson(&params)
             .map_err(|error| Error::internal(format!("Unable to serialize the params of {method}: {error}")))?;
         let body = json!({
@@ -171,9 +208,9 @@ impl Requester {
                 "serializedParams": js::serialize(&params),
                 "date": js::to_iso_string(DateTime::now().timestamp_millis()),
             },
-            "signature": config.signature,
+            "signature": self.signature(),
         });
-        let result = self.answer(config, service, &body).await.map_err(|failure| match failure {
+        let result = self.answer(service, &body).await.map_err(|failure| match failure {
             Failure::Network(message) => Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}")),
             Failure::Remote(Error::Internal(message)) => Error::Internal(format!("Echoes request error calling {service}/{method}: {message}")),
             Failure::Remote(error) => error,
@@ -182,9 +219,11 @@ impl Requester {
     }
 
     /// The result, or why there is none. `call` adds the JS prefixes.
-    async fn answer(&self, config: &RequestsConfig, service: &str, body: &Value) -> Result<Bson, Failure> {
-        let url = config.url(service).map_err(|error| Failure::Network(error.message()))?;
-        let (status, data) = self.post(config, url, body).await.map_err(Failure::Network)?;
+    async fn answer(&self, service: &str, body: &Value) -> Result<Bson, Failure> {
+        let url = self.shared.settings.read().unwrap_or_else(PoisonError::into_inner).url(service);
+        let url = url.map_err(|error| Failure::Network(error.message()))?;
+        let http = self.http().map_err(|error| Failure::Network(error.message()))?;
+        let (status, data) = self.post(&http, &url, body).await.map_err(Failure::Network)?;
         if status != 200 {
             return Err(Failure::Network(format!("Wrong status code {status}")));
         }
@@ -200,11 +239,11 @@ impl Requester {
         parsed.map_err(|()| Failure::Network("Error deserializing echo message".to_string()))
     }
 
-    async fn post(&self, config: &RequestsConfig, url: &str, body: &Value) -> Result<(u16, Value), String> {
+    async fn post(&self, http: &HttpClient, url: &str, body: &Value) -> Result<(u16, Value), String> {
         let body = Bytes::from(body.to_string());
         let mut retries = self.retries;
         loop {
-            match self.post_once(config, url, &body).await {
+            match self.post_once(http, url, &body).await {
                 Err(_) if retries > 0 => {
                     retries -= 1;
                     tokio::time::sleep(RETRY_DELAY).await;
@@ -215,10 +254,10 @@ impl Requester {
     }
 
     /// One attempt, following redirects with the same body like the JS client.
-    async fn post_once(&self, config: &RequestsConfig, url: &str, body: &Bytes) -> Result<(u16, Value), String> {
+    async fn post_once(&self, http: &HttpClient, url: &str, body: &Bytes) -> Result<(u16, Value), String> {
         let mut target: Uri = url.parse().map_err(|_| format!("Invalid URL: {url}"))?;
         for _ in 0..=MAX_REDIRECTS {
-            match self.send(config, &target, body.clone()).await? {
+            match self.send(http, &target, body.clone()).await? {
                 Hop::Answer(status, data) => return Ok((status, data)),
                 Hop::Redirect(location) => target = redirect_uri(&target, &location)?,
             }
@@ -226,14 +265,14 @@ impl Requester {
         Err("Echoes request exceeded the redirect limit".to_string())
     }
 
-    async fn send(&self, config: &RequestsConfig, uri: &Uri, body: Bytes) -> Result<Hop, String> {
+    async fn send(&self, http: &HttpClient, uri: &Uri, body: Bytes) -> Result<Hop, String> {
         let exchange = async {
             let request = Request::post(uri.clone())
                 .header(USER_AGENT, "Orionjs-Echoes/1.1")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Full::new(body))
                 .map_err(|error| error.to_string())?;
-            let response = config.http.request(request).await.map_err(|error| describe(&error))?;
+            let response = http.request(request).await.map_err(|error| describe(&error))?;
             let status = response.status();
             if status.is_redirection()
                 && let Some(location) = response.headers().get(LOCATION)
