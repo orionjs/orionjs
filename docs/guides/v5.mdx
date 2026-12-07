@@ -1,56 +1,37 @@
 ---
 title: 'Orion v5'
-description: 'Rust becomes the host: move routes, jobs and echoes to Rust one at a time'
+description: 'Build Orion v5 services in Rust with orionrs, with an optional Orionjs Node worker for unported code'
 ---
 
-In v5 a Rust binary can be the process that runs your app. It owns the public port, claims the
-jobs, and consumes the events. Routes, jobs, and echoes declared in Rust run in Rust; everything
-else goes to your Orionjs app, which runs as a worker behind a private unix socket. Move a
-controller to Rust and it stops reaching Node, with no other change.
+Orion v5 apps are written in Rust with the `orionrs` crates. The Rust binary is the process that
+runs your service: it owns the HTTP port, runs the job scheduler, and consumes Pulse events.
+
+If you are migrating an existing Orionjs (Node) app, the Rust host can run it as a worker behind a
+private unix socket. Routes, jobs, and echoes written in Rust run in Rust, and anything you have not
+ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ```
             ┌──────────────── Rust host (orionrs) ───────────────┐
  HTTP  ───► │ Rust routes        → handled here                  │
-            │ everything else    → proxied to Node ───────────┐  │
+            │ unported routes    → proxied to Node ───────────┐  │
  Mongo ◄──► │ job scheduler      → Rust jobs here, JS jobs ───┤  │
  Pulse ◄──► │ event consumer     → Rust echoes here, JS ones ─┤  │
             └─────────────────────────────────────────────────┼──┘
                                                               ▼
-                                        Orionjs app (Node), unix socket
+                                     Orionjs worker (Node, optional)
+                                             private unix socket
 ```
 
-Without the host, v5 apps run like v4 apps. The host is opt-in.
-
 <Note>
-  Upgrading an existing v4 project? See [Upgrading to v5](/guides/upgrading-to-v5). If you want to
-  keep Node or Bun as the host and call Rust functions for CPU-heavy work instead, see
-  [Rust Libraries](/guides/rust).
+  Migrating an existing v4 app? See [Running an Orionjs Node worker](#running-an-orionjs-node-worker)
+  below and [Upgrading to v5](/guides/upgrading-to-v5). If you want to keep Node or Bun as the host
+  and call Rust functions for CPU-heavy work instead, see [Rust Libraries](/guides/rust).
 </Note>
 
-## Breaking changes
+## The orionrs crates
 
-- **Echoes: Kafka was removed.** [Pulse](/overview/other-modules/pulse/introduction) is the only
-  event transport, configured as before in `events.pulse`:
-
-  ```ts
-  await startService({
-    echoes,
-    requests: {key: env.echoes_password, services},
-    events: {pulse: {connectionString: env.mongo_url, consumerGroup: 'my-service'}},
-  })
-  ```
-
-  Top-level `client`, `producer`, and `consumer`, `events.kafka`, `events.consumeFrom`,
-  `events.publishTo`, and `onMessage` are gone, and `publish()` no longer takes `acks` / `timeout`.
-  Request echoes (`/echoes-services`) keep the same wire format, so v4 and v5 services can call
-  each other.
-
-Everything else is compatible with v4: same collections, same job and event protocols. v4 workers
-and v5 hosts can share jobs and Pulse consumer groups during a rolling deploy.
-
-## The Rust host
-
-All crates are version 5, target Rust edition 2024 (Rust `1.88+`), and live in
+All crates are version 5 (currently `5.1.3`), target Rust edition 2024 (Rust `1.88+`;
+`orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
 | Crate | What it does |
@@ -67,10 +48,12 @@ All crates are version 5, target Rust edition 2024 (Rust `1.88+`), and live in
 The host is built on [tokio](https://tokio.rs) (the async runtime), [tower](https://docs.rs/tower)
 (middleware), and [axum](https://docs.rs/axum) (the web framework).
 
-Add a `server/` crate next to your app:
+## Starting a service
+
+Create a binary crate with `orionrs`, `serde`, and `tokio`:
 
 ```toml
-# server/Cargo.toml
+# Cargo.toml
 [package]
 name = "my-app-server"
 version = "0.1.0"
@@ -84,47 +67,33 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```rust
-// server/src/main.rs
+// src/main.rs
 use orionrs::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     App::new()
         .routes(Router::new().route("/hello", get(|| async { "Hello from Rust" })))
-        .node(Node::command("node build/index.js"))
         .run()
         .await?;
     Ok(())
 }
 ```
 
-Run it from the app's folder with the same env vars as the app (`ORION_ENV_FILE_PATH`,
-`ORION_ENV_SECRET_KEY`). It listens on `http_port` / `PORT` (default `3000`) and starts the app with
-`ORION_HOST=rust`, a private unix socket (`ORION_HOST_SOCKET`), and a per-process secret token
-(`ORION_HOST_TOKEN`). The app keeps running its own jobs and event consumers until you give the host
-`.jobs(...)` or `.echoes(...)` (with `.pulse(...)`); from then on the host runs them.
+Run it with `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. The host listens on `http_port` /
+`PORT` (default `3000`). On `SIGTERM` or `SIGINT`, it stops taking new requests, jobs, and events,
+and waits for what is running to finish before exiting.
 
-In development, override the worker command with `ORION_NODE_COMMAND` so the host runs `orion dev`
-instead of the built bundle:
+If you are pairing the binary with an existing Orionjs app, put this crate in a `server/` folder
+next to the app and attach the worker with `.node(...)` (see
+[Running an Orionjs Node worker](#running-an-orionjs-node-worker)).
 
-```bash
-ORION_NODE_COMMAND="bunx orion dev" cargo run --manifest-path server/Cargo.toml
-```
+## Routes
 
-`orion dev` restarts the worker on every change; the host keeps the port open and requests wait
-until the worker is back.
-
-On `SIGTERM` or `SIGINT`, the host stops taking new requests, jobs, and events, waits for what is
-running (in Rust and in Node), and then stops the worker's process group (`SIGTERM`, then `SIGKILL`
-after 10 seconds). If the worker exits by itself, the host exits with an error so your orchestrator
-restarts both.
-
-### Routes
-
-Rust routes are plain [axum](https://docs.rs/axum) routes. Unmatched paths—and unmatched HTTP
-methods on a path handled by Rust—are forwarded to the Orionjs app, so you can move `GET /items` to
-Rust while `POST /items` stays in JS. WebSocket upgrades (`Connection: upgrade`) are forwarded too,
-and the host tunnels the connection both ways.
+Routes are plain [axum](https://docs.rs/axum) routes passed to `App::routes(...)`. Paths match
+exactly, with their case and trailing slash: `/items/` and `/Items` don't run `/items`. Unmatched
+requests return axum's `404`, unless you configure a [fallback](#fallback) or a
+[Node worker](#running-an-orionjs-node-worker).
 
 The prelude's `Json`, `Path`, and `Query` are axum's extractors with Orionjs errors: a body, path,
 or query string that doesn't match its type answers `400` with a `UserError` (`invalidJson`,
@@ -133,9 +102,9 @@ rejection. `QsQuery` reads query strings the way Express does by default (the `q
 `filter[status]=active`, `ids[]=1&ids[]=2`, and `ids=1&ids=2`. `Json` and errors answer
 `application/json; charset=utf-8`, like `res.json()`.
 
-Errors answer with the same JSON shape as `@orion-js/http`, so clients can't tell where a route
-runs. Every error says what the client sees: other errors don't convert into `Error` by themselves,
-so a database error can't become a `500` by accident. Give each domain an error enum, map it with an
+Errors answer with the same JSON shape as `@orion-js/http`, so existing clients work unchanged.
+Every error says what the client sees: other errors don't convert into `Error` by themselves, so a
+database error can't become a `500` by accident. Give each domain an error enum, map it with an
 exhaustive `match`, and make the rest a `500` explicitly with `.internal()`:
 
 ```rust
@@ -171,16 +140,17 @@ async fn get_example(
 - `Error::user(code, message)` and `Error::user_with_extra(code, message, extra)` answer `400`
   (`UserError` JSON).
 - `Error::validation(errors)` answers `400` (`ValidationError` JSON), with the keys in the order
-  given, like the JS object. `Error::validation_with_labels(errors, labels)` also sends the labels
-  of the fields with errors, which forms show. Codes are strings, or a `ValidationCode` for the
-  other values JS validators return (see [Validation](#validation)). To validate params like a
-  resolver does, use `Validator`.
+  given, like a JS object. `Error::validation_with_labels(errors, labels)` also sends the labels of
+  the fields with errors, which forms show. Codes are strings, or a `ValidationCode` for the other
+  values JS validators return (see [Validation](#validation)). To validate params like a resolver
+  does, use `Validator`.
 - `Error::permissions(kind)` answers `400` (`PermissionsError` JSON:
   `{error: 'PermissionsError', message: 'Client is not allowed to perform this action [kind]', type: kind}`).
 - `Error::auth(message)` answers `401` (`AuthError` JSON).
 - `Error::internal(message)` and `.internal()` (from `ResultExt`, on any `Result` whose error is a
-  `'static` `std::error::Error`) answer `500` with the same 10-character SHA-1 hash as `@orion-js/http`
-  (while logging the underlying message). An `Error` passes through `.internal()` unchanged.
+  `'static` `std::error::Error`) answer `500` with the same 10-character SHA-1 hash as
+  `@orion-js/http` (while logging the underlying message). An `Error` passes through `.internal()`
+  unchanged.
 - `.mongo()` (from `orionrs::mongo::MongoResultExt`, on a `mongodb` result) answers like an Orionjs
   collection: a duplicate key is a `ValidationError` with `notUnique` for each field of the index
   (`{email: notUnique}`), and any other error an internal error with the server's message, like the
@@ -219,8 +189,8 @@ The claims type covers the claims of every issuer (optional fields, or an untagg
 ### Middleware
 
 `App::layer(...)` adds a [tower](https://docs.rs/tower) layer to every request: the Rust routes,
-the echoes requests, and what goes to the app. Use it for CORS, compression, or a check every route
-needs. Like `Router::layer`, the last one added runs first.
+the echoes requests, and anything forwarded to a Node worker. Use it for CORS, compression, or a
+check every route needs. Like `Router::layer`, the last one added runs first.
 
 ```rust
 use axum::extract::Request;
@@ -244,11 +214,11 @@ App::new()
 ### Fallback
 
 Rust routes match paths exactly, with their case and trailing slash: `/items/` and `/Items` don't
-run `/items`. Requests no route answers, including a path a Rust route has with another method, go
-to the Orionjs app, or get axum's `404` without one.
+run `/items`. Requests no route answers get axum's `404`, or go to the Node worker when one is
+attached (including a path a Rust route has with another method).
 
-`App::fallback(handler)` answers them instead. Use it for catch-all paths instead of a `/{*path}`
-route:
+`App::fallback(handler)` answers unmatched requests instead. Use it for catch-all paths instead of
+a `/{*path}` route:
 
 ```rust
 App::new()
@@ -256,13 +226,13 @@ App::new()
     .fallback(redirect_short_link) // GET /AbC
 ```
 
-### Validation
+## Validation
 
-Orionjs resolvers, echoes, and models validate their params with `@orion-js/schema`, and clients
-read its errors: `validationErrors` with keys like `address.street` or `items.0.name`, its codes
-(`required`, `stringTooLong`, `notAnAllowedValue`...), their order, and the labels forms show.
-orionrs doesn't port the schemas. The Rust types already check the shape of the input, and
-`Validator` checks the rest where the input is read, answering with the same `ValidationError`:
+In Rust, your types already check the shape of the input. `Validator` checks the rest where the
+input is read and answers with the same `ValidationError` format clients expect from
+`@orion-js/schema`: `validationErrors` with dotted keys like `address.street` or `items.0.name`,
+the same codes (`required`, `stringTooLong`, `notAnAllowedValue`...), their order, and the labels
+forms show. `orionrs` does not port `@orion-js/schema`.
 
 ```rust
 use orionrs::prelude::*;
@@ -294,33 +264,32 @@ fn validate(name: Option<&String>, email: Option<&String>, location: Option<&Loc
 }
 ```
 
-- **Rules:** `string` (`min_len`, `max_len` in UTF-16 units like JS `length`, `one_of`),
-  `number` and `integer` (`min`, `max`), `email`, `object` (any JSON object, a `blackbox` in
-  Orionjs: `notAnObject` otherwise), and `required`. A value is optional unless
-  `.required()`, which for strings also rejects `""`. The rules of a value run at the end of its
-  statement, in the order of `@orion-js/schema` (a required `""` with a `min_len` is
-  `stringTooShort`, as in JS).
+- **Rules:** `string` (`min_len`, `max_len` in UTF-16 units like JS `length`, `one_of`), `number`
+  and `integer` (`min`, `max`), `email`, `object` (any JSON object, a `blackbox` in Orionjs:
+  `notAnObject` otherwise), and `required`. A value is optional unless `.required()`, which for
+  strings also rejects `""`. The rules of a value run at the end of its statement, in the order of
+  `@orion-js/schema` (a required `""` with a `min_len` is `stringTooShort`, as in JS).
 - **Objects and lists:** `nest` and `list` validate inside a value, with dotted keys. Inside a
   list, `""` is the item itself (`tags.1`). `list` takes anything iterable, so
-  `list("branches", Some([&branch]), ...)` checks one item as `branches.0`. Like JS, a key keeps its
-  first error and a value with an error isn't validated inside.
-- **Custom rules:** `push(key, code)` adds any code. A JS validator that *returns*
-  `new Error(msg)` reports `Error: msg` in the message and `{}` in `validationErrors`:
+  `list("branches", Some([&branch]), ...)` checks one item as `branches.0`. Like JS, a key keeps
+  its first error and a value with an error isn't validated inside.
+- **Custom rules:** `push(key, code)` adds any code. A JS validator that *returns* `new Error(msg)`
+  reports `Error: msg` in the message and `{}` in `validationErrors`:
   `push(key, ValidationCode::error(msg))` does the same.
-- **Cleaning** happens before, as in `@orion-js/schema`, and `Validator` never changes values:
-  trim strings (with `orionrs_graphql::trim` in GraphQL), fill defaults, and lowercase emails in
-  the code that reads the input.
-- **Rules of the collection:** a model schema validates every document the JS app writes, so its
-  rules (a list that can't be empty, a default) also apply to updates that come from echoes. In
-  Rust, put them in the function that creates or updates the document, which GraphQL and echoes
-  share.
+- **Cleaning** happens before validation, as in `@orion-js/schema`, and `Validator` never changes
+  values: trim strings (with `orionrs_graphql::trim` in GraphQL), fill defaults, and lowercase
+  emails in the code that reads the input.
+- **Rules of the collection:** put document rules (a list that can't be empty, a default) in the
+  Rust function that creates or updates the document, which GraphQL, routes, and echoes share. In
+  an Orionjs JS app, a model schema validates every document write, including updates that come
+  from echoes.
 
-### MongoDB and env
+## MongoDB and env
 
-`orionrs::env()` loads the app's encrypted env file once (`ORION_ENV_FILE_PATH` +
+`orionrs::env()` loads the encrypted `orion-env` YAML file once (`ORION_ENV_FILE_PATH` +
 `ORION_ENV_SECRET_KEY`). `orionrs::mongo` connects with the official `mongodb` driver and provides
-Orionjs-compatible IDs and dates. `Id<T>` is the ID of a `T`, so an `Id<User>` can't be passed where
-an `Id<Example>` is expected; it is a plain string in MongoDB and JSON:
+Orionjs-compatible IDs and dates. `Id<T>` is the ID of a `T`, so an `Id<User>` can't be passed
+where an `Id<Example>` is expected; it is a plain string in MongoDB and JSON:
 
 ```rust
 use orionrs::mongo;
@@ -344,7 +313,7 @@ pub struct Example {
     pub processed_at: Option<DateTime>,
 }
 
-// Same prefix as typedId('ex') in the app.
+// Same prefix as typedId('ex') in Orionjs.
 impl IdPrefix for Example {
     const PREFIX: &'static str = "ex";
 }
@@ -384,18 +353,196 @@ mongo::ensure_indexes(&examples, [
 .await;
 ```
 
-### Jobs
+## GraphQL
 
-With `.jobs(...)`, the host schedules every job from `orionjs.jobs_dogs_records` and
-`orionjs.jobs_dogs_history`. Jobs defined in Rust run in Rust; jobs defined only in the app are
-claimed by the host and run in Node, keeping their JS `onError`, `onStale`, `getNextRun`,
-`executionGuard`, `canTakeJobs`, `getJobsFilter`, and `maxParallelExecutionsPerServer`. Call
-`startWorkers` in the app as before: with the host it registers the jobs instead of polling.
+Write GraphQL schemas with [async-graphql](https://docs.rs/async-graphql) and serve them with
+`orionrs-graphql`, which answers like `@orion-js/graphql` (Apollo Server 4):
+
+```toml
+# Cargo.toml
+[dependencies]
+async-graphql = "7.2"
+orionrs-graphql = "5"
+```
+
+```rust
+use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema};
+// orionrs_graphql::schema is Schema::build with the extension that answers failed fields and
+// missing variables like Apollo.
+use orionrs::prelude::*;
+use orionrs_graphql::{Date, GraphQLRequest, Params, ParamsQuery, ResolverInfo};
+use serde::Deserialize;
+
+#[derive(Clone, Deserialize)]
+struct Claims {
+    sub: String,
+}
+
+#[derive(Default)]
+struct ExamplesQuery;
+
+#[Object]
+impl ExamplesQuery {
+    async fn me(&self, context: &Context<'_>) -> Result<Option<String>> {
+        let claims = context.data_opt::<Claims>().ok_or_else(|| Error::auth("Not logged in"))?;
+        Ok(Some(claims.sub.clone()))
+    }
+}
+
+/// With `params`, the query AutoForm reads.
+#[derive(MergedObject, Default)]
+struct Query(ExamplesQuery, ParamsQuery);
+
+struct Mutation;
+
+#[Object]
+impl Mutation {
+    async fn create_example(&self, name: String, run_at: Option<Date>) -> Result<Option<String>> {
+        if name.is_empty() {
+            return Err(Error::validation([("name", "required")]));
+        }
+        Ok(Some(name))
+    }
+}
+
+type RustSchema = Schema<Query, Mutation, EmptySubscription>;
+
+async fn graphql(
+    State(schema): State<RustSchema>,
+    jwt: Option<Jwt<Claims>>,
+    request: GraphQLRequest,
+) -> axum::response::Response {
+    let request = match jwt {
+        Some(Jwt(claims)) => request.data(claims),
+        None => request,
+    };
+    orionrs_graphql::execute(&schema, request).await
+}
+
+let params = Params::new().resolver(ResolverInfo::mutation(
+    "createExample",
+    serde_json::json!({"name": {"type": "string", "label": "Name", "__graphQLType": "String"}}),
+));
+let schema = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscription).data(params).finish();
+// Mount on `/graphql`, or a separate path like `/graphql-rs` if a Node worker still serves `/graphql`.
+App::new().routes(Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema)) // ...
+```
+
+- **Errors:** return an orionrs `Error` with `?`. `Error::user`, `Error::validation`, and
+  `Error::auth` reach the client with the message and `extensions` of `@orion-js/graphql`
+  (`isOrionError`, `isValidationError`, `code`, `hash`, and `info`). Any other error passed with `?`
+  (`Error::internal`, a MongoDB error...) is logged and reaches the client only as
+  `Internal server error` and its hash. A failed field is `null`, or the closest nullable field
+  above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
+  resolvers to match that behavior.
+- **Requests:** CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status
+  codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for missing variables
+  or variables of the wrong type. `orionrs-graphql` needs Rust 1.89, like `async-graphql`. Like
+  Apollo in production, call `.disable_introspection()` on the schema builder when `NODE_ENV` is
+  `production`.
+- **Viewer:** `Option<Jwt<Claims>>` validates the token like a Rust route, and the claims become
+  request data for the resolvers.
+- **Variables:** like in graphql-js, an argument or input field set to a nullable variable the
+  request doesn't send is left out: an `async_graphql::MaybeUndefined` argument is `Undefined`
+  (`null` only when the request sends `null`), and an argument with a default gets it. Partial
+  updates then keep fields that were not sent.
+- **Types:** `orionrs_graphql::Date` is the Orionjs `Date` scalar and `orionrs_graphql::BigInt` the
+  scalar of `integer` fields and params. A float that is an integer is written `1`, not `1.0`, like
+  `JSON.stringify`. `params` describes the resolvers you register with `Params::resolver`, using
+  the serialized Orionjs schema of their params.
+
+Arguments and input fields read like the params of Orionjs resolvers:
+
+- `#[graphql(process_with = "orionrs_graphql::trim")]` trims a `String` (or an `Option`,
+  `MaybeUndefined` or `Vec` of them) like `@orion-js/schema` does before it validates, so `"   "`
+  fails a required string.
+- `MaybeUndefined<T>` tells a field left out from one sent as `null`, and `Patch` writes only the
+  fields sent, for a `$set` that leaves the others alone. `set_or(key, &value, default)` writes the
+  default when the field is missing or `null` (a `defaultValue`), `set_value` always writes, and
+  `set_some` writes an `Option` when it's `Some`. Numbers are written like the Node driver writes
+  JS numbers (an int32 when they fit, a double otherwise; `orionrs::mongo::js_number`).
+
+```rust
+use async_graphql::{InputObject, MaybeUndefined};
+use orionrs_graphql::{Patch, trim};
+
+#[derive(InputObject)]
+struct UpdateAddressInput {
+    #[graphql(process_with = "trim")]
+    street: MaybeUndefined<String>,
+    #[graphql(process_with = "trim")]
+    region: MaybeUndefined<String>,
+    lng: MaybeUndefined<f64>,
+}
+
+let mut validator = Validator::new();
+validator.string("street", input.street.value()).max_len(200);
+validator.finish()?;
+// `{street: "Calle 1", region: null}` → `{$set: {street: "Calle 1", region: null}}`, `lng` untouched.
+let set = Patch::new()
+    .set("street", &input.street)
+    .set("region", &input.region)
+    .set_with("lng", &input.lng, |lng| mongo::js_number(wrap_longitude(*lng)))
+    .into_document();
+```
+
+Paginated queries answer like `createPaginatedResolver` of `@orion-js/paginated-mongodb`.
+`Pagination` reads `page` (default 1) and `limit` (default 20, `0` for no limit), and with
+`sort(...)` `sortBy` and `sortType`, validated like Orionjs: `validate()`, or
+`validate_into(&mut validator)` to answer them in one error with the query's other params.
+`Paginated<T>` is the `Paginated{Model}` type, with `_id`, `totalCount`, `totalPages`,
+`hasNextPage`, `hasPreviousPage`, and `items`, which only runs when the query selects it:
+
+```rust
+use orionrs_graphql::{BigInt, Paginated, Pagination, Patch, paginated_id};
+
+#[Object]
+impl ExamplesQuery {
+    async fn examples(
+        &self,
+        context: &Context<'_>,
+        page: Option<BigInt>,
+        limit: Option<BigInt>,
+        sort_by: Option<String>,
+        sort_type: Option<String>,
+        filter: MaybeUndefined<String>,
+    ) -> Result<Paginated<Example>> {
+        let pagination = Pagination::new(page, limit)
+            .sort(sort_by, sort_type, &["createdAt", "name"], (Some("createdAt"), Some("desc")));
+        pagination.validate()?;
+        // The `_id` hashes the params like Orionjs: the ones the request sent, `null` included.
+        let params = pagination.params_with(Patch::new().set("filter", &filter));
+        let user_id = context.data_opt::<Claims>().map(|claims| claims.sub.as_str());
+        let id = paginated_id(None, user_id, &params);
+
+        let query = doc! {"name": {"$regex": filter.value().cloned().unwrap_or_default()}};
+        let count = examples().count_documents(query.clone()).await.internal()?;
+        let options = mongo::mongodb::options::FindOptions::builder()
+            .skip(pagination.skip())
+            .limit(pagination.limit())
+            .sort(pagination.sort_document())
+            .build();
+        let items = async move {
+            let cursor = examples().find(query).with_options(options).await.internal()?;
+            cursor.try_collect().await.internal()
+        };
+        Ok(Paginated::new(id, &pagination, count, items))
+    }
+}
+```
+
+`paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set.
+
+## Jobs
+
+With `App::jobs(...)`, the host schedules and runs jobs from `orionjs.jobs_dogs_records` and
+`orionjs.jobs_dogs_history` (compatible with `@orion-js/dogs`).
 
 An event job is named by its params type (`impl Job`), so Rust code that schedules and runs it uses
-the same name and params. Jobs that still run in Node only need the type in Rust; keep its name and
-fields matching the app's `createEventJob`. A job without params takes an empty struct
-(`struct Cleanup {}`), which also accepts jobs scheduled from JS without params.
+the same name and params. A job without params takes an empty struct (`struct Cleanup {}`), which
+also accepts jobs scheduled from JS without params. If you are scheduling a job that still runs in a
+Node worker, define only the params struct and `impl Job` in Rust, matching its `createEventJob`
+name and fields.
 
 ```rust
 use std::time::Duration;
@@ -412,7 +559,7 @@ impl Job for SendEmail {
     const NAME: &'static str = "sendEmail";
 }
 
-// Defined in the app (createEventJob): Rust only schedules it.
+// Can be handled in Rust or still live in a Node worker (createEventJob): Rust can schedule it either way.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProcessExample {
@@ -426,7 +573,7 @@ impl Job for ProcessExample {
 let jobs = Jobs::new(db.clone())
     .with_config(JobsConfig {
         workers_count: 4,
-        n_partitions: 1, // Must match nPartitions in JS startWorkers()
+        n_partitions: 1, // Match nPartitions in JS startWorkers() if running a Node worker
         ..Default::default()
     })
     .job(RecurrentJob::every("createExamples", Duration::from_secs(60), |_context| async {
@@ -449,29 +596,24 @@ let jobs = Jobs::new(db.clone())
 let scheduler = jobs.scheduler();
 App::new().jobs(jobs) // ...
 
-// Schedule from Rust, including jobs that still run in Node:
+// Schedule an event job from Rust (runs in Rust, or in Node if not yet ported):
 scheduler
     .schedule(&ProcessExample { example_id: id }, ScheduleOptions::new())
     .await?;
 ```
 
-Events scheduled from JS with `job.schedule()` or from Rust with `scheduler.schedule(...)` or
-`scheduler.schedule_many(...)` run wherever the job is defined.
-A job defined in both runs in Rust. Long-running Rust jobs can renew their lock with
+Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`, or JS
+`job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with
 `context.extend_lock_time(duration).await` and check `context.is_stale()`.
 
-### Echoes
+## Echoes
 
-With `.echoes(...)`, the host answers `POST /echoes-services` and—when `.pulse(...)` is
-configured—consumes all Pulse events. Echoes defined in Rust run in Rust; the rest are delivered to
-the app through `echoes.deliver` with the same retries and dead letters. If you omit `.pulse(...)`,
-the host handles Rust request echoes and forwards other requests while the app keeps consuming its
-own Pulse events.
+With `App::echoes(...)`, the host answers request echoes on `POST /echoes-services` and, when
+`.pulse(...)` is configured, publishes and consumes [Pulse](/overview/other-modules/pulse/introduction)
+events (compatible with `@orion-js/echoes` and `@orion-js/pulse`).
 
 Like jobs, events and requests are named by their params type: `impl EchoEvent` gives the topic and
-`impl EchoRequest` the method and the response type. Rust publishers and handlers share the type;
-for echoes that run in the app, keep the topic and fields matching its `createEchoEvent`, and the
-method, params, and response matching its `createEchoRequest`.
+`impl EchoRequest` gives the method and response type. Publishers and handlers share the type.
 
 ```rust
 use orionrs::prelude::*;
@@ -544,15 +686,15 @@ an Orionjs collection does. For a filter, the Node driver writes `undefined` as 
 `Echoes::layer(...)` adds a middleware to the echoes requests only, such as a guard that refuses
 requests from outside the private network.
 
-Use the same `consumerGroup` as the app. The requests password is read from `echoes_password` /
-`ECHOES_PASSWORD` (or set explicitly with `.password(...)`), and the handler path defaults to
-`/echoes-services` (override with `.handler_path(...)`). For batch consumers matching
-`createEchoBatchEvent` in JS, use `.batch_event(batch_size, EventOptions::default(), handler)`.
+The requests password is read from `echoes_password` / `ECHOES_PASSWORD` (or set explicitly with
+`.password(...)`), and the handler path defaults to `/echoes-services` (override with
+`.handler_path(...)`). For batch consumers matching `createEchoBatchEvent` in JS, use
+`.batch_event(batch_size, EventOptions::default(), handler)`.
 
 To call the request echoes of other services (`request()` in JS), list their URLs with
 `.service(...)`, like `requests.services`, and use the echoes' `requester()`. It signs with the
-same password and sends the same body as the JS client, so the other service can be Orionjs or
-orionrs:
+same password and sends the same body as the JS client, so the other service can be `orionrs` or
+Orionjs:
 
 ```rust
 use std::time::Duration;
@@ -588,204 +730,16 @@ let count: u64 = requester
 ```
 
 Like JS, the service can also be a URL, a failed HTTP call is retried `retries` times (default 0,
-200 ms apart), and there is no timeout unless you set one. A `UserError` or `ValidationError` thrown
-by the other service comes back as `Error::User` or `Error::Validation`, so returning it with `?`
-answers your own caller with the same error. Any other error the service answers, including a
-`PermissionsError`, becomes an internal error (`Echoes request error calling users/getUser: ...`),
-and a call that gets no answer (a connection error, a non-2xx status, a timeout) is
-`Echoes request network error calling users/getUser: ...`, as in JS.
-An `undefined` answer or field decodes like `undefined` params: `None` for an `Option`,
+200 ms apart), and there is no timeout unless you set one. A `UserError` or `ValidationError`
+thrown by the other service comes back as `Error::User` or `Error::Validation`, so returning it
+with `?` answers your own caller with the same error. Any other error the service answers,
+including a `PermissionsError`, becomes an internal error
+(`Echoes request error calling users/getUser: ...`), and a call that gets no answer (a connection
+error, a non-2xx status, a timeout) is `Echoes request network error calling users/getUser: ...`,
+as in JS. An `undefined` answer or field decodes like `undefined` params: `None` for an `Option`,
 `Bson::Undefined` in a `Bson` or a `Document`.
 
-### GraphQL
-
-`@orion-js/graphql` keeps running in the app. The host forwards `/graphql` to it, and since
-`orionrs` 5.0.3 it also tunnels WebSockets, so subscriptions on `/subscriptions` work unchanged.
-
-A GraphQL schema can't be split by resolver between Rust and JS, so resolvers you write in Rust go in
-their own schema on their own path, and clients send those operations there (with Apollo Client, a
-`split` link that picks the endpoint by operation). A service without an Orionjs app can serve
-`/graphql` itself.
-
-Write the schema with [async-graphql](https://docs.rs/async-graphql) and serve it with
-`orionrs-graphql`, which answers like `@orion-js/graphql` (Apollo Server 4):
-
-```toml
-# server/Cargo.toml
-[dependencies]
-async-graphql = "7.2"
-orionrs-graphql = "5"
-```
-
-```rust
-use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema};
-// orionrs_graphql::schema is Schema::build with the extension that answers failed fields and
-// missing variables like Apollo.
-use orionrs::prelude::*;
-use orionrs_graphql::{Date, GraphQLRequest, Params, ParamsQuery, ResolverInfo};
-use serde::Deserialize;
-
-#[derive(Clone, Deserialize)]
-struct Claims {
-    sub: String,
-}
-
-#[derive(Default)]
-struct ExamplesQuery;
-
-#[Object]
-impl ExamplesQuery {
-    async fn me(&self, context: &Context<'_>) -> Result<Option<String>> {
-        let claims = context.data_opt::<Claims>().ok_or_else(|| Error::auth("Not logged in"))?;
-        Ok(Some(claims.sub.clone()))
-    }
-}
-
-/// With `params`, the query AutoForm reads.
-#[derive(MergedObject, Default)]
-struct Query(ExamplesQuery, ParamsQuery);
-
-struct Mutation;
-
-#[Object]
-impl Mutation {
-    async fn create_example(&self, name: String, run_at: Option<Date>) -> Result<Option<String>> {
-        if name.is_empty() {
-            return Err(Error::validation([("name", "required")]));
-        }
-        Ok(Some(name))
-    }
-}
-
-type RustSchema = Schema<Query, Mutation, EmptySubscription>;
-
-async fn graphql(
-    State(schema): State<RustSchema>,
-    jwt: Option<Jwt<Claims>>,
-    request: GraphQLRequest,
-) -> axum::response::Response {
-    let request = match jwt {
-        Some(Jwt(claims)) => request.data(claims),
-        None => request,
-    };
-    orionrs_graphql::execute(&schema, request).await
-}
-
-let params = Params::new().resolver(ResolverInfo::mutation(
-    "createExample",
-    serde_json::json!({"name": {"type": "string", "label": "Name", "__graphQLType": "String"}}),
-));
-let schema = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscription).data(params).finish();
-App::new().routes(Router::new().route("/graphql-rs", get(graphql).post(graphql)).with_state(schema)) // ...
-```
-
-- **Errors:** return an orionrs `Error` with `?`. `Error::user`, `Error::validation`, and
-  `Error::auth` reach the client with the message and `extensions` of `@orion-js/graphql`
-  (`isOrionError`, `isValidationError`, `code`, `hash`, and `info`). Any other error passed with `?`
-  (`Error::internal`, a MongoDB error...) is logged and reaches the client only as
-  `Internal server error` and its hash. A failed field is `null`, or the closest nullable field
-  above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
-  resolvers to answer like the app did.
-- **Requests:** CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status
-  codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for missing variables
-  or variables of the wrong type. `orionrs-graphql` needs Rust 1.89, like `async-graphql`. Like Apollo in production, call `.disable_introspection()` on the schema builder when
-  `NODE_ENV` is `production`.
-- **Viewer:** `Option<Jwt<Claims>>` validates the token like a Rust route, and the claims become
-  request data for the resolvers.
-- **Variables:** like in graphql-js, an argument or input field set to a nullable variable the
-  request doesn't send is left out: an `async_graphql::MaybeUndefined` argument is `Undefined`
-  (`null` only when the request sends `null`), and an argument with a default gets it. An update
-  that keeps the fields it isn't sent then answers like the app did.
-- **Types:** `orionrs_graphql::Date` is the Orionjs `Date` scalar and `orionrs_graphql::BigInt` the
-  scalar of `integer` fields and params. A float that is an integer is written `1`, not `1.0`,
-  like `JSON.stringify`. The Rust schema doesn't share types with the app's schema: keep the
-  types both schemas return in sync. `params` describes the
-  resolvers you register with `Params::resolver`, using the serialized Orionjs schema of their
-  params.
-
-Arguments and input fields read like the params of Orionjs resolvers:
-
-- `#[graphql(process_with = "orionrs_graphql::trim")]` trims a `String` (or an `Option`,
-  `MaybeUndefined` or `Vec` of them) like `@orion-js/schema` does before it validates, so `"   "`
-  fails a required string.
-- `MaybeUndefined<T>` tells a field left out from one sent as `null`, and `Patch` writes only the
-  fields sent, for a `$set` that leaves the others alone. `set_or(key, &value, default)` writes the
-  default when the field is missing or `null` (a `defaultValue`), `set_value` always writes, and
-  `set_some` writes an `Option` when it's `Some`. Numbers are written like the Node driver writes
-  JS numbers (an int32 when they fit, a double otherwise; `orionrs::mongo::js_number`).
-
-```rust
-use async_graphql::{InputObject, MaybeUndefined};
-use orionrs_graphql::{Patch, trim};
-
-#[derive(InputObject)]
-struct UpdateAddressInput {
-    #[graphql(process_with = "trim")]
-    street: MaybeUndefined<String>,
-    #[graphql(process_with = "trim")]
-    region: MaybeUndefined<String>,
-    lng: MaybeUndefined<f64>,
-}
-
-let mut validator = Validator::new();
-validator.string("street", input.street.value()).max_len(200);
-validator.finish()?;
-// `{street: "Calle 1", region: null}` → `{$set: {street: "Calle 1", region: null}}`, `lng` untouched.
-let set = Patch::new()
-    .set("street", &input.street)
-    .set("region", &input.region)
-    .set_with("lng", &input.lng, |lng| mongo::js_number(wrap_longitude(*lng)))
-    .into_document();
-```
-
-Paginated queries answer like `createPaginatedResolver` of `@orion-js/paginated-mongodb`.
-`Pagination` reads `page` (default 1) and `limit` (default 20, `0` for no limit), and with
-`sort(...)` `sortBy` and `sortType`, validated like Orionjs: `validate()`, or
-`validate_into(&mut validator)` to answer them in one error with the query's other params. `Paginated<T>` is the
-`Paginated{Model}` type, with `_id`, `totalCount`, `totalPages`, `hasNextPage`,
-`hasPreviousPage`, and `items`, which only runs when the query selects it:
-
-```rust
-use orionrs_graphql::{BigInt, Paginated, Pagination, Patch, paginated_id};
-
-#[Object]
-impl ExamplesQuery {
-    async fn examples(
-        &self,
-        context: &Context<'_>,
-        page: Option<BigInt>,
-        limit: Option<BigInt>,
-        sort_by: Option<String>,
-        sort_type: Option<String>,
-        filter: MaybeUndefined<String>,
-    ) -> Result<Paginated<Example>> {
-        let pagination = Pagination::new(page, limit)
-            .sort(sort_by, sort_type, &["createdAt", "name"], (Some("createdAt"), Some("desc")));
-        pagination.validate()?;
-        // The `_id` hashes the params like Orionjs: the ones the request sent, `null` included.
-        let params = pagination.params_with(Patch::new().set("filter", &filter));
-        let user_id = context.data_opt::<Claims>().map(|claims| claims.sub.as_str());
-        let id = paginated_id(None, user_id, &params);
-
-        let query = doc! {"name": {"$regex": filter.value().cloned().unwrap_or_default()}};
-        let count = examples().count_documents(query.clone()).await.internal()?;
-        let options = mongo::options::FindOptions::builder()
-            .skip(pagination.skip())
-            .limit(pagination.limit())
-            .sort(pagination.sort_document())
-            .build();
-        let items = async move {
-            let cursor = examples().find(query).with_options(options).await.internal()?;
-            cursor.try_collect().await.internal()
-        };
-        Ok(Paginated::new(id, &pagination, count, items))
-    }
-}
-```
-
-`paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set.
-
-### Logs
+## Logs
 
 `App::run` installs a [tracing](https://docs.rs/tracing) subscriber filtered by `RUST_LOG` (default
 `info`). With `NODE_ENV=production` and without `ORION_DEV`, the same rule `@orion-js/logger`
@@ -806,6 +760,103 @@ let _sentry = sentry::init(env().get("sentry_dsn", "SENTRY_DSN"));
 orionrs::logging::init_with(sentry_tracing::layer());
 App::new() // ...
 ```
+
+## Running an Orionjs Node worker
+
+When you have an existing Orionjs app in TypeScript, add a `server/` crate next to it and pass
+`.node(...)` to `App`. The Rust host spawns the Node app as a worker so unported controllers keep
+running while you move them to Rust one at a time. Move a controller to Rust and it stops reaching
+Node, with no other change.
+
+```rust
+// server/src/main.rs
+use orionrs::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    App::new()
+        .routes(Router::new().route("/hello", get(|| async { "Hello from Rust" })))
+        .node(Node::command("node build/index.js"))
+        .run()
+        .await?;
+    Ok(())
+}
+```
+
+Run the host from the app's folder with the same env vars (`ORION_ENV_FILE_PATH`,
+`ORION_ENV_SECRET_KEY`). It starts the Node worker with `ORION_HOST=rust`, a private unix socket
+(`ORION_HOST_SOCKET`), and a per-process secret token (`ORION_HOST_TOKEN`).
+
+In development, override the worker command with `ORION_NODE_COMMAND` so the host runs `orion dev`
+instead of the built bundle:
+
+```bash
+ORION_NODE_COMMAND="bunx orion dev" cargo run --manifest-path server/Cargo.toml
+```
+
+`orion dev` restarts the worker on every change; the host keeps the port open and requests wait
+until the worker is back.
+
+On `SIGTERM` or `SIGINT`, the host stops taking new requests, jobs, and events, waits for what is
+running (in Rust and in Node), and then stops the worker's process group (`SIGTERM`, then `SIGKILL`
+after 10 seconds). If the worker exits by itself, the host exits with an error so your orchestrator
+restarts both.
+
+### How work splits between Rust and Node
+
+- **Routes and WebSockets:** Unmatched paths, and unmatched HTTP methods on a path handled by Rust,
+  are forwarded to the Node worker, so you can move `GET /items` to Rust while `POST /items` stays
+  in JS. WebSocket upgrades (`Connection: upgrade`) are forwarded too, and the host tunnels the
+  connection both ways (supported since `orionrs` 5.0.3, so subscriptions on `/subscriptions` work
+  unchanged).
+- **GraphQL:** `@orion-js/graphql` keeps running in Node on `/graphql`. Because a GraphQL schema
+  can't be split by resolver between Rust and JS, mount resolvers you write in Rust in their own
+  schema on a second path (such as `/graphql-rs`), and route operations there from the client (with
+  Apollo Client, a `split` link that picks the endpoint by operation). Keep the types both schemas
+  return in sync. Once nothing remains in Node, serve `/graphql` directly from Rust.
+- **Jobs:** The Node app keeps running its own jobs until you pass `.jobs(...)` to the host. With
+  `.jobs(...)`, the host claims every job from `orionjs.jobs_dogs_records` and
+  `orionjs.jobs_dogs_history`. Jobs defined in Rust run in Rust; jobs defined only in the app are
+  claimed by the host and run in Node, keeping their JS `onError`, `onStale`, `getNextRun`,
+  `executionGuard`, `canTakeJobs`, `getJobsFilter`, and `maxParallelExecutionsPerServer`. Call
+  `startWorkers` in the Node app as before: with the host it registers the jobs instead of polling.
+  A job defined in both runs in Rust. Match `n_partitions` in `JobsConfig` to `nPartitions` in JS.
+- **Echoes:** The Node app keeps consuming its own Pulse events until you give the host
+  `.echoes(...)` with `.pulse(...)` (using the same `consumerGroup` as the app). From then on, the
+  host consumes all Pulse events: echoes defined in Rust run in Rust, and the rest are delivered to
+  the Node worker through `echoes.deliver` with the same retries and dead letters. If you omit
+  `.pulse(...)`, the host handles Rust request echoes and forwards other requests while the Node app
+  keeps consuming its own Pulse events. For echoes that still run in Node, keep the topic and fields
+  of `impl EchoEvent` matching `createEchoEvent`, and the method, params, and response of
+  `impl EchoRequest` matching `createEchoRequest`.
+
+## Migrating from v4
+
+Existing Orionjs v4 apps can upgrade their `@orion-js/*` packages to v5 first (without the Rust
+host, v5 Node apps still run like v4 apps), then put the `orionrs` host in front and port code to
+Rust incrementally. See [Upgrading to v5](/guides/upgrading-to-v5) for the step-by-step Node
+upgrade.
+
+### Breaking changes
+
+- **Echoes: Kafka was removed.** [Pulse](/overview/other-modules/pulse/introduction) is the only
+  event transport, configured as before in `events.pulse`:
+
+  ```ts
+  await startService({
+    echoes,
+    requests: {key: env.echoes_password, services},
+    events: {pulse: {connectionString: env.mongo_url, consumerGroup: 'my-service'}},
+  })
+  ```
+
+  Top-level `client`, `producer`, and `consumer`, `events.kafka`, `events.consumeFrom`,
+  `events.publishTo`, and `onMessage` are gone, and `publish()` no longer takes `acks` / `timeout`.
+  Request echoes (`/echoes-services`) keep the same wire format, so v4 and v5 services can call
+  each other.
+
+Everything else is compatible with v4: same collections, same job and event protocols. v4 workers
+and v5 hosts can share jobs and Pulse consumer groups during a rolling deploy.
 
 ## A full example
 

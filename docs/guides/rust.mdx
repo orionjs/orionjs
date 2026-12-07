@@ -8,7 +8,7 @@ Orionjs apps can call Rust in the same process. Each folder in `./rust` is a sma
 <Note>
   Orionjs supports two ways to use Rust:
   - **Rust libraries (`@orion-js/native`, this page)**: Node or Bun stays the host process and calls Rust functions as async services for CPU-heavy work.
-  - **Rust host (`orionrs`, introduced in v5)**: A Rust binary becomes the host process—owning the HTTP port, job scheduler, and Pulse consumers—and runs your Orionjs app as a worker behind a unix socket. See the [Orion v5 guide](/guides/v5).
+  - **Orion v5 in Rust (`orionrs`)**: Your service is a Rust binary that owns the HTTP port, job scheduler, and Pulse consumers, and can optionally run an Orionjs (Node) app as a worker behind a unix socket for unported code. See the [Orion v5 guide](/guides/v5).
 </Note>
 
 You need a Rust toolchain ([rustup](https://rustup.rs)) on the machines that build the app, and `@orion-js/native` in your dependencies.
