@@ -1,6 +1,6 @@
 [package]
 name = "orionrs-jobs"
-description = "Scheduled and event jobs for orionrs, compatible with @orion-js/dogs"
+description = "Scheduled and event jobs for orionrs, compatible with @orion-js/dogs, and migrations compatible with @orion-js/migrations"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

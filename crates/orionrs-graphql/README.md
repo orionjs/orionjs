@@ -9,6 +9,7 @@ GraphQL for [orionrs](https://crates.io/crates/orionrs) on [async-graphql](https
 - floats that are integers written without a fraction (`1`), like `JSON.stringify`;
 - the `Date` and `BigInt` (`integer`) scalars, the `Paginated{Model}` results of paginated queries, and the `params` query that `AutoForm` reads.
 - `trim` for `process_with`, which trims strings like `@orion-js/schema`, and `Patch`, which writes only the fields a request sent (a field sent as `null` stays `null`).
+- subscriptions over WebSocket (`graphql-ws`) on `/subscriptions`, with a `PubSub` that uses Orionjs' channel names, in memory or (with the `redis` feature) compatible with `graphql-redis-subscriptions`.
 
 ```rust
 async fn graphql(State(schema): State<AppSchema>, request: orionrs_graphql::GraphQLRequest) -> axum::response::Response {

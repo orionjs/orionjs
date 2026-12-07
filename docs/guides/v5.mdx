@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.5`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.6`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -555,6 +555,77 @@ impl ExamplesQuery {
 
 `paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set.
 
+### Subscriptions
+
+`orionrs_graphql::Subscriptions` serves a schema's subscriptions over WebSocket on
+`/subscriptions`, like `@orion-js/graphql` with `subscriptions`. It speaks `graphql-ws` (Apollo's
+`GraphQLWsLink`) and the older `subscriptions-transport-ws`. `on_connection_init` reads the viewer
+from the client's `connectionParams`, like `setGetWebsockerViewer`; like Orionjs, a connection
+without a valid viewer is still accepted, and each subscription decides what it may see.
+
+`PubSub` publishes and receives the events with Orionjs' channel names
+(`{name}_{hashObject(params)}`) and payloads (`{[name]: data}`). `PubSub::memory()` is the default
+`PubSub` of Orionjs. With the `redis` feature, `PubSub::redis(url)` speaks the format of
+`graphql-redis-subscriptions` (`RedisPubSub`), so an event published by a Node or a Rust replica
+reaches the subscribers of all of them:
+
+```toml
+orionrs-graphql = { version = "5", features = ["redis"] }
+```
+
+```rust
+use async_graphql::{Context, Data, Subscription};
+use orionrs_graphql::{PubSub, PubSubStream, Subscriptions};
+
+struct Subscription;
+
+#[Subscription]
+impl Subscription {
+    // createSubscription({params: {channel: String}, returns: Call, canSubscribe}) in JS.
+    async fn on_call_update(&self, context: &Context<'_>, channel: String) -> async_graphql::Result<PubSubStream<Call>> {
+        let _ = channel; // Part of the channel name.
+        let is_admin = context.data_opt::<Claims>().is_some_and(|claims| claims.roles.contains(&"admin".into()));
+        if !is_admin {
+            return Ok(PubSubStream::closed()); // Ends right away, like a false `canSubscribe`.
+        }
+        Ok(context.data::<PubSub>()?.subscribe(context).await?)
+    }
+}
+
+let pubsub = match env().get("redis_url", "REDIS_URL") {
+    Some(url) => PubSub::redis(&url).await?,
+    None => PubSub::memory(),
+};
+let schema = orionrs_graphql::schema(Query, Mutation, Subscription).data(pubsub.clone()).finish();
+let jwt = JwtConfig::from_env(env()).expect("jwt config");
+let subscriptions = Subscriptions::new(schema.clone()).on_connection_init(move |params| {
+    let jwt = jwt.clone();
+    async move {
+        let mut data = Data::default();
+        let token = params.get("jwt").and_then(|token| token.as_str());
+        if let Some(claims) = token.and_then(|token| jwt.decode::<Claims>(token).ok()) {
+            data.insert(claims);
+        }
+        data
+    }
+});
+App::new().routes(
+    Router::new()
+        .route("/graphql", get(graphql).post(graphql))
+        .route("/subscriptions", subscriptions.route())
+        .with_state(schema),
+) // ...
+
+// onCallUpdate.publish({channel: 'all'}, call) in JS:
+pubsub.publish("onCallUpdate", &serde_json::json!({"channel": "all"}), &call).await?;
+```
+
+`subscribe(context)` takes the channel from the field's name and the arguments the client sent, as
+graphql-js passes them to `subscribe`. When publishing, pass the same params: an argument left out
+is not the same as `null`. The events are decoded into the field's type, so its `serde` names must
+match what the publisher sends. While a Node worker still serves `/subscriptions`, don't mount the
+route in Rust: the host forwards WebSockets to Node.
+
 ## Jobs
 
 With `App::jobs(...)`, the host schedules and runs jobs from `orionjs.jobs_dogs_records` and
@@ -639,6 +710,35 @@ let jobs = Jobs::new(db).on_max_tries_reached(|job| async move {
     Ok(())
 });
 ```
+
+### Migrations
+
+`orionrs::jobs::Migrations` runs migrations like `@orion-js/migrations`: the same
+`orionjsRunMigrations` job (every 30 seconds, with a 20 minute lock) and the same
+`orionjs.migrations` collection, so a service moved to Rust doesn't run again what its Orionjs
+version already ran. Each run executes, in order, the migrations whose names aren't recorded yet,
+and records each one after it succeeds. A migration that fails stops the run; it runs again on the
+next one:
+
+```rust
+use orionrs::jobs::Migrations;
+
+let users = db.collection::<Document>("users");
+let migrations = Migrations::new(&db)
+    // The `name` of its `@MigrationService` in JS.
+    .migration("addUserRoles", move |_context| {
+        let users = users.clone();
+        async move {
+            users.update_many(doc! {}, doc! {"$set": {"roles": []}}).await.internal()?;
+            Ok(())
+        }
+    });
+let jobs = Jobs::new(db.clone()).job(migrations);
+```
+
+List only the migrations to run from Rust, with the names they have in JS; the ones already in
+`orionjs.migrations` are skipped. While a Node worker still has migrations, list them in Rust too:
+the Rust job replaces the app's.
 
 ## Echoes
 
