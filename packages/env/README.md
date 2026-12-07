@@ -26,6 +26,18 @@ Env files created with older versions (`version: "1.0"`) use X25519 only. They c
 
 This re-encrypts every value with a new post-quantum keypair and prints the new secret key. The old secret key stops working, so update `ORION_ENV_SECRET_KEY` wherever it is used. Running it on a post-quantum file rotates the keypair.
 
+## Encrypting values from code
+
+The scheme used by env files is exported from `@orion-js/env/crypto`, so apps can keep other files in the same format under their own keypair:
+
+    import {decrypt, encrypt, generateKeys, getEncryptKey, isPostQuantum} from '@orion-js/env/crypto'
+
+    const {encryptKey, decryptKey} = generateKeys() // post-quantum keypair
+    const encrypted = encrypt(encryptKey, 'value')
+    decrypt(decryptKey, encrypted) // 'value'
+
+`encrypt` uses the scheme of the key it receives and `decrypt` reads both post-quantum and legacy values.
+
 ## Using in your app
 
 Define the following environment variables (in the old way):
