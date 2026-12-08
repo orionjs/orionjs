@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.12`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.13`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -149,7 +149,8 @@ async fn get_example(
   given, like a JS object. `Error::validation_with_labels(errors, labels)` also sends the labels of
   the fields with errors, which forms show. Codes are strings, or a `ValidationCode` for the other
   values JS validators return (see [Validation](#validation)). To validate params like a resolver
-  does, use `Validator`.
+  does, use `Validator`. `error.prepend_key("updates")`, like `prependKey` in JS, puts `updates.`
+  before each key and label, for the errors of a nested input.
 - `Error::permissions(kind)` answers `400` (`PermissionsError` JSON:
   `{error: 'PermissionsError', message: 'Client is not allowed to perform this action [kind]', type: kind}`).
 - `Error::auth(message)` answers `401` (`AuthError` JSON).
