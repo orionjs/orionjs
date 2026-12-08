@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 
@@ -128,24 +129,52 @@ pub fn paginated_id(model_name: Option<&str>, user_id: Option<&str>, params: &Ma
 
 type ItemsFuture<T> = Pin<Box<dyn Future<Output = Result<Vec<T>, Error>> + Send>>;
 
+/// The name of a [`Paginated`] type: the `modelName` option of `createPaginatedResolver`, which
+/// names the GraphQL type and goes in the `_id` hash ([`paginated_id`]).
+///
+/// ```
+/// struct RequestList;
+///
+/// impl orionrs_graphql::PaginatedName for RequestList {
+///     const MODEL_NAME: Option<&'static str> = Some("RequestListAtWebsite");
+/// }
+///
+/// # struct Request;
+/// // `Paginated<Request, RequestList>` is the `RequestListAtWebsite` type.
+/// ```
+pub trait PaginatedName {
+    const MODEL_NAME: Option<&'static str>;
+}
+
+/// No `modelName`: the type is `Paginated{Model}`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DefaultName;
+
+impl PaginatedName for DefaultName {
+    const MODEL_NAME: Option<&'static str> = None;
+}
+
 /// The result of a paginated query, the `Paginated{Model}` type of Orionjs, for items of type
-/// `T`: `_id`, `totalCount`, `totalPages`, `hasNextPage`, `hasPreviousPage` and `items`.
-pub struct Paginated<T> {
+/// `T`: `_id`, `totalCount`, `totalPages`, `hasNextPage`, `hasPreviousPage` and `items`. With a
+/// `modelName`, `N` names it ([`PaginatedName`]); its `_id` is then
+/// `paginated_id(N::MODEL_NAME, ...)`.
+pub struct Paginated<T, N = DefaultName> {
     id: String,
     count: u64,
     skip: u64,
     limit: Option<i64>,
     pending: Mutex<Option<ItemsFuture<T>>>,
     items: OnceCell<Vec<T>>,
+    name: PhantomData<fn() -> N>,
 }
 
-impl<T> std::fmt::Debug for Paginated<T> {
+impl<T, N> std::fmt::Debug for Paginated<T, N> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Paginated").field("id", &self.id).field("count", &self.count).finish_non_exhaustive()
     }
 }
 
-impl<T> Paginated<T> {
+impl<T, N> Paginated<T, N> {
     /// `count` is the number of documents of all pages. `items` finds the page's documents (with
     /// [`Pagination::skip`], [`Pagination::limit`] and [`Pagination::sort_document`]); it runs
     /// only if the query selects `items`.
@@ -160,19 +189,23 @@ impl<T> Paginated<T> {
             limit: pagination.limit(),
             pending: Mutex::new(Some(Box::pin(items))),
             items: OnceCell::new(),
+            name: PhantomData,
         }
     }
 }
 
-impl<T: OutputType> TypeName for Paginated<T> {
+impl<T: OutputType, N: PaginatedName> TypeName for Paginated<T, N> {
     fn type_name() -> Cow<'static, str> {
-        format!("Paginated{}", T::type_name()).into()
+        match N::MODEL_NAME {
+            Some(name) => name.into(),
+            None => format!("Paginated{}", T::type_name()).into(),
+        }
     }
 }
 
 /// The fields are nullable, like every field of Orionjs schemas.
 #[Object(name_type)]
-impl<T: OutputType> Paginated<T> {
+impl<T: OutputType, N: PaginatedName + Send + Sync> Paginated<T, N> {
     #[graphql(name = "_id")]
     async fn id(&self) -> Option<ID> {
         Some(ID(self.id.clone()))
@@ -216,8 +249,23 @@ mod tests {
     use async_graphql::MaybeUndefined;
     use serde_json::json;
 
-    use super::{Pagination, paginated_id};
+    use async_graphql::TypeName;
+
+    use super::{Paginated, PaginatedName, Pagination, paginated_id};
     use crate::{BigInt, Patch};
+
+    struct RequestList;
+
+    impl PaginatedName for RequestList {
+        const MODEL_NAME: Option<&'static str> = Some("RequestListAtWebsite");
+    }
+
+    /// `modelName` names the type, like `createPaginatedResolver({modelName})`.
+    #[test]
+    fn names_the_type_like_orionjs() {
+        assert_eq!(<Paginated<String> as TypeName>::type_name(), "PaginatedString");
+        assert_eq!(<Paginated<String, RequestList> as TypeName>::type_name(), "RequestListAtWebsite");
+    }
 
     /// Params the request didn't send are left out; `null` ones stay.
     #[test]
