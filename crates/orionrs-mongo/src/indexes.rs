@@ -36,11 +36,31 @@ const CONFLICT_CODES: [i32; 2] = [85, 86];
 /// # }
 /// ```
 pub async fn ensure_indexes<T: Send + Sync>(collection: &Collection<T>, indexes: impl IntoIterator<Item = IndexModel>) {
+    ensure_indexes_with(collection, indexes, IndexConflicts::Replace).await;
+}
+
+/// What [`ensure_indexes_with`] does with an index that exists with other options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IndexConflicts {
+    /// Drops it and creates the declared one, like `@orion-js/mongodb` (the default).
+    #[default]
+    Replace,
+    /// Leaves it and logs a warning, for a collection where rebuilding an index is too
+    /// expensive to happen on start (a large collection in production): change it by hand.
+    Log,
+}
+
+/// [`ensure_indexes`], choosing what happens to an index that exists with other options.
+pub async fn ensure_indexes_with<T: Send + Sync>(
+    collection: &Collection<T>,
+    indexes: impl IntoIterator<Item = IndexModel>,
+    conflicts: IndexConflicts,
+) {
     let mut declared = HashSet::new();
     for index in indexes {
         declared.insert(get_index_name(&index));
         let keys = index.keys.clone();
-        if let Err(error) = create_or_replace_index(collection, index).await {
+        if let Err(error) = create_or_replace_index(collection, index, conflicts).await {
             tracing::warn!(
                 collection = collection.name(),
                 %keys,
@@ -86,9 +106,22 @@ fn get_index_name(index: &IndexModel) -> String {
 
 /// Creates the index, replacing the one in the way. If the new one can't be created, the old
 /// one is created again, so the collection doesn't lose it.
-async fn create_or_replace_index<T: Send + Sync>(collection: &Collection<T>, index: IndexModel) -> Result<(), MongoError> {
+async fn create_or_replace_index<T: Send + Sync>(
+    collection: &Collection<T>,
+    index: IndexModel,
+    conflicts: IndexConflicts,
+) -> Result<(), MongoError> {
     let Err(error) = collection.create_index(index.clone()).await else { return Ok(()) };
     let Some(name) = get_conflicting_index(&error, &index) else { return Err(error) };
+    if conflicts == IndexConflicts::Log {
+        tracing::warn!(
+            collection = collection.name(),
+            index = name,
+            %error,
+            "An index exists with other options; it was not replaced. Update it by hand"
+        );
+        return Ok(());
+    }
     let existing: Vec<IndexModel> = collection.list_indexes().await?.try_collect().await?;
     let is_named = |existing: &IndexModel| existing.options.as_ref().and_then(|options| options.name.as_deref()) == Some(&name);
     // An equivalent index with another name and other options: the only index with these keys.
@@ -131,7 +164,7 @@ mod tests {
     use mongodb::options::IndexOptions;
     use mongodb::{Client, IndexModel};
 
-    use super::ensure_indexes;
+    use super::{IndexConflicts, ensure_indexes, ensure_indexes_with};
 
     #[tokio::test]
     async fn creates_and_replaces_indexes_like_orionjs() {
@@ -174,6 +207,20 @@ mod tests {
         ensure_indexes(&codes, [IndexModel::builder().keys(doc! {"other": 1}).options(ttl(20).build()).build()]).await;
         let names = codes.list_index_names().await.unwrap();
         assert!(names.contains(&"other_1".to_string()) && !names.contains(&"legacy".to_string()), "{names:?}");
+
+        // With `IndexConflicts::Log`, an index with other options is left as it is.
+        let logs = db.collection::<Document>("logs");
+        logs.create_index(IndexModel::builder().keys(doc! {"at": 1}).build()).await.unwrap();
+        let unique = IndexOptions::builder().unique(true).build();
+        let declared = [IndexModel::builder().keys(doc! {"at": 1}).options(unique).build(), IndexModel::builder().keys(doc! {"by": 1}).build()];
+        ensure_indexes_with(&logs, declared, IndexConflicts::Log).await;
+        let indexes: Vec<IndexModel> = {
+            use futures_util::TryStreamExt;
+            logs.list_indexes().await.unwrap().try_collect().await.unwrap()
+        };
+        let at = indexes.iter().find(|index| index.keys == doc! {"at": 1}).unwrap();
+        assert_eq!(at.options.as_ref().and_then(|options| options.unique), None);
+        assert!(indexes.iter().any(|index| index.keys == doc! {"by": 1}));
         db.drop().await.unwrap();
     }
 }

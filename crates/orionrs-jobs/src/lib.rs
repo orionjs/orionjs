@@ -27,5 +27,6 @@ pub use context::JobContext;
 pub use definition::{EventJob, Job, JobDefinition, OnError, RecurrentJob};
 pub use migrations::Migrations;
 pub use record::{JobToRun, JobType};
+pub use repo::{HISTORY_COLLECTION, RECORDS_COLLECTION};
 pub use scheduling::{ScheduleManyResult, ScheduleOptions, Scheduler};
 pub use worker::{Jobs, JobsHandle};

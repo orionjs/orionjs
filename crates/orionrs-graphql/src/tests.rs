@@ -587,3 +587,39 @@ async fn trims_and_validates_arguments_like_orionjs() {
     assert_eq!(error["extensions"]["info"]["validationErrors"], expected);
     assert_eq!(error["extensions"]["info"]["labels"], json!({"name": "Nombre"}));
 }
+
+async fn graphql_batch(
+    axum::extract::State(schema): axum::extract::State<TestSchema>,
+    request: crate::GraphQLBatchRequest,
+) -> Response {
+    crate::execute_batch(&schema, request.data("user-1".to_string())).await
+}
+
+/// Batches (Apollo Client's `BatchHttpLink`), only with `GraphQLBatchRequest`.
+#[tokio::test]
+async fn runs_batches_when_asked() {
+    let schema = crate::schema(Query::default(), Mutation, EmptySubscription).finish();
+    let router = Router::new().route("/graphql", get(graphql_batch).post(graphql_batch)).with_state(schema);
+    let send = async |body: Value| {
+        let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from(body.to_string()));
+        let response = router.clone().oneshot(request.unwrap()).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+
+    let batch = json!([{"query": "{ hello(name: \"Ada\") viewer }"}, {"query": "{ hello notFound }"}, {"query": "{"}]);
+    let (status, body) = send(batch).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body[0], json!({"data": {"hello": "Hello Ada", "viewer": "user-1"}}));
+    assert_eq!(body[1]["errors"][0]["extensions"]["code"], "notFound");
+    assert_eq!(body[2]["errors"][0]["extensions"]["code"], "GRAPHQL_PARSE_FAILED");
+    assert_eq!(body.as_array().unwrap().len(), 3);
+
+    let (status, body) = send(json!({"query": "{ hello(name: \"Ada\") }"})).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"data": {"hello": "Hello Ada"}})));
+
+    // `GraphQLRequest` still refuses them, like Apollo Server 4.
+    let (status, _) = post(json!([{"query": "{ hello }"}])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -104,7 +104,7 @@ pub struct App {
     router: Router,
     node: Option<Node>,
     jwt: Option<JwtConfig>,
-    jobs: Option<Jobs>,
+    jobs: Vec<Jobs>,
     echoes: Option<Echoes>,
     layers: Vec<RouterLayer>,
     fallback: Option<axum::routing::MethodRouter>,
@@ -142,8 +142,12 @@ impl App {
 
     /// Jobs claimed and run by this host. Jobs the Orionjs app defines and these don't are
     /// claimed here too and run in Node.
+    ///
+    /// Call it again for separate pools, each `Jobs` with its own workers (`JobsConfig`), like
+    /// several `startWorkers` in dogs: a long job in one pool doesn't take the workers of the
+    /// others. Each pool claims only its own jobs; the first also runs the Orionjs app's.
     pub fn jobs(mut self, jobs: Jobs) -> Self {
-        self.jobs = Some(jobs);
+        self.jobs.push(jobs);
         self
     }
 
@@ -217,7 +221,7 @@ impl App {
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
 
         let mut services = Vec::new();
-        if self.jobs.is_some() {
+        if !self.jobs.is_empty() {
             services.push("jobs");
         }
         // Without Pulse, Rust only answers requests and the app keeps consuming its events.
@@ -281,14 +285,14 @@ impl App {
 
 /// The jobs and echoes running in this host.
 struct Controllers {
-    jobs: Option<JobsHandle>,
+    jobs: Vec<JobsHandle>,
     echoes: Option<EchoesHandle>,
     echoes_router: Option<Router>,
 }
 
 impl Controllers {
     async fn start(
-        jobs: Option<Jobs>,
+        jobs: Vec<Jobs>,
         echoes: Option<Echoes>,
         node: Option<&NodeClient>,
     ) -> Result<Self> {
@@ -299,17 +303,24 @@ impl Controllers {
             }
             None => (None, None),
         };
-        let jobs = jobs.map(|jobs| jobs.start(node.cloned()));
-        Ok(Self { jobs, echoes, echoes_router })
+        // The first pool also runs the app's jobs, except the ones the other pools run in Rust.
+        let mut pools = jobs.into_iter();
+        let mut handles = Vec::new();
+        if let Some(first) = pools.next() {
+            let others: Vec<Jobs> = pools.collect();
+            let elsewhere = others.iter().flat_map(Jobs::job_names);
+            handles.push(first.runs_elsewhere(elsewhere.collect::<Vec<_>>()).start(node.cloned()));
+            handles.extend(others.into_iter().map(|jobs| jobs.start(None)));
+        }
+        Ok(Self { jobs: handles, echoes, echoes_router })
     }
 
     /// Stops taking work and waits for what is running. Node keeps running until then, so
     /// the jobs and echoes it executes can finish.
     async fn stop(self) {
         let jobs = async {
-            if let Some(jobs) = self.jobs {
-                jobs.stop().await;
-            }
+            let mut pools: tokio::task::JoinSet<()> = self.jobs.into_iter().map(JobsHandle::stop).collect();
+            while pools.join_next().await.is_some() {}
         };
         let echoes = async {
             if let Some(echoes) = self.echoes {

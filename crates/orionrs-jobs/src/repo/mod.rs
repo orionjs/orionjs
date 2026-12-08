@@ -21,8 +21,10 @@ pub(crate) use claim::{AcquisitionHint, Claimed};
 pub(crate) use events::EventRecord;
 pub(crate) use writes::HistoryEntry;
 
-pub(crate) const RECORDS_COLLECTION: &str = "orionjs.jobs_dogs_records";
-pub(crate) const HISTORY_COLLECTION: &str = "orionjs.jobs_dogs_history";
+/// The collection of the jobs' records (their schedule and lock), the same as dogs'.
+pub const RECORDS_COLLECTION: &str = "orionjs.jobs_dogs_records";
+/// The collection of the jobs' executions, the same as dogs'.
+pub const HISTORY_COLLECTION: &str = "orionjs.jobs_dogs_history";
 const LOCK_ID_INDEX_NAME: &str = "jobs_dogs_records_lock_id";
 const PARTITION_JOB_NAME_INDEX_NAME: &str =
     "jobs_dogs_records_partition_job_name_priority_next_run";

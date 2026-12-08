@@ -87,8 +87,8 @@ pub use input::{Patch, ToBson, Trim, trim};
 pub use paginated::{Paginated, Pagination, paginated_id};
 pub use params::{Params, ParamsQuery, ResolverInfo};
 pub use pubsub::{PubSub, PubSubStream, channel_name};
-pub use request::GraphQLRequest;
-pub use response::execute;
+pub use request::{GraphQLBatchRequest, GraphQLRequest};
+pub use response::{execute, execute_batch};
 pub use subscriptions::Subscriptions;
 
 use async_graphql::{ObjectType, Schema, SchemaBuilder, SubscriptionType};

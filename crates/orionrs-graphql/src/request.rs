@@ -40,37 +40,95 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLRequest {
     type Rejection = Response;
 
     async fn from_request(request: Request, _state: &S) -> Result<Self, Response> {
-        if !is_preflighted(request.headers()) {
-            return Err(bad_request(StatusCode::BAD_REQUEST, CSRF_MESSAGE));
+        match read(request).await? {
+            Read::Get(request) => Ok(Self { request: *request, is_get: true }),
+            Read::Post(Value::Array(_)) => Err(bad_request(StatusCode::BAD_REQUEST, "Operation batching disabled.")),
+            Read::Post(body) => from_post(body),
         }
-        if request.method() == Method::GET {
-            let Query(params) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
-                .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "Invalid query string"))?;
-            return from_search_params(&params).map(|request| Self { request, is_get: true });
+    }
+}
+
+const MISSING_BODY: &str = "POST body missing, invalid Content-Type, or JSON object has no keys.";
+
+fn from_post(body: Value) -> Result<GraphQLRequest, Response> {
+    match body {
+        Value::Object(body) if !body.is_empty() => {
+            from_body(&body).map(|request| GraphQLRequest { request, is_get: false })
         }
-        if request.method() != Method::POST {
-            let mut response =
-                bad_request(StatusCode::METHOD_NOT_ALLOWED, "Apollo Server supports only GET/POST requests.");
-            response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET, POST"));
-            return Err(response);
+        _ => Err(bad_request(StatusCode::BAD_REQUEST, MISSING_BODY)),
+    }
+}
+
+/// A request read up to its operation: the `GET` parameters or the `POST` JSON body.
+enum Read {
+    Get(Box<async_graphql::Request>),
+    Post(Value),
+}
+
+async fn read(request: Request) -> Result<Read, Response> {
+    if !is_preflighted(request.headers()) {
+        return Err(bad_request(StatusCode::BAD_REQUEST, CSRF_MESSAGE));
+    }
+    if request.method() == Method::GET {
+        let Query(params) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
+            .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "Invalid query string"))?;
+        return from_search_params(&params).map(|request| Read::Get(Box::new(request)));
+    }
+    if request.method() != Method::POST {
+        let mut response =
+            bad_request(StatusCode::METHOD_NOT_ALLOWED, "Apollo Server supports only GET/POST requests.");
+        response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET, POST"));
+        return Err(response);
+    }
+    if !is_json(request.headers()) {
+        return Err(bad_request(StatusCode::BAD_REQUEST, MISSING_BODY));
+    }
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|error| {
+        if is_too_large(&error) {
+            bad_request(StatusCode::PAYLOAD_TOO_LARGE, "request entity too large")
+        } else {
+            // The client went away or sent a broken body: not a size problem.
+            bad_request(StatusCode::BAD_REQUEST, "Unable to read the request body")
         }
-        if !is_json(request.headers()) {
-            return Err(bad_request(StatusCode::BAD_REQUEST, "POST body missing, invalid Content-Type, or JSON object has no keys."));
-        }
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|error| {
-            if is_too_large(&error) {
-                bad_request(StatusCode::PAYLOAD_TOO_LARGE, "request entity too large")
-            } else {
-                // The client went away or sent a broken body: not a size problem.
-                bad_request(StatusCode::BAD_REQUEST, "Unable to read the request body")
+    })?;
+    serde_json::from_slice::<Value>(&bytes)
+        .map(Read::Post)
+        .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "POST body sent invalid JSON."))
+}
+
+/// A [`GraphQLRequest`] that may also be a batch: a `POST` body with an array of operations,
+/// what Apollo Client sends with `BatchHttpLink` (`batch: true`). Apollo Server 4 refuses
+/// batches, like [`GraphQLRequest`]; use this for clients of an older server that send them.
+/// Run it with [`crate::execute_batch`].
+#[derive(Debug)]
+pub struct GraphQLBatchRequest {
+    pub(crate) requests: Vec<GraphQLRequest>,
+    /// Sent as an array, so answered as one.
+    pub(crate) is_batch: bool,
+}
+
+impl GraphQLBatchRequest {
+    /// Data for the resolvers of each operation, read with `context.data::<D>()`.
+    #[must_use]
+    pub fn data<D: Any + Clone + Send + Sync>(mut self, data: D) -> Self {
+        self.requests = self.requests.into_iter().map(|request| request.data(data.clone())).collect();
+        self
+    }
+}
+
+impl<S: Send + Sync> FromRequest<S> for GraphQLBatchRequest {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, _state: &S) -> Result<Self, Response> {
+        match read(request).await? {
+            Read::Get(request) => {
+                Ok(Self { requests: vec![GraphQLRequest { request: *request, is_get: true }], is_batch: false })
             }
-        })?;
-        let body = serde_json::from_slice::<Value>(&bytes)
-            .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "POST body sent invalid JSON."))?;
-        match body {
-            Value::Array(_) => Err(bad_request(StatusCode::BAD_REQUEST, "Operation batching disabled.")),
-            Value::Object(body) if !body.is_empty() => from_body(&body).map(|request| Self { request, is_get: false }),
-            _ => Err(bad_request(StatusCode::BAD_REQUEST, "POST body missing, invalid Content-Type, or JSON object has no keys.")),
+            Read::Post(Value::Array(operations)) if !operations.is_empty() => {
+                let requests = operations.into_iter().map(from_post).collect::<Result<_, _>>()?;
+                Ok(Self { requests, is_batch: true })
+            }
+            Read::Post(body) => from_post(body).map(|request| Self { requests: vec![request], is_batch: false }),
         }
     }
 }

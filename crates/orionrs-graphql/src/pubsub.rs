@@ -117,17 +117,22 @@ impl PubSub {
     /// Publishes `data` to the subscribers of `name` with `params`, like
     /// `subscription.publish(params, data)` in JS. `params` must be what the subscribers sent
     /// as arguments: an argument left out is not the same as `null`.
-    #[cfg_attr(not(feature = "redis"), expect(clippy::unused_async, reason = "async with Redis"))]
     pub async fn publish(&self, name: &str, params: &impl Serialize, data: &impl Serialize) -> Result<()> {
-        let params = to_json(params, "params")?;
+        let channel = channel_name(name, &to_json(params, "params")?);
+        self.publish_to_channel(&channel, name, data).await
+    }
+
+    /// [`PubSub::publish`] on a channel named another way, like the subscriptions of Orionjs
+    /// v3 (which hashed the params with `object-hash`). The payload is still `{[name]: data}`.
+    #[cfg_attr(not(feature = "redis"), expect(clippy::unused_async, reason = "async with Redis"))]
+    pub async fn publish_to_channel(&self, channel: &str, name: &str, data: &impl Serialize) -> Result<()> {
         let data = to_json(data, "data")?;
-        let channel = channel_name(name, &params);
         let payload = Value::Object([(name.to_string(), data)].into_iter().collect());
         #[cfg(feature = "redis")]
         if let Some(redis) = &self.inner.redis {
-            return redis.publish(&channel, &payload).await;
+            return redis.publish(channel, &payload).await;
         }
-        self.inner.deliver(&channel, Arc::new(payload));
+        self.inner.deliver(channel, Arc::new(payload));
         Ok(())
     }
 
@@ -149,13 +154,24 @@ impl PubSub {
 
     /// The events of `name` with `params`, for a subscription whose channel doesn't come from
     /// its arguments.
-    #[cfg_attr(not(feature = "redis"), expect(clippy::unused_async, reason = "async with Redis"))]
     pub async fn subscribe_to<T: DeserializeOwned + Send + 'static>(
         &self,
         name: &str,
         params: &impl Serialize,
     ) -> Result<PubSubStream<T>> {
         let channel = channel_name(name, &to_json(params, "params")?);
+        self.subscribe_to_channel(&channel, name).await
+    }
+
+    /// The events published on a channel named another way ([`PubSub::publish_to_channel`]),
+    /// each the `data` under `name` in its payload.
+    #[cfg_attr(not(feature = "redis"), expect(clippy::unused_async, reason = "async with Redis"))]
+    pub async fn subscribe_to_channel<T: DeserializeOwned + Send + 'static>(
+        &self,
+        channel: &str,
+        name: &str,
+    ) -> Result<PubSubStream<T>> {
+        let channel = channel.to_string();
         let receiver = {
             let mut channels = self.inner.channels();
             let entry = channels

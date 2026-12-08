@@ -182,6 +182,34 @@ async fn rust_jobs_win_over_node_jobs_with_the_same_name() {
     db.drop().await.unwrap();
 }
 
+/// Two pools of one host: the first runs the app's jobs, but not one the second runs in Rust.
+#[tokio::test]
+async fn node_jobs_skip_the_rust_jobs_of_other_pools() {
+    let db = test_db("node_other_pools").await;
+    let (running, max) = counters();
+    let manifest = jobs_manifest(4, json!({"shared": {"type": "event"}}));
+    let node = FakeNode::new(Some(manifest), js_executor(&db, Duration::ZERO, running, max));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let rust_runs = runs.clone();
+    let shared = EventJob::new(move |_: Shared, _| {
+        let runs = rust_runs.clone();
+        async move { Ok(runs.fetch_add(1, Ordering::SeqCst)) }
+    });
+    let other_pool = fast_jobs(&db).job(shared);
+    let first_pool = fast_jobs(&db).runs_elsewhere(other_pool.job_names());
+    let scheduler = other_pool.scheduler();
+
+    let first = first_pool.start_with(Some(node.clone()));
+    let other = other_pool.start_with(None);
+    scheduler.schedule(&Shared {}, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || runs.load(Ordering::SeqCst) == 1).await;
+    first.stop().await;
+    other.stop().await;
+
+    assert!(node.calls("jobs.execute").is_empty());
+    db.drop().await.unwrap();
+}
+
 #[tokio::test]
 async fn node_jobs_use_the_node_capacity() {
     let db = test_db("node_capacity").await;
