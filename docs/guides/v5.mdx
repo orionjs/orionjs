@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.9`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.10`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -345,7 +345,8 @@ let ids = examples.insert_all(&[first, second]).await?;
 Connections use a pool of 100 connections, the Node driver's default, unless the url sets
 `maxPoolSize` (the Rust driver's default is 10). When the url enables TLS, `mongo_tls_ca_file` /
 `MONGO_TLS_CA_FILE` sets the CA of clusters with a private CA, what `NODE_EXTRA_CA_CERTS` does in
-Node. Pulse's `ConnectOptions::from_url` also trusts `MONGO_TLS_CA_FILE` from the process; with the
+Node. `mongo::connect_url(url)` and Pulse's `ConnectOptions::from_url` also trust `MONGO_TLS_CA_FILE`
+from the process (`mongo::client_options_for_url(env(), url)` reads the env file too); with the
 CA in the env file, set it yourself:
 
 ```rust
@@ -380,6 +381,10 @@ mongo::ensure_indexes(&examples, [
 ])
 .await;
 ```
+
+Replacing an index rebuilds it, which can take long on a large collection. For one where that
+shouldn't happen on start, `mongo::ensure_indexes_with(&collection, indexes, IndexConflicts::Log)`
+leaves an index that exists with other options as it is and logs it, to change it by hand.
 
 ## GraphQL
 
@@ -464,6 +469,9 @@ App::new().routes(Router::new().route("/graphql", get(graphql).post(graphql)).wi
   above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
   resolvers to match that behavior. Errors have the `path` of their field, also in dynamic schemas
   (`async_graphql::dynamic`, with `.extension(orionrs_graphql::Apollo)`).
+- **Batches:** refused, like Apollo Server 4. For clients of an older server that send them
+  (Apollo Client's `BatchHttpLink`), take a `GraphQLBatchRequest` and run it with
+  `orionrs_graphql::execute_batch`: an array of operations is answered with an array of results.
 - **Requests:** CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status
   codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for missing variables
   or variables of the wrong type. `orionrs-graphql` needs Rust 1.89, like `async-graphql`. Like
@@ -633,6 +641,10 @@ is not the same as `null`. The events are decoded into the field's type, so its 
 match what the publisher sends. While a Node worker still serves `/subscriptions`, don't mount the
 route in Rust: the host forwards WebSockets to Node.
 
+For channels named another way (Orionjs v3 hashed the params with `object-hash`), use
+`publish_to_channel(channel, name, data)` and `subscribe_to_channel(channel, name)`, with the
+channel name already built. The payload is still `{[name]: data}`.
+
 ## Jobs
 
 With `App::jobs(...)`, the host schedules and runs jobs from `orionjs.jobs_dogs_records` and
@@ -704,7 +716,25 @@ scheduler
 
 Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`, or JS
 `job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with
-`context.extend_lock_time(duration).await` and check `context.is_stale()`.
+`context.extend_lock_time(duration).await` and check `context.is_stale()`. On shutdown the host waits
+for running jobs, so a job that runs until its work is done (a loop) should end with
+`context.stopping()` (or check `context.is_stopping()`):
+
+```rust
+RecurrentJob::every("watchSocket", Duration::from_secs(60), |context| async move {
+    loop {
+        tokio::select! {
+            () = context.stopping() => return Ok(()),
+            () = tokio::time::sleep(Duration::from_secs(10)) => context.extend_lock_time(Duration::from_secs(60)).await?,
+        }
+    }
+})
+```
+
+Call `App::jobs(...)` once per pool to keep long jobs from taking the workers of the others, like
+several `startWorkers` in dogs: each `Jobs` has its own `JobsConfig` and claims only its own jobs
+(the first one also runs the Orionjs app's). `orionrs::jobs::RECORDS_COLLECTION` and
+`HISTORY_COLLECTION` name the collections, for tools that read them.
 
 To be told when an event job runs out of tries, like `onMaxTriesReached` in `startWorkers`, pass
 `.on_max_tries_reached(...)` to `Jobs`. Like in JS, it runs after the job is marked

@@ -70,7 +70,7 @@ pub(crate) async fn execute(
         }
     }
 
-    let context = JobContext::new(record.clone(), shared.repo.clone(), lock_time);
+    let context = JobContext::new(record.clone(), shared.repo.clone(), lock_time, shared.subscribe_stop());
     let execution = Execution { shared: &shared, job: &job, record, started_at: DateTime::now() };
     let task = tokio::spawn((job.handler)(
         execution.record.params.clone().unwrap_or(Bson::Null),
@@ -273,6 +273,39 @@ mod tests {
         let execution = history.find_one(doc! {"jobName": "losesItsLock"}).await.unwrap().unwrap();
         assert_eq!(execution.get_str("status").unwrap(), "stale");
         assert!(find_one(&db, doc! {"jobName": "losesItsLock"}).await.is_some());
+        db.drop().await.unwrap();
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct RunsForever {}
+
+    impl Job for RunsForever {
+        const NAME: &'static str = "runsForever";
+    }
+
+    /// A job that would run forever ends when the host stops, so `stop` doesn't hang.
+    #[tokio::test]
+    async fn tells_running_jobs_the_host_is_stopping() {
+        let db = test_db("stopping").await;
+        let started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let running = started.clone();
+        let job = EventJob::new(move |_: RunsForever, context| {
+            let running = running.clone();
+            async move {
+                assert!(!context.is_stopping());
+                running.notify_one();
+                context.stopping().await;
+                assert!(context.is_stopping());
+                Ok(())
+            }
+        });
+        let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
+        let jobs = Jobs::new(db.clone()).with_config(config).job(job);
+        let scheduler = jobs.scheduler();
+        let handle = jobs.start(None);
+        scheduler.schedule(&RunsForever {}, ScheduleOptions::new()).await.unwrap();
+        started.notified().await;
+        tokio::time::timeout(Duration::from_secs(5), handle.stop()).await.unwrap();
         db.drop().await.unwrap();
     }
 }

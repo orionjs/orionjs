@@ -127,6 +127,17 @@ async fn serves_subscriptions_over_graphql_ws() {
     assert_eq!(receive(&mut operator).await, json!({"id": "1", "type": "complete"}));
 }
 
+/// A channel named another way (Orionjs v3 hashed params with `object-hash`).
+#[tokio::test]
+async fn publishes_on_channels_named_another_way() {
+    let pubsub = PubSub::memory();
+    let mut events = pubsub.subscribe_to_channel::<Call>("onCallUpdate_v3hash", "onCallUpdate").await.unwrap();
+    let call = Call { id: "c1".into(), status: "open".into() };
+    pubsub.publish_to_channel("onCallUpdate_v3hash", "onCallUpdate", &call).await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(1), events.next()).await.unwrap().unwrap();
+    assert_eq!(event.id, "c1");
+}
+
 #[cfg(feature = "redis")]
 mod redis {
     use std::time::Duration;

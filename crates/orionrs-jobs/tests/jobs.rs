@@ -374,3 +374,58 @@ async fn stop_waits_for_running_executions_and_respects_capacity() {
     assert_eq!(find_all(&records(&db), by_name("slow")).await.len(), 3);
     db.drop().await.unwrap();
 }
+
+#[derive(Serialize, Deserialize)]
+struct SlowPool {}
+
+impl Job for SlowPool {
+    const NAME: &'static str = "slowPool";
+}
+
+#[derive(Serialize, Deserialize)]
+struct QuickPool {}
+
+impl Job for QuickPool {
+    const NAME: &'static str = "quickPool";
+}
+
+/// Separate pools on one database: a long job in one doesn't take the worker of the other.
+#[tokio::test]
+async fn pools_claim_their_own_jobs_with_their_own_workers() {
+    let db = test_db("pools").await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let slow_release = release.clone();
+    let slow = EventJob::new(move |_: SlowPool, _| {
+        let release = slow_release.clone();
+        async move {
+            release.notified().await;
+            Ok(())
+        }
+    });
+    let quick_runs = counter();
+    let runs = quick_runs.clone();
+    let quick = EventJob::new(move |_: QuickPool, _| {
+        let runs = runs.clone();
+        async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    let one_worker = || JobsConfig { workers_count: 1, ..fast_config() };
+    let slow_pool = Jobs::new(db.clone()).with_config(one_worker()).job(slow);
+    let quick_pool = Jobs::new(db.clone()).with_config(one_worker()).job(quick);
+    let scheduler = slow_pool.scheduler();
+    let slow_handle = slow_pool.start(None);
+    let quick_handle = quick_pool.start(None);
+
+    scheduler.schedule(&SlowPool {}, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || slow_handle.running_executions() == 1).await;
+    scheduler.schedule(&QuickPool {}, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || quick_runs.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(quick_handle.running_executions(), 0);
+
+    release.notify_one();
+    slow_handle.stop().await;
+    quick_handle.stop().await;
+    db.drop().await.unwrap();
+}

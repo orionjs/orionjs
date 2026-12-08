@@ -6,7 +6,7 @@ mod claim_loop;
 mod probe;
 mod reconciler;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orionrs_core::node::NodeClient;
@@ -57,6 +57,7 @@ pub struct Jobs {
     config: JobsConfig,
     definitions: HashMap<String, JobDefinition>,
     on_max_tries_reached: Option<MaxTriesHandler>,
+    elsewhere: HashSet<String>,
 }
 
 pub(crate) type MaxTriesHandler = Arc<dyn Fn(JobToRun) -> BoxFuture<orionrs_core::Result<()>> + Send + Sync>;
@@ -78,6 +79,7 @@ impl Jobs {
             config: JobsConfig::default(),
             definitions: HashMap::new(),
             on_max_tries_reached: None,
+            elsewhere: HashSet::new(),
         }
     }
 
@@ -119,6 +121,19 @@ impl Jobs {
         Scheduler::from_repo(self.repo.clone(), self.config.n_partitions)
     }
 
+    /// The names of its Rust jobs.
+    pub fn job_names(&self) -> Vec<String> {
+        self.definitions.keys().cloned().collect()
+    }
+
+    /// Jobs that another `Jobs` of this host runs in Rust (a separate pool): with a Node
+    /// worker, their Orionjs versions aren't run in Node either. `App` sets it when it has
+    /// several `Jobs`.
+    pub fn runs_elsewhere(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.elsewhere.extend(names);
+        self
+    }
+
     /// Starts claiming jobs: the Rust ones, and with `node`, the ones the app registered in
     /// its `jobs` manifest that Rust doesn't define. Must run inside a tokio runtime.
     pub fn start(self, node: Option<NodeClient>) -> JobsHandle {
@@ -132,6 +147,7 @@ impl Jobs {
             config: self.config,
             rust_jobs: self.definitions,
             on_max_tries_reached: self.on_max_tries_reached,
+            elsewhere: self.elsewhere,
             node,
             capacity: watch::channel(0).0,
             changes: watch::channel(0).0,
@@ -203,6 +219,8 @@ pub(crate) struct Shared {
     pub config: JobsConfig,
     pub rust_jobs: HashMap<String, JobDefinition>,
     pub on_max_tries_reached: Option<MaxTriesHandler>,
+    /// Rust jobs of another `Jobs` of the host, not run in Node.
+    pub elsewhere: HashSet<String>,
     pub node: Option<Arc<dyn NodeHost>>,
     state: Mutex<State>,
     /// Bumped whenever an execution releases its capacity.
@@ -258,6 +276,10 @@ impl Shared {
 
     pub(crate) fn is_stopped(&self) -> bool {
         *self.stop.borrow()
+    }
+
+    pub(crate) fn subscribe_stop(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
     }
 
     pub(crate) async fn stopped(&self) {

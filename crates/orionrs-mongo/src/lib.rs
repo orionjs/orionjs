@@ -46,9 +46,21 @@ pub async fn connect_named(env: &Env, name: &str) -> Result<Database, Error> {
 }
 
 /// Connects to `url`, with a pool of 100 connections (the Node driver's) unless the url sets
-/// `maxPoolSize`.
+/// `maxPoolSize`, and the CA file in `MONGO_TLS_CA_FILE` (from the process) when the url enables
+/// TLS without its own `tlsCAFile`. With the CA in the Orionjs env file, use
+/// [`client_options_for_url`].
 pub async fn connect_url(url: &str) -> Result<Database, Error> {
-    connect_with(parse_url(url).await?)
+    let mut options = parse_url(url).await?;
+    trust_ca_file(&mut options, std::env::var("MONGO_TLS_CA_FILE").ok().filter(|path| !path.is_empty()));
+    connect_with(options)
+}
+
+/// The options of another url (a second cluster), like [`client_options`]: the pool of the
+/// Node driver and the CA in `mongo_tls_ca_file` / `MONGO_TLS_CA_FILE` for a TLS url.
+pub async fn client_options_for_url(env: &Env, url: &str) -> Result<ClientOptions, Error> {
+    let mut options = parse_url(url).await?;
+    trust_ca_file(&mut options, env.get("mongo_tls_ca_file", "MONGO_TLS_CA_FILE"));
+    Ok(options)
 }
 
 /// The options [`connect`] (`name` = `"main"`) and [`connect_named`] use: the connection's url
@@ -64,14 +76,17 @@ pub async fn connect_url(url: &str) -> Result<Database, Error> {
 /// # Ok(()) }
 /// ```
 pub async fn client_options(env: &Env, name: &str) -> Result<ClientOptions, Error> {
-    let mut options = parse_url(&get_url(env, name)?).await?;
+    client_options_for_url(env, &get_url(env, name)?).await
+}
+
+/// The CA file of a TLS connection that doesn't set its own.
+fn trust_ca_file(options: &mut ClientOptions, ca_file: Option<String>) {
     if let Some(Tls::Enabled(tls)) = &mut options.tls
         && tls.ca_file_path.is_none()
-        && let Some(ca_file) = env.get("mongo_tls_ca_file", "MONGO_TLS_CA_FILE")
+        && let Some(ca_file) = ca_file
     {
         tls.ca_file_path = Some(ca_file.into());
     }
-    Ok(options)
 }
 
 /// The options of a MongoDB url, with the pool size of the Node driver unless the url sets
@@ -110,7 +125,7 @@ mod insert;
 pub use errors::{MongoResultExt, orion_error};
 pub use id::{Id, IdPrefix};
 pub use insert::InsertExt;
-pub use indexes::ensure_indexes;
+pub use indexes::{IndexConflicts, ensure_indexes, ensure_indexes_with};
 
 const UNMISTAKABLE_CHARS: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghjkmnopqrstuvwxyz";
 
@@ -246,6 +261,10 @@ mod tests {
         assert_eq!(ca_file(&options), Some("/own.pem".into()));
         let options = client_options(&env("mongodb://localhost:3003/db"), "main").await.unwrap();
         assert!(!matches!(options.tls, Some(Tls::Enabled(_))));
+
+        // Another cluster's url, with the same CA.
+        let other = client_options_for_url(&env("mongodb://unused"), "mongodb://other:27017/db?tls=true").await.unwrap();
+        assert_eq!(ca_file(&other), Some("/etc/ca.pem".into()));
     }
 }
 

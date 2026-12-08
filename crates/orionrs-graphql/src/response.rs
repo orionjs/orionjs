@@ -70,6 +70,23 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
     json_response(StatusCode::OK, &body)
 }
 
+/// Runs a [`crate::GraphQLBatchRequest`]: a single operation like [`execute`], and a batch
+/// with each operation run at the same time and answered like [`execute`] would, in an array
+/// (`200`), like the batches of Apollo Server 3.
+pub async fn execute_batch<E: Executor>(executor: &E, request: crate::GraphQLBatchRequest) -> Response {
+    let crate::GraphQLBatchRequest { mut requests, is_batch } = request;
+    if !is_batch && let Some(request) = requests.pop() {
+        return execute(executor, request).await;
+    }
+    let responses = futures_util::future::join_all(requests.into_iter().map(|request| execute(executor, request))).await;
+    let mut bodies = Vec::with_capacity(responses.len());
+    for response in responses {
+        let bytes = http_body_util::BodyExt::collect(response.into_body()).await.map(http_body_util::Collected::to_bytes).unwrap_or_default();
+        bodies.push(serde_json::from_slice::<Value>(&bytes).unwrap_or_default());
+    }
+    json_response(StatusCode::OK, &Value::Array(bodies))
+}
+
 /// `JSON.stringify` writes a `Float` that is an integer without a fraction (`1`, not `1.0`).
 fn write_numbers_like_js(value: &mut Value) {
     match value {

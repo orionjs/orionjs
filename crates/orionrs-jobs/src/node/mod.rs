@@ -98,7 +98,7 @@ impl NodeJobs {
         };
         let rust_jobs: &HashMap<String, JobDefinition> = &shared.rust_jobs;
         let (overridden, jobs): (Vec<_>, Vec<_>) =
-            jobs_manifest.jobs.into_iter().partition(|(name, _)| rust_jobs.contains_key(name));
+            jobs_manifest.jobs.into_iter().partition(|(name, _)| rust_jobs.contains_key(name) || shared.elsewhere.contains(name));
         if !overridden.is_empty() {
             let names: Vec<_> = overridden.into_iter().map(|(name, _)| name).collect();
             tracing::info!("Jobs defined in Rust and Orionjs run in Rust: {}", names.join(", "));

@@ -35,10 +35,12 @@ struct Inner {
     lock: watch::Sender<LockState>,
     finished: AtomicBool,
     extending: Mutex<()>,
+    /// `true` once the scheduler is stopping.
+    stop: watch::Receiver<bool>,
 }
 
 impl JobContext {
-    pub(crate) fn new(record: JobToRun, repo: JobsRepo, lock_time: Duration) -> Self {
+    pub(crate) fn new(record: JobToRun, repo: JobsRepo, lock_time: Duration, stop: watch::Receiver<bool>) -> Self {
         let lock = LockState { deadline: Instant::now() + lock_time, lost: false };
         let inner = Inner {
             record,
@@ -46,6 +48,7 @@ impl JobContext {
             lock: watch::channel(lock).0,
             finished: AtomicBool::new(false),
             extending: Mutex::new(()),
+            stop,
         };
         Self { inner: Arc::new(inner) }
     }
@@ -99,6 +102,19 @@ impl JobContext {
                 Err(error)
             }
         }
+    }
+
+    /// Whether the host is shutting down. [`crate::JobsHandle::stop`] waits for the running
+    /// executions, so a job that runs for long (a loop that renews its lock) should end.
+    pub fn is_stopping(&self) -> bool {
+        *self.inner.stop.borrow()
+    }
+
+    /// Resolves once the host starts shutting down, to `select!` on in a job that would
+    /// otherwise run until its work is done.
+    pub async fn stopping(&self) {
+        let mut stop = self.inner.stop.clone();
+        let _ = stop.wait_for(|stopping| *stopping).await;
     }
 
     fn is_inactive(&self) -> bool {
