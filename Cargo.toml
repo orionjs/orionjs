@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["packages", "examples"]
 
 [workspace.package]
-version = "5.1.10"
+version = "5.1.11"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -13,13 +13,13 @@ repository = "https://github.com/orionjs/orionjs"
 homepage = "https://orionjs.com"
 
 [workspace.dependencies]
-orionrs-core = { path = "crates/orionrs-core", version = "5.1.10" }
-orionrs-echoes = { path = "crates/orionrs-echoes", version = "5.1.10" }
-orionrs-env = { path = "crates/orionrs-env", version = "5.1.10" }
-orionrs-graphql = { path = "crates/orionrs-graphql", version = "5.1.10" }
-orionrs-jobs = { path = "crates/orionrs-jobs", version = "5.1.10" }
-orionrs-mongo = { path = "crates/orionrs-mongo", version = "5.1.10" }
-orionrs-pulse = { path = "crates/orionrs-pulse", version = "5.1.10" }
+orionrs-core = { path = "crates/orionrs-core", version = "5.1.11" }
+orionrs-echoes = { path = "crates/orionrs-echoes", version = "5.1.11" }
+orionrs-env = { path = "crates/orionrs-env", version = "5.1.11" }
+orionrs-graphql = { path = "crates/orionrs-graphql", version = "5.1.11" }
+orionrs-jobs = { path = "crates/orionrs-jobs", version = "5.1.11" }
+orionrs-mongo = { path = "crates/orionrs-mongo", version = "5.1.11" }
+orionrs-pulse = { path = "crates/orionrs-pulse", version = "5.1.11" }
 aes-gcm = "0.10"
 axum = "0.8.3"
 base64 = "0.22"
@@ -60,3 +60,10 @@ return_self_not_must_use = "allow"
 # Nearly every public function returns `orionrs_core::Result`; the errors are the documented
 # `Error` variants, so an `# Errors` section on each would repeat the same sentence.
 missing_errors_doc = "allow"
+
+# Line tables are enough for backtraces; full debug info made target/ huge and linking slow.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

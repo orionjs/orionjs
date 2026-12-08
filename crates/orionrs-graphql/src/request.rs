@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use axum::body::to_bytes;
+use axum::body::Bytes;
 use axum::extract::{FromRequest, Query, Request};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
@@ -11,14 +11,16 @@ use serde_json::{Map, Value};
 
 use crate::response::bad_request;
 
-/// The body limit of `bodyParser.json()`, which `@orion-js/graphql` uses.
-const BODY_LIMIT: usize = 100 * 1024;
 
 const CSRF_MESSAGE: &str = "This operation has been blocked as a potential Cross-Site Request Forgery (CSRF). Please either specify a 'content-type' header (with a type that is not one of application/x-www-form-urlencoded, multipart/form-data, text/plain) or provide a non-empty value for one of the following headers: x-apollo-operation-name, apollo-require-preflight\n";
 
 /// A GraphQL request from `POST` (a JSON body) or `GET` (query parameters), answered with an
 /// Apollo error when Apollo would refuse it: requests a browser can send without a preflight
 /// (CSRF prevention), batches, and bodies that aren't a GraphQL operation.
+///
+/// The body can be as large as axum allows: 2 MB, or what the route sets with
+/// `.layer(axum::extract::DefaultBodyLimit::max(bytes))` (`bodyParserOptions.limit` in JS).
+/// A larger one answers `413`.
 ///
 /// Add the request's data (the viewer, for example) with [`GraphQLRequest::data`] and run it
 /// with [`crate::execute`].
@@ -83,8 +85,9 @@ async fn read(request: Request) -> Result<Read, Response> {
     if !is_json(request.headers()) {
         return Err(bad_request(StatusCode::BAD_REQUEST, MISSING_BODY));
     }
-    let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|error| {
-        if is_too_large(&error) {
+    // Up to axum's body limit: 2 MB, or the route's `DefaultBodyLimit`.
+    let bytes = Bytes::from_request(request, &()).await.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
             bad_request(StatusCode::PAYLOAD_TOO_LARGE, "request entity too large")
         } else {
             // The client went away or sent a broken body: not a size problem.
@@ -131,18 +134,6 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLBatchRequest {
             Read::Post(body) => from_post(body).map(|request| Self { requests: vec![request], is_batch: false }),
         }
     }
-}
-
-/// Whether reading the body failed because it is over [`BODY_LIMIT`].
-fn is_too_large(error: &axum::Error) -> bool {
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(error) = source {
-        if error.is::<http_body_util::LengthLimitError>() {
-            return true;
-        }
-        source = error.source();
-    }
-    false
 }
 
 fn from_body(body: &Map<String, Value>) -> Result<async_graphql::Request, Response> {

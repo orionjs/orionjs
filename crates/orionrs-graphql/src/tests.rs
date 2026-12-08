@@ -329,9 +329,13 @@ async fn refuses_requests_apollo_refuses() {
     let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from("{")).unwrap();
     assert_eq!(send(request).await, (StatusCode::BAD_REQUEST, bad_request("POST body sent invalid JSON.")));
 
-    let too_large = format!("{{\"query\": \"{}\"}}", " ".repeat(200 * 1024));
-    let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from(too_large)).unwrap();
-    assert_eq!(send(request).await, (StatusCode::PAYLOAD_TOO_LARGE, bad_request("request entity too large")));
+    // Over axum's default limit (2 MB), unless the route raises it with `DefaultBodyLimit`.
+    let large = format!("{{\"query\": \"{{ hello }}{}\"}}", " ".repeat(3 * 1024 * 1024));
+    let large_request = || Request::post("/graphql").header("content-type", "application/json").body(Body::from(large.clone())).unwrap();
+    assert_eq!(send(large_request()).await, (StatusCode::PAYLOAD_TOO_LARGE, bad_request("request entity too large")));
+    let raised = router().layer(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024));
+    let response = raised.oneshot(large_request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 
     // A body that breaks halfway (the client went away) isn't answered as too large.
     let chunks: Vec<Result<&'static str, std::io::Error>> = vec![Ok("{\"query\""), Err(std::io::Error::other("aborted"))];
