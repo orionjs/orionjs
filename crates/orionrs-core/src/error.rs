@@ -68,6 +68,20 @@ impl Error {
         Self::Validation { errors, labels }
     }
 
+    /// `error.prependKey(prefix)` of a `ValidationError`: puts `prefix.` before each key and
+    /// label, for errors of a nested input (`updates.name`) that a form shows on its field.
+    /// Other errors stay as they are.
+    #[must_use]
+    pub fn prepend_key(self, prefix: &str) -> Self {
+        match self {
+            Self::Validation { errors, labels } => Self::Validation {
+                errors: errors.into_iter().map(|(key, code)| (format!("{prefix}.{key}"), code)).collect(),
+                labels: labels.into_iter().map(|(key, label)| (format!("{prefix}.{key}"), label)).collect(),
+            },
+            error => error,
+        }
+    }
+
     /// `new PermissionsError(kind)`: `Client is not allowed to perform this action [kind]`.
     pub fn permissions(kind: impl Into<String>) -> Self {
         let kind = kind.into();
@@ -273,6 +287,17 @@ impl IntoResponse for Error {
 #[cfg(test)]
 mod tests {
     use super::{Error, ResultExt, ValidationCode};
+
+    /// `prependKey` of a JS `ValidationError`.
+    #[test]
+    fn prepends_keys_and_labels_like_js() {
+        let error = Error::validation_with_labels([("name", "required")], [("name", "Name")]).prepend_key("updates");
+        assert_eq!(error.message(), "Validation Error: {updates.name: required}");
+        let info = error.info().unwrap();
+        assert_eq!(info["validationErrors"], serde_json::json!({"updates.name": "required"}));
+        assert_eq!(info["labels"], serde_json::json!({"updates.name": "Name"}));
+        assert_eq!(Error::user("notFound", "Not found").prepend_key("updates").code(), Some("notFound"));
+    }
 
     #[test]
     fn prints_and_sends_non_string_codes_like_js() {
