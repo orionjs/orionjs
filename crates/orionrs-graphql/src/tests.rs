@@ -328,6 +328,16 @@ async fn refuses_requests_apollo_refuses() {
 
     let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from("{")).unwrap();
     assert_eq!(send(request).await, (StatusCode::BAD_REQUEST, bad_request("POST body sent invalid JSON.")));
+
+    let too_large = format!("{{\"query\": \"{}\"}}", " ".repeat(200 * 1024));
+    let request = Request::post("/graphql").header("content-type", "application/json").body(Body::from(too_large)).unwrap();
+    assert_eq!(send(request).await, (StatusCode::PAYLOAD_TOO_LARGE, bad_request("request entity too large")));
+
+    // A body that breaks halfway (the client went away) isn't answered as too large.
+    let chunks: Vec<Result<&'static str, std::io::Error>> = vec![Ok("{\"query\""), Err(std::io::Error::other("aborted"))];
+    let body = Body::from_stream(futures_util::stream::iter(chunks));
+    let request = Request::post("/graphql").header("content-type", "application/json").body(body).unwrap();
+    assert_eq!(send(request).await, (StatusCode::BAD_REQUEST, bad_request("Unable to read the request body")));
 }
 
 #[tokio::test]

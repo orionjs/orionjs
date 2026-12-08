@@ -57,9 +57,14 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLRequest {
         if !is_json(request.headers()) {
             return Err(bad_request(StatusCode::BAD_REQUEST, "POST body missing, invalid Content-Type, or JSON object has no keys."));
         }
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| bad_request(StatusCode::PAYLOAD_TOO_LARGE, "request entity too large"))?;
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|error| {
+            if is_too_large(&error) {
+                bad_request(StatusCode::PAYLOAD_TOO_LARGE, "request entity too large")
+            } else {
+                // The client went away or sent a broken body: not a size problem.
+                bad_request(StatusCode::BAD_REQUEST, "Unable to read the request body")
+            }
+        })?;
         let body = serde_json::from_slice::<Value>(&bytes)
             .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "POST body sent invalid JSON."))?;
         match body {
@@ -68,6 +73,18 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLRequest {
             _ => Err(bad_request(StatusCode::BAD_REQUEST, "POST body missing, invalid Content-Type, or JSON object has no keys.")),
         }
     }
+}
+
+/// Whether reading the body failed because it is over [`BODY_LIMIT`].
+fn is_too_large(error: &axum::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = source {
+        if error.is::<http_body_util::LengthLimitError>() {
+            return true;
+        }
+        source = error.source();
+    }
+    false
 }
 
 fn from_body(body: &Map<String, Value>) -> Result<async_graphql::Request, Response> {

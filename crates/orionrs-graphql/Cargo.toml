@@ -16,6 +16,7 @@ async-graphql = { version = "7.2", default-features = false }
 async-graphql-value = "7.2"
 axum = { workspace = true, features = ["ws"] }
 futures-util = "0.3"
+http-body-util.workspace = true
 orionrs-core.workspace = true
 orionrs-mongo.workspace = true
 redis = { version = "1.8", optional = true, default-features = false, features = ["tokio-comp", "connection-manager"] }
@@ -32,8 +33,7 @@ redis = ["dep:redis"]
 
 [dev-dependencies]
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
-http-body-util.workspace = true
-orionrs = { path = "../orionrs", version = "5.1.8" }
+orionrs = { path = "../orionrs", version = "5.1.9" }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = "0.29"
 tower.workspace = true

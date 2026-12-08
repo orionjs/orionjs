@@ -95,6 +95,11 @@ async fn watch_task(context: &JobContext, mut task: JoinHandle<Result<Bson>>) ->
         tokio::select! {
             biased;
             result = &mut task => {
+                // Like dogs, a result that comes after the lock was lost is ignored: the
+                // execution is stale even if both happened at once.
+                if context.is_stale() {
+                    return Outcome::Stale;
+                }
                 context.mark_finished();
                 let result = result.unwrap_or_else(|error| Err(Error::internal(format!("Job panicked: {error}"))));
                 return Outcome::Finished(result);
@@ -228,5 +233,46 @@ impl Execution<'_> {
         if let Err(error) = self.shared.repo.save_execution(entry).await {
             tracing::error!(%error, "Error saving the execution of job \"{}\"", self.record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use orionrs_mongo::bson::{Document, doc};
+
+    use crate::test_support::{find_one, test_db, wait_until};
+    use crate::{EventJob, Job, Jobs, JobsConfig, ScheduleOptions};
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct LosesItsLock {}
+
+    impl Job for LosesItsLock {
+        const NAME: &'static str = "losesItsLock";
+    }
+
+    /// The lock is lost right before the handler returns: like dogs, the late success is
+    /// ignored and the event job stays, instead of being deleted as done.
+    #[tokio::test]
+    async fn ignores_a_result_that_comes_after_the_lock_was_lost() {
+        let db = test_db("late_result").await;
+        let job = EventJob::new(|_: LosesItsLock, context| async move {
+            context.mark_lost();
+            Ok(())
+        });
+        let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
+        let jobs = Jobs::new(db.clone()).with_config(config).job(job);
+        let scheduler = jobs.scheduler();
+        let handle = jobs.start(None);
+        scheduler.schedule(&LosesItsLock {}, ScheduleOptions::new()).await.unwrap();
+        let history = db.collection::<Document>(crate::repo::HISTORY_COLLECTION);
+        wait_until(async || history.count_documents(doc! {"jobName": "losesItsLock"}).await.unwrap() > 0).await;
+        handle.stop().await;
+
+        let execution = history.find_one(doc! {"jobName": "losesItsLock"}).await.unwrap().unwrap();
+        assert_eq!(execution.get_str("status").unwrap(), "stale");
+        assert!(find_one(&db, doc! {"jobName": "losesItsLock"}).await.is_some());
+        db.drop().await.unwrap();
     }
 }
