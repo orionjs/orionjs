@@ -345,7 +345,8 @@ let ids = examples.insert_all(&[first, second]).await?;
 Connections use a pool of 100 connections, the Node driver's default, unless the url sets
 `maxPoolSize` (the Rust driver's default is 10). When the url enables TLS, `mongo_tls_ca_file` /
 `MONGO_TLS_CA_FILE` sets the CA of clusters with a private CA, what `NODE_EXTRA_CA_CERTS` does in
-Node. Pulse's `ConnectOptions::from_url` also trusts `MONGO_TLS_CA_FILE` from the process; with the
+Node. `mongo::connect_url(url)` and Pulse's `ConnectOptions::from_url` also trust `MONGO_TLS_CA_FILE`
+from the process (`mongo::client_options_for_url(env(), url)` reads the env file too); with the
 CA in the env file, set it yourself:
 
 ```rust
