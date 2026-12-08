@@ -421,8 +421,9 @@ async fn pools_claim_their_own_jobs_with_their_own_workers() {
     scheduler.schedule(&SlowPool {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || slow_handle.running_executions() == 1).await;
     scheduler.schedule(&QuickPool {}, ScheduleOptions::new()).await.unwrap();
+    // The quick job ran while the slow one still held the only worker of its pool.
     wait_until(async || quick_runs.load(Ordering::SeqCst) == 1).await;
-    assert_eq!(quick_handle.running_executions(), 0);
+    assert_eq!(slow_handle.running_executions(), 1);
 
     release.notify_one();
     slow_handle.stop().await;
