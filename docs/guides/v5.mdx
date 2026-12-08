@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.11`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.12`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -570,7 +570,18 @@ impl ExamplesQuery {
 }
 ```
 
-`paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set.
+`paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set. With a
+`modelName`, the type is named after it: implement `PaginatedName` on a marker type, return
+`Paginated<T, Marker>`, and pass `Marker::MODEL_NAME` to `paginated_id`:
+
+```rust
+struct RequestList;
+
+impl orionrs_graphql::PaginatedName for RequestList {
+    const MODEL_NAME: Option<&'static str> = Some("RequestListAtWebsite");
+}
+// -> Result<Paginated<Request, RequestList>>, with paginated_id(RequestList::MODEL_NAME, ...)
+```
 
 ### Subscriptions
 
@@ -916,7 +927,8 @@ including a `PermissionsError`, becomes an internal error
 (`Echoes request error calling users/getUser: ...`), and a call that gets no answer (a connection
 error, a non-2xx status, a timeout) is `Echoes request network error calling users/getUser: ...`,
 as in JS. An `undefined` answer or field decodes like `undefined` params: `None` for an `Option`,
-`Bson::Undefined` in a `Bson` or a `Document`.
+`Bson::Undefined` in a `Bson` or a `Document`. To type a value you also keep raw (a `Bson` answer),
+decode it the same way with `orionrs::echoes::js::from_js_bson::<T>(value)`.
 
 ## Logs
 

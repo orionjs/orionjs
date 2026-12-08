@@ -84,7 +84,7 @@ pub use bigint::BigInt;
 pub use date::Date;
 pub use extension::Apollo;
 pub use input::{Patch, ToBson, Trim, trim};
-pub use paginated::{Paginated, Pagination, paginated_id};
+pub use paginated::{DefaultName, Paginated, PaginatedName, Pagination, paginated_id};
 pub use params::{Params, ParamsQuery, ResolverInfo};
 pub use pubsub::{PubSub, PubSubStream, channel_name};
 pub use request::{GraphQLBatchRequest, GraphQLRequest};

@@ -10,6 +10,21 @@ const BSON_EXPECTING: &str = "a Bson";
 /// `Bson` or a `Document` (a handler that reads raw params tells it apart from `null`, like in
 /// JS), and is `null` for everything else: `None`, or `Value::Null`. If that doesn't decode (a
 /// `#[serde(default)]` field that isn't an `Option`), `undefined` properties are left out.
+///
+/// The [`crate::Requester`] decodes answers with it; use it to type a value you also keep raw:
+///
+/// ```
+/// use orionrs_echoes::orionrs_pulse::bson::{Bson, doc};
+///
+/// #[derive(serde::Deserialize)]
+/// struct Website {
+///     domains: Option<Vec<String>>,
+/// }
+///
+/// let raw = Bson::Document(doc! {"domains": Bson::Undefined});
+/// let website: Website = orionrs_echoes::js::from_js_bson(raw).unwrap();
+/// assert!(website.domains.is_none());
+/// ```
 pub fn from_js_bson<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
     if !has_undefined(&value) {
         return bson::from_bson(value);
