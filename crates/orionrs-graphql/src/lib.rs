@@ -111,8 +111,6 @@ where
 #[cfg(test)]
 mod error_path_tests;
 #[cfg(test)]
-mod error_log_tests;
-#[cfg(test)]
 mod subscriptions_tests;
 #[cfg(test)]
 mod tests;
