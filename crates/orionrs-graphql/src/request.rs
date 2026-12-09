@@ -9,8 +9,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use serde_json::{Map, Value};
 
+use crate::options::{ErrorFormat, GraphQLOptions};
 use crate::response::bad_request;
-
 
 const CSRF_MESSAGE: &str = "This operation has been blocked as a potential Cross-Site Request Forgery (CSRF). Please either specify a 'content-type' header (with a type that is not one of application/x-www-form-urlencoded, multipart/form-data, text/plain) or provide a non-empty value for one of the following headers: x-apollo-operation-name, apollo-require-preflight\n";
 
@@ -23,11 +23,13 @@ const CSRF_MESSAGE: &str = "This operation has been blocked as a potential Cross
 /// A larger one answers `413`.
 ///
 /// Add the request's data (the viewer, for example) with [`GraphQLRequest::data`] and run it
-/// with [`crate::execute`].
+/// with [`crate::execute`]. [`GraphQLOptions`], set on the route, turn off the CSRF prevention
+/// and choose how errors are answered.
 #[derive(Debug)]
 pub struct GraphQLRequest {
     pub(crate) request: async_graphql::Request,
     pub(crate) is_get: bool,
+    pub(crate) error_format: ErrorFormat,
 }
 
 impl GraphQLRequest {
@@ -42,21 +44,21 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLRequest {
     type Rejection = Response;
 
     async fn from_request(request: Request, _state: &S) -> Result<Self, Response> {
-        match read(request).await? {
-            Read::Get(request) => Ok(Self { request: *request, is_get: true }),
+        let (read, options) = read(request).await?;
+        match read {
+            Read::Get(request) => Ok(Self { request: *request, is_get: true, error_format: options.error_format }),
             Read::Post(Value::Array(_)) => Err(bad_request(StatusCode::BAD_REQUEST, "Operation batching disabled.")),
-            Read::Post(body) => from_post(body),
+            Read::Post(body) => from_post(body, &options),
         }
     }
 }
 
 const MISSING_BODY: &str = "POST body missing, invalid Content-Type, or JSON object has no keys.";
 
-fn from_post(body: Value) -> Result<GraphQLRequest, Response> {
+fn from_post(body: Value, options: &GraphQLOptions) -> Result<GraphQLRequest, Response> {
     match body {
-        Value::Object(body) if !body.is_empty() => {
-            from_body(&body).map(|request| GraphQLRequest { request, is_get: false })
-        }
+        Value::Object(body) if !body.is_empty() => from_body(&body)
+            .map(|request| GraphQLRequest { request, is_get: false, error_format: options.error_format }),
         _ => Err(bad_request(StatusCode::BAD_REQUEST, MISSING_BODY)),
     }
 }
@@ -67,14 +69,16 @@ enum Read {
     Post(Value),
 }
 
-async fn read(request: Request) -> Result<Read, Response> {
-    if !is_preflighted(request.headers()) {
+/// The request read up to its operation, and the route's [`GraphQLOptions`].
+async fn read(request: Request) -> Result<(Read, GraphQLOptions), Response> {
+    let options = request.extensions().get::<GraphQLOptions>().cloned().unwrap_or_default();
+    if options.csrf_prevention && !is_preflighted(request.headers()) {
         return Err(bad_request(StatusCode::BAD_REQUEST, CSRF_MESSAGE));
     }
     if request.method() == Method::GET {
         let Query(params) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
             .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "Invalid query string"))?;
-        return from_search_params(&params).map(|request| Read::Get(Box::new(request)));
+        return from_search_params(&params).map(|request| (Read::Get(Box::new(request)), options));
     }
     if request.method() != Method::POST {
         let mut response =
@@ -95,14 +99,15 @@ async fn read(request: Request) -> Result<Read, Response> {
         }
     })?;
     serde_json::from_slice::<Value>(&bytes)
-        .map(Read::Post)
+        .map(|body| (Read::Post(body), options))
         .map_err(|_| bad_request(StatusCode::BAD_REQUEST, "POST body sent invalid JSON."))
 }
 
 /// A [`GraphQLRequest`] that may also be a batch: a `POST` body with an array of operations,
 /// what Apollo Client sends with `BatchHttpLink` (`batch: true`). Apollo Server 4 refuses
 /// batches, like [`GraphQLRequest`]; use this for clients of an older server that send them.
-/// Run it with [`crate::execute_batch`].
+/// Limit their size with [`GraphQLOptions::max_batch_size`]. Run it with
+/// [`crate::execute_batch`].
 #[derive(Debug)]
 pub struct GraphQLBatchRequest {
     pub(crate) requests: Vec<GraphQLRequest>,
@@ -123,15 +128,24 @@ impl<S: Send + Sync> FromRequest<S> for GraphQLBatchRequest {
     type Rejection = Response;
 
     async fn from_request(request: Request, _state: &S) -> Result<Self, Response> {
-        match read(request).await? {
+        let (read, options) = read(request).await?;
+        match read {
             Read::Get(request) => {
-                Ok(Self { requests: vec![GraphQLRequest { request: *request, is_get: true }], is_batch: false })
+                let request = GraphQLRequest { request: *request, is_get: true, error_format: options.error_format };
+                Ok(Self { requests: vec![request], is_batch: false })
             }
             Read::Post(Value::Array(operations)) if !operations.is_empty() => {
-                let requests = operations.into_iter().map(from_post).collect::<Result<_, _>>()?;
+                if let Some(max) = options.max_batch_size.filter(|max| operations.len() > *max) {
+                    let received = operations.len();
+                    let message = format!("Batch requests are limited to {max} operations. Received {received}.");
+                    return Err(bad_request(StatusCode::BAD_REQUEST, &message));
+                }
+                let requests = operations.into_iter().map(|body| from_post(body, &options)).collect::<Result<_, _>>()?;
                 Ok(Self { requests, is_batch: true })
             }
-            Read::Post(body) => from_post(body).map(|request| Self { requests: vec![request], is_batch: false }),
+            Read::Post(body) => {
+                from_post(body, &options).map(|request| Self { requests: vec![request], is_batch: false })
+            }
         }
     }
 }

@@ -24,7 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.10"
 time = { version = "0.3", features = ["parsing"] }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true
 
 [features]
@@ -33,7 +33,7 @@ redis = ["dep:redis"]
 
 [dev-dependencies]
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
-orionrs = { path = "../orionrs", version = "5.3.0" }
+orionrs = { path = "../orionrs", version = "5.4.0" }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = "0.29"
 tracing-subscriber.workspace = true

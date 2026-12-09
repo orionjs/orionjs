@@ -169,6 +169,19 @@ impl JobsRepo {
         Ok(result.matched_count > 0)
     }
 
+    /// Deletes the pending event of `name` with `unique_identifier`: not running (unlocked, or
+    /// its lock expired) and not `maxTriesReached`.
+    pub(crate) async fn cancel_pending(&self, name: &str, unique_identifier: &str) -> Result<bool> {
+        let filter = doc! {
+            "jobName": name,
+            "uniqueIdentifier": unique_identifier,
+            "type": "event",
+            "status": {"$ne": "maxTriesReached"},
+            "$or": [{"lockedUntil": {"$exists": false}}, {"lockedUntil": {"$lte": DateTime::now()}}],
+        };
+        Ok(self.records.delete_one(filter).await.internal()?.deleted_count > 0)
+    }
+
     /// Deletes an event that reached its max tries, so its `uniqueIdentifier` can be scheduled
     /// again.
     pub(crate) async fn remove_exhausted(&self, name: &str, unique_identifier: &str) -> Result<bool> {

@@ -161,6 +161,16 @@ impl Scheduler {
         self.repo.advance_pending(J::NAME, unique_identifier, at).await
     }
 
+    /// Deletes the pending event of `J` with `unique_identifier`, like `cancelExecution` of
+    /// `@orion-js/jobs` v2, but only if it isn't running. Pending means not running (unlocked,
+    /// or its lock expired) and not `maxTriesReached`. Returns whether it deleted it: `false` if
+    /// there is no such event or it is running or exhausted.
+    ///
+    /// It is one atomic delete, so it never races the workers claiming the event.
+    pub async fn cancel_pending<J: Job>(&self, unique_identifier: &str) -> Result<bool> {
+        self.repo.cancel_pending(J::NAME, unique_identifier).await
+    }
+
     /// Deletes the event of `J` with `unique_identifier` if it reached its max tries (status
     /// `maxTriesReached`), so it can be scheduled again. Returns whether it deleted it; pending
     /// and running events are kept.

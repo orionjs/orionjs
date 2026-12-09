@@ -237,13 +237,27 @@ impl App {
         }
         let jwt = self.jwt.or_else(|| JwtConfig::from_env(env()));
         let requests = self.complete_requests.then(tokio_util::task::TaskTracker::new);
-        let options =
-            RouterOptions { jwt, fallback: self.fallback, layers: self.layers, requests: requests.clone() };
+        let connections = orionrs_core::Shutdown::new();
+        let options = RouterOptions {
+            jwt,
+            fallback: self.fallback,
+            layers: self.layers,
+            requests: requests.clone(),
+            shutdown: connections.clone(),
+        };
         let router = build_router(router, options);
         tracing::info!(port, "Orionjs app listening");
 
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        let stopping = connections.clone();
+        let shutdown = async move {
+            shutdown.await;
+            // WebSocket connections close while the requests drain.
+            stopping.stop();
+        };
         let served = axum::serve(listener, service).with_graceful_shutdown(shutdown).await;
+        connections.stop();
+        connections.closed().await;
 
         if let Some(requests) = requests {
             requests.close();
@@ -296,6 +310,8 @@ struct RouterOptions {
     layers: Vec<RouterLayer>,
     /// With [`App::complete_requests`], the running requests.
     requests: Option<tokio_util::task::TaskTracker>,
+    /// For the connections that outlive their request (WebSocket connections).
+    shutdown: orionrs_core::Shutdown,
 }
 
 fn build_router(app_routes: Router, options: RouterOptions) -> Router {
@@ -309,7 +325,7 @@ fn build_router(app_routes: Router, options: RouterOptions) -> Router {
     // Outside the app's layers, so they can read the JWT config and are traced. A 5xx is
     // logged by whatever answered it (like Node), so the trace only logs it at debug.
     let failure = DefaultOnFailure::new().level(tracing::Level::DEBUG);
-    router = router.layer(TraceLayer::new_for_http().on_failure(failure));
+    router = router.layer(TraceLayer::new_for_http().on_failure(failure)).layer(Extension(options.shutdown));
     match options.jwt {
         Some(jwt) => router.layer(Extension(jwt)),
         None => router,
@@ -379,6 +395,7 @@ mod tests {
             fallback: app.fallback,
             layers: app.layers,
             requests: None,
+            shutdown: orionrs_core::Shutdown::new(),
         };
         let router = build_router(app.router, options);
         let call = async |uri: &str, token: Option<&str>| {
@@ -420,6 +437,7 @@ mod tests {
                 fallback: None,
                 layers: Vec::new(),
                 requests: requests.clone(),
+                shutdown: orionrs_core::Shutdown::new(),
             };
             let router = build_router(Router::new().route("/slow", slow), options);
             let request = Request::get("/slow").body(Body::empty()).unwrap();

@@ -17,7 +17,7 @@ Node services run side by side, and a service moved to Rust keeps its clients an
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.3.0`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.4.0`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -488,6 +488,25 @@ isn't parsed again. Validation still runs on every request.
 - **Batches:** refused, like Apollo Server 4. For clients of an older server that send them
   (Apollo Client's `BatchHttpLink`), take a `GraphQLBatchRequest` and run it with
   `orionrs_graphql::execute_batch`: an array of operations is answered with an array of results.
+  Limit their size with `GraphQLOptions::max_batch_size` (below), so a batch can't get around rate
+  limits.
+- **Clients of Orionjs 2 or 3:** `GraphQLOptions`, set on the route with an `Extension` layer, reads
+  and answers requests like Apollo Server 3. `ErrorFormat::OrionV2` sends an Orionjs error as its
+  `getInfo()` alone (`{error, message, extra}` or `{error: 'validationError', message,
+  validationErrors}`, without `path`, `locations`, or `extensions`), any other resolver error as
+  `{error: 'INTERNAL_SERVER_ERROR', message: 'Internal server error', extra: {hash}}`, and answers
+  `400` to any operation that doesn't run. `csrf_prevention(false)` accepts requests without
+  Apollo 4's preflight headers.
+
+  ```rust
+  use orionrs_graphql::{ErrorFormat, GraphQLOptions};
+
+  let options = GraphQLOptions::new().error_format(ErrorFormat::OrionV2).csrf_prevention(false).max_batch_size(25);
+  Router::new().route("/graphql", get(graphql).post(graphql)).layer(axum::Extension(options))
+  ```
+
+  A viewer that can't be read is a route error, not a GraphQL one: return `Error::auth` from the
+  handler for the `401` `{error: 'AuthError', message}` that clients refresh their token on.
 - **Requests:** CSRF prevention, batching disabled, `GET` for queries only, and Apollo's status
   codes: `400` for parse and validation errors, `200` with `BAD_USER_INPUT` for missing variables
   or variables of the wrong type. A body over axum's limit (2 MB) answers `413`; raise it on the
@@ -664,6 +683,9 @@ App::new().routes(
 pubsub.publish("onCallUpdate", &serde_json::json!({"channel": "all"}), &call).await?;
 ```
 
+When the app stops, it closes the open subscriptions with `1001` (going away) while requests drain,
+so clients reconnect to another instance, and waits for them to close.
+
 `subscribe(context)` takes the channel from the field's name and the arguments the client sent, as
 graphql-js passes them to `subscribe`. When publishing, pass the same params: an argument left out
 is not the same as `null`. The events are decoded into the field's type, so its `serde` names must
@@ -783,6 +805,9 @@ job and its `unique_identifier`, and return whether they changed something:
 // Run it now if it's waiting for later. Pending means not running and not `maxTriesReached`, and
 // the date only moves earlier.
 scheduler.advance_pending::<SendEmail>("welcome-1", DateTime::now()).await?;
+
+// Delete it if it isn't running, like `cancelExecution` of `@orion-js/jobs` v2.
+scheduler.cancel_pending::<SendEmail>("welcome-1").await?;
 
 // Delete it if it ran out of tries, so the same identifier can be scheduled again.
 scheduler.remove_exhausted::<SendEmail>("welcome-1").await?;
