@@ -548,6 +548,35 @@ async fn leaves_out_arguments_of_variables_not_sent() {
     assert_eq!(body, json!({"data": {"update": "undefined 10 None"}}));
 }
 
+/// The parsed document of a query text is kept: each request still gets its own answer.
+#[tokio::test]
+async fn answers_repeated_queries_like_the_first_time() {
+    let mutation = "mutation Repeated($active: Boolean, $limit: Int) { update(active: $active, limit: $limit) }";
+    let omitted = json!({"data": {"update": "undefined 10 None"}});
+    for (variables, expected) in [
+        (json!({}), &omitted),
+        (json!({"active": true, "limit": 3}), &json!({"data": {"update": "true 3 None"}})),
+        (json!({}), &omitted),
+    ] {
+        let (status, body) = post(json!({"query": mutation, "variables": variables})).await;
+        assert_eq!((status, &body), (StatusCode::OK, expected));
+    }
+
+    let required = "query Repeated($value: Int!) { count(value: $value) }";
+    for _ in 0..2 {
+        let (status, body) = post(json!({"query": required})).await;
+        assert_eq!(body["errors"][0]["message"], "Variable \"$value\" of required type \"Int!\" was not provided.");
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = post(json!({"query": required, "variables": {"value": 2}})).await;
+        assert_eq!(body, json!({"data": {"count": 2}}));
+    }
+
+    for _ in 0..2 {
+        let (status, body) = query("{ repeated(").await;
+        assert_eq!((status, &body["errors"][0]["extensions"]["code"]), (StatusCode::BAD_REQUEST, &json!("GRAPHQL_PARSE_FAILED")));
+    }
+}
+
 /// `createPaginatedResolver` of `@orion-js/paginated-mongodb`.
 #[tokio::test]
 async fn answers_paginated_queries_like_orionjs() {

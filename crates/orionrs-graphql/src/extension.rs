@@ -9,6 +9,8 @@
 //!   ([`crate::variables`]);
 //! - an error of a field has the field's `path`, also in dynamic schemas (whose resolvers'
 //!   errors `async-graphql` leaves without one).
+//!
+//! It also reuses the parsed document of a query text it already parsed ([`crate::documents`]).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,6 +22,7 @@ use async_graphql::extensions::{
 use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition, OperationType};
 use async_graphql::{PathSegment, QueryPathNode, QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
 
+use crate::documents::set_parsed_query;
 use crate::errors::log_resolver_error;
 use crate::variables::remove_missing_variables;
 
@@ -73,8 +76,9 @@ impl Extension for ApolloExtension {
         request: Request,
         next: NextPrepareRequest<'_>,
     ) -> ServerResult<Request> {
-        let request = next.run(ctx, request).await?;
+        let mut request = next.run(ctx, request).await?;
         self.state().operation_name.clone_from(&request.operation_name);
+        set_parsed_query(&mut request);
         Ok(request)
     }
 

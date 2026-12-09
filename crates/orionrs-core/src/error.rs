@@ -15,7 +15,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// Not `#[non_exhaustive]`: these are the error kinds Orionjs clients know, and matching every
 /// one is how they map to the JS wire formats.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
     /// `UserError`: 400 `{error: code, message, extra}`.
     #[error("{code}: {message}")]
@@ -307,6 +307,13 @@ mod tests {
         let code = ValidationCode::from(String::from("required"));
         assert!(code == "required");
         assert_eq!(code.as_str(), "required");
+    }
+
+    #[test]
+    fn clones_and_compares() {
+        let error = Error::validation_with_labels([("name", "required")], [("name", "Name")]);
+        assert_eq!(error.clone(), error);
+        assert_ne!(Error::user("notFound", "Not found"), Error::user("notFound", "Gone"));
     }
 
     #[test]

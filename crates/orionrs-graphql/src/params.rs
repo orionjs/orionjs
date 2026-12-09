@@ -3,15 +3,19 @@
 
 use async_graphql::{Context, ID, Json, Object, SimpleObject};
 use orionrs_core::Error;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// A query or mutation as the `params` query describes it.
-#[derive(Debug, Clone)]
+/// A query or mutation as the `params` query describes it. (De)serializes as JS answers
+/// `params`: `{name, mutation, params, result, basicResultQuery}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolverInfo {
     name: String,
     mutation: bool,
     params: Value,
     result: Option<String>,
+    #[serde(default)]
     basic_result_query: String,
 }
 
@@ -62,6 +66,13 @@ impl Params {
         self.resolvers.retain(|existing| existing.name != resolver.name);
         self.resolvers.push(resolver);
         self
+    }
+
+    /// Adds the resolvers of `json`, a list of [`ResolverInfo`]: what the JS resolvers of a
+    /// service answer to `params`, saved as JSON.
+    pub fn with_json(self, json: &str) -> Result<Self, serde_json::Error> {
+        let resolvers: Vec<ResolverInfo> = serde_json::from_str(json)?;
+        Ok(resolvers.into_iter().fold(self, Self::resolver))
     }
 
     fn describe(&self, name: Option<ID>, mutation: Option<bool>) -> Result<ResolverParams, Error> {
@@ -132,5 +143,38 @@ impl ParamsQuery {
             Some(params) => params.describe(name, mutation).map(Some),
             None => Params::new().describe(name, mutation).map(Some),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Params, ResolverInfo};
+
+    #[test]
+    fn reads_resolvers_from_the_json_of_js() {
+        let input_json = r#"[
+            {"name": "rename", "mutation": true, "result": "Link", "basicResultQuery": "{ _id }", "params": {"name": {"type": "string"}}},
+            {"name": "linkCount", "mutation": false, "result": null, "basicResultQuery": "", "params": {}}
+        ]"#;
+
+        let actual = Params::new().with_json(input_json).unwrap();
+
+        let rename = ResolverInfo::mutation("rename", json!({"name": {"type": "string"}})).returns("Link", "{ _id }");
+        let expected = Params::new().resolver(rename).resolver(ResolverInfo::query("linkCount", json!({})));
+        assert_eq!(actual.resolvers, expected.resolvers);
+        assert!(Params::new().with_json("{}").is_err());
+    }
+
+    #[test]
+    fn serializes_resolver_info_like_params_answers() {
+        let input = ResolverInfo::mutation("rename", json!({})).returns("Link", "{ _id }");
+
+        let actual = serde_json::to_value(&input).unwrap();
+
+        let expected = json!({"name": "rename", "mutation": true, "params": {}, "result": "Link", "basicResultQuery": "{ _id }"});
+        assert_eq!(actual, expected);
+        assert_eq!(serde_json::from_value::<ResolverInfo>(actual).unwrap(), input);
     }
 }

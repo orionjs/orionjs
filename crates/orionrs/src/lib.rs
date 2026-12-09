@@ -201,6 +201,34 @@ impl App {
             .and_then(|port| port.parse::<u16>().ok())
             .unwrap_or(3000);
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+        self.serve(listener, wait_for_stop()).await
+    }
+
+    /// [`App::run`] on the caller's `listener`, until `shutdown` resolves instead of SIGINT or
+    /// SIGTERM: starts the jobs and echoes, serves, and once `shutdown` resolves drains the
+    /// requests and waits for running jobs and echoes. For tests, or to bind the port another
+    /// way. Unlike `run`, it doesn't set up the logs ([`logging::init`]).
+    ///
+    /// ```no_run
+    /// # use orionrs::prelude::*;
+    /// # async fn example() -> Result<(), orionrs::StartError> {
+    /// let listener = orionrs::tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    /// let (stop, stopped) = orionrs::tokio::sync::oneshot::channel::<()>();
+    /// let served = orionrs::tokio::spawn(App::new().serve(listener, async move {
+    ///     let _ = stopped.await;
+    /// }));
+    /// // ...
+    /// let _ = stop.send(());
+    /// served.await.ok();
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn serve(
+        self,
+        listener: tokio::net::TcpListener,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), StartError> {
+        let port = listener.local_addr()?.port();
         let controllers = Controllers::start(self.jobs, self.echoes).await?;
 
         let mut router = self.router;
@@ -214,16 +242,8 @@ impl App {
         let router = build_router(router, options);
         tracing::info!(port, "Orionjs app listening");
 
-        // Registered once started, so a SIGTERM during startup still stops the app right away.
-        let terminate = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(terminate) => terminate,
-            Err(error) => {
-                controllers.stop().await;
-                return Err(error.into());
-            }
-        };
         let service = router.into_make_service_with_connect_info::<SocketAddr>();
-        let served = axum::serve(listener, service).with_graceful_shutdown(wait_for_stop(terminate)).await;
+        let served = axum::serve(listener, service).with_graceful_shutdown(shutdown).await;
 
         if let Some(requests) = requests {
             requests.close();
@@ -296,8 +316,17 @@ fn build_router(app_routes: Router, options: RouterOptions) -> Router {
     }
 }
 
-/// Returns on SIGINT or SIGTERM.
-async fn wait_for_stop(mut terminate: tokio::signal::unix::Signal) {
+/// Returns on SIGINT or SIGTERM. The handlers are registered when the server starts waiting on
+/// it, once the app started, so a SIGTERM during startup still stops the app right away. If
+/// SIGTERM can't be handled, the app stops.
+async fn wait_for_stop() {
+    let mut terminate = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(terminate) => terminate,
+        Err(error) => {
+            tracing::error!(%error, "Unable to handle SIGTERM; stopping");
+            return;
+        }
+    };
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = terminate.recv() => {}
@@ -403,5 +432,29 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             assert_eq!(finished.load(std::sync::atomic::Ordering::SeqCst), complete);
         }
+    }
+
+    #[tokio::test]
+    async fn serves_until_the_shutdown_future_resolves() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let app = App::new().routes(Router::new().route("/hello", get(|| async { "hello" })));
+        let served = tokio::spawn(app.serve(listener, async move {
+            let _ = stopped.await;
+        }));
+
+        let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+        connection.write_all(b"GET /hello HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        connection.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200") && response.ends_with("hello"), "{response}");
+
+        stop.send(()).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), served).await.unwrap().unwrap();
+        assert!(result.is_ok());
+        assert!(tokio::net::TcpStream::connect(address).await.is_err(), "the listener is closed");
     }
 }
