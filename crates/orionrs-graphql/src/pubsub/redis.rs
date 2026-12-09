@@ -85,16 +85,23 @@ async fn subscribe_loop(client: redis::Client, inner: Weak<Inner>, mut commands:
             }
             Err(error) => {
                 tracing::warn!(%error, "Unable to connect to Redis for subscriptions; retrying");
-                // Nothing to subscribe on yet: let the subscribers go on.
-                while let Ok(Sync { done: Some(done), .. }) = commands.try_recv() {
-                    let _ = done.send(());
-                }
+                release_pending(&mut commands);
             }
         }
         if inner.strong_count() == 0 {
             return;
         }
         tokio::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
+/// Nothing to subscribe on yet: lets every waiting subscriber go on. Takes all the pending
+/// commands, also the `sync_later` ones without `done`.
+fn release_pending(commands: &mut mpsc::UnboundedReceiver<Sync>) {
+    while let Ok(Sync { done, .. }) = commands.try_recv() {
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
     }
 }
 
@@ -141,5 +148,26 @@ async fn serve(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_pending_answers_the_syncs_after_a_sync_later() {
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        let (first, mut first_synced) = oneshot::channel();
+        let (second, mut second_synced) = oneshot::channel();
+        commands.send(Sync { channel: "a".to_string(), done: Some(first) }).unwrap();
+        commands.send(Sync { channel: "b".to_string(), done: None }).unwrap();
+        commands.send(Sync { channel: "c".to_string(), done: Some(second) }).unwrap();
+
+        release_pending(&mut receiver);
+
+        assert!(first_synced.try_recv().is_ok());
+        assert!(second_synced.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
     }
 }

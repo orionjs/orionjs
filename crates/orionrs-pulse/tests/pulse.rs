@@ -77,6 +77,21 @@ async fn publishes_and_consumes_events() {
 }
 
 #[tokio::test]
+async fn close_shuts_down_only_the_client_pulse_made() {
+    let test = TestDatabase::new("shutdown").await;
+    let pulse = Pulse::connect(test.options("billing")).await.unwrap();
+    pulse.close().await;
+    assert!(test.database.list_collection_names().await.is_ok(), "the service's client stays open");
+
+    let options = orionrs_pulse::ConnectOptions::from_url(test.url(), "billing");
+    let pulse = Pulse::connect(options).await.unwrap();
+    pulse.publish("order.created", doc! {}).await.unwrap();
+    pulse.close().await;
+    assert!(pulse.publish("order.created", doc! {}).await.is_err(), "Pulse's own client is shut down");
+    test.drop().await;
+}
+
+#[tokio::test]
 async fn latest_offset_skips_old_events_and_unsubscribe_stops() {
     let test = TestDatabase::new("latest").await;
     let pulse = Pulse::connect(test.options("billing")).await.unwrap();
