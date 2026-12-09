@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use orionrs_mongo::bson::{Bson, Document, doc};
+use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,7 @@ impl JobType {
 
 /// A claimed job, the same as `JobToRun` in dogs.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct JobToRun {
     pub job_id: String,
     /// Also the `lockId` that fences every write of this execution.
@@ -39,6 +40,9 @@ pub struct JobToRun {
     /// `None` when the record has no `params` field (recurrent jobs); `Some(Null)` for events
     /// scheduled without params, which store `null`.
     pub params: Option<Bson>,
+    /// When this execution was scheduled to run (`nextRunAt` when it was claimed; `runAfter`
+    /// in `@orion-js/jobs` v2), to compute the next run or a retry from it instead of from now.
+    pub next_run_at: DateTime,
     /// Includes this execution.
     pub tries: u32,
     pub lock_time: Duration,
