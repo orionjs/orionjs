@@ -163,7 +163,7 @@ fn params_value(value: Option<&Bson>) -> Bson {
 /// `Document` params, so a handler that reads them raw tells them apart from `null` like in JS.
 /// Typed params read them as `null` (`None`), or as not there for a `#[serde(default)]` field
 /// that isn't an `Option`.
-pub(crate) fn decode_params<P: DeserializeOwned + 'static>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
+pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
     let params = params_value(value);
     let is_empty = params.as_document().is_some_and(Document::is_empty);
     crate::js::from_js_bson(params)
@@ -171,7 +171,7 @@ pub(crate) fn decode_params<P: DeserializeOwned + 'static>(name: &str, value: Op
         .map_err(|error| Error::internal(format!("Invalid params for echo {name}: {error}")))
 }
 
-fn event_params<P: DeserializeOwned + 'static>(event: &ReceivedEvent) -> Result<P, Error> {
+fn event_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> {
     let params = event.data.as_document().and_then(|data| data.get("params"));
     decode_params(&event.topic, params)
 }

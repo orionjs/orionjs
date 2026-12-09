@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.15`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.16`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -931,8 +931,8 @@ including a `PermissionsError`, becomes an internal error
 error, a non-2xx status, a timeout) is `Echoes request network error calling users/getUser: ...`,
 as in JS. An `undefined` answer or field decodes like `undefined` params: `None` for an `Option`,
 `Bson::Undefined` in a `Bson` or a `Document`. To type a value you also keep raw (a `Bson` answer),
-decode it the same way with `orionrs::echoes::js::from_js_bson::<T>(value)`. Asking for a `Bson` or a
-`Document` returns the answer as it is, without copying it.
+decode it the same way with `orionrs::echoes::js::from_js_bson::<T>(value)`. To pass an answer on as it
+came, `requester.call_bson(service, method, params)` returns it without decoding it.
 
 ## Logs
 

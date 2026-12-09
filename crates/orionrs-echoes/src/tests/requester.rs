@@ -315,6 +315,22 @@ async fn decodes_undefined_like_params() {
     let requester = requester(address, "test-secret").await;
     let answer: Value = requester.call(&format!("http://{address}/undefined"), "any", json!({})).await.unwrap();
     assert_eq!(answer, json!({"a": null, "b": [1, null], "c": {"d": null}}));
+
+    // `call_bson`: the answer as parsed, with its `undefined` properties (items are `null`).
+    let answer = requester.call_bson(&format!("http://{address}/undefined"), "any", json!({})).await.unwrap();
+    let undefined = orionrs_pulse::bson::Bson::Undefined;
+    assert_eq!(answer, orionrs_pulse::bson::bson!({"a": undefined.clone(), "b": [1, null], "c": {"d": undefined}}));
+}
+
+/// A generic caller whose response type isn't `'static`-bounded still compiles, as in 5.1.13
+/// (justo-service's `request_with`).
+#[allow(dead_code)]
+async fn request_with<P>(requester: &Requester, service: &str, params: &P) -> Result<P::Response, Error>
+where
+    P: EchoRequest + Serialize,
+    P::Response: serde::de::DeserializeOwned,
+{
+    requester.request(service, params).await
 }
 
 #[tokio::test]

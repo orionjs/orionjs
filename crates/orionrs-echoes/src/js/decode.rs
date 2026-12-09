@@ -1,8 +1,6 @@
 //! Decoding values that came from JS, which can hold `undefined`.
 
-use std::any::Any;
-
-use orionrs_pulse::bson::{self, Bson, Document, document};
+use orionrs_pulse::bson::{self, Bson, document};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Unexpected, Visitor};
 
 /// What the visitor of `Bson` and `Document` expects.
@@ -27,13 +25,7 @@ const BSON_EXPECTING: &str = "a Bson";
 /// let website: Website = orionrs_echoes::js::from_js_bson(raw).unwrap();
 /// assert!(website.domains.is_none());
 /// ```
-///
-/// A `Bson` or a `Document` is the value itself, neither copied nor rebuilt.
-pub fn from_js_bson<T: DeserializeOwned + 'static>(value: Bson) -> Result<T, bson::de::Error> {
-    let value = match itself::<T>(value) {
-        Ok(itself) => return Ok(itself),
-        Err(value) => value,
-    };
+pub fn from_js_bson<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
     if !has_undefined(&value) {
         return bson::from_bson(value);
     }
@@ -42,29 +34,6 @@ pub fn from_js_bson<T: DeserializeOwned + 'static>(value: Bson) -> Result<T, bso
         Ok(decoded) => Ok(decoded),
         Err(error) => bson::from_bson(remove_undefined(value)).map_err(|_| error),
     }
-}
-
-/// `value` when `T` is `Bson`, or `Document` and `value` is one.
-fn itself<T: 'static>(value: Bson) -> Result<T, Bson> {
-    let mut bson = Some(value);
-    if let Some(itself) = take_as::<T, _>(&mut bson) {
-        return Ok(itself);
-    }
-    match bson {
-        Some(Bson::Document(document)) => {
-            let mut document = Some(document);
-            if let Some(itself) = take_as::<T, Document>(&mut document) {
-                return Ok(itself);
-            }
-            Err(Bson::Document(document.unwrap_or_default()))
-        }
-        bson => Err(bson.unwrap_or(Bson::Null)),
-    }
-}
-
-/// The value in `slot` if its type is `T`.
-fn take_as<T: 'static, U: 'static>(slot: &mut Option<U>) -> Option<T> {
-    (slot as &mut dyn Any).downcast_mut::<Option<T>>().and_then(Option::take)
 }
 
 fn has_undefined(value: &Bson) -> bool {
@@ -294,7 +263,7 @@ mod tests {
 
     /// `{deviceId: undefined, ...}` from JS: raw params keep `undefined`, typed ones read it as
     /// `null`.
-    /// A `Bson` or a `Document` is the value itself, `undefined` included.
+    /// A `Bson` or a `Document` keeps `undefined`.
     #[test]
     fn returns_bson_and_documents_as_they_are() {
         let value = doc! {"a": Bson::Undefined, "b": [1, Bson::Undefined], "c": {"d": Bson::Undefined}};
