@@ -1,4 +1,8 @@
 #![allow(clippy::unused_async, reason = "async-graphql resolvers must be async")]
+#![allow(clippy::unwrap_used, reason = "a test")]
+//! Its own binary: a `tracing` subscriber set for one test can miss events while other tests run
+//! on other threads.
+//!
 //! Resolver errors are logged with the resolver's name, like `@orion-js/graphql`, which log
 //! alarms look for.
 
@@ -51,7 +55,7 @@ async fn logs_the_resolver_like_orionjs() {
     let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let schema = crate::schema(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = orionrs_graphql::schema(Query, EmptyMutation, EmptySubscription).finish();
     let response = schema.execute("{ requestLoginCode user { roles } }").await;
     assert_eq!(response.errors.len(), 2);
 

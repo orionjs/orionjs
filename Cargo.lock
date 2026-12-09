@@ -2052,7 +2052,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "orionrs"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "axum",
  "jsonwebtoken",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-core"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "axum",
  "http-body-util",
@@ -2082,6 +2082,7 @@ dependencies = [
  "hyperlocal",
  "libc",
  "rand 0.9.5",
+ "ryu-js",
  "serde",
  "serde_json",
  "serde_qs",
@@ -2095,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-echoes"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "axum",
  "base64",
@@ -2120,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-env"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2135,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-graphql"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "async-graphql",
  "async-graphql-value",
@@ -2159,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-jobs"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "base64",
  "chrono",
@@ -2177,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-mongo"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "futures-util",
  "mongodb",
@@ -2196,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "orionrs-pulse"
-version = "5.1.17"
+version = "5.1.18"
 dependencies = [
  "futures-util",
  "mongodb",
@@ -2759,6 +2760,12 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
 name = "salsa20"

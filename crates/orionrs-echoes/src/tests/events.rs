@@ -309,3 +309,14 @@ fn decodes_events_without_params() {
     assert_eq!(unit, Unit);
     assert!(crate::echo::decode_params::<Unit>("a", Some(&doc! {"a": 1}.into())).is_err());
 }
+
+/// The names an app registers, for a contract test against the Orionjs app's echoes.
+#[test]
+fn lists_the_registered_echoes() {
+    let echoes = Echoes::new()
+        .event(|_: Order, _| async { Ok(()) })
+        .event(|_: Ping, _| async { Ok(()) })
+        .request(|_: Request| async { Ok(()) });
+    assert_eq!(echoes.event_names(), ["shared.topic", "topic"]);
+    assert_eq!(echoes.request_names(), [<Request as crate::EchoRequest>::METHOD]);
+}

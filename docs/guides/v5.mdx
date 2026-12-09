@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.17`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.18`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -344,6 +344,20 @@ let id = examples.insert(&Example { id: Id::new(), /* ... */ }).await?;
 let ids = examples.insert_all(&[first, second]).await?;
 ```
 
+`orionrs::mongo::date` writes a BSON date to the driver and an ISO string to JSON, telling them
+apart by `is_human_readable`. `bson::to_document` and `bson::to_bson` present themselves as human
+readable, so a `$set` built with them would store the date as a string: build documents for Mongo
+with `mongo::to_document` and `mongo::to_bson` (and read them with `mongo::from_document` and
+`mongo::from_bson`), which work like the driver:
+
+```rust
+examples.update_one(doc! {"_id": &id}, doc! {"$set": mongo::to_document(&changes)?}).await.mongo()?;
+```
+
+For numbers stored like the Node driver writes JS numbers (an int32 when they fit, a double
+otherwise), use `#[serde(with = "orionrs::mongo::js_number")]` on an `f64` (`js_number::option`
+for an `Option<f64>`).
+
 Connections use a pool of 100 connections, the Node driver's default, unless the url sets
 `maxPoolSize` (the Rust driver's default is 10). When the url enables TLS, `mongo_tls_ca_file` /
 `MONGO_TLS_CA_FILE` sets the CA of clusters with a private CA, what `NODE_EXTRA_CA_CERTS` does in
@@ -560,11 +574,7 @@ impl ExamplesQuery {
 
         let query = doc! {"name": {"$regex": filter.value().cloned().unwrap_or_default()}};
         let count = examples().count_documents(query.clone()).await.internal()?;
-        let options = mongo::mongodb::options::FindOptions::builder()
-            .skip(pagination.skip())
-            .limit(pagination.limit())
-            .sort(pagination.sort_document())
-            .build();
+        let options = pagination.find_options(); // skip, limit and sort of the page
         let items = async move {
             let cursor = examples().find(query).with_options(options).await.internal()?;
             cursor.try_collect().await.internal()
@@ -573,6 +583,10 @@ impl ExamplesQuery {
     }
 }
 ```
+
+For a count that may be missing (a `countDocuments` that timed out), use
+`Paginated::with_optional_count(id, &pagination, None, items)`: `totalCount` is `null`, like JS with a
+`null` count.
 
 `paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set. With a
 `modelName`, the type is named after it: implement `PaginatedName` on a marker type, return
