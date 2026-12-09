@@ -12,13 +12,14 @@ use hyper::{Request, Uri};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use orionrs_core::{Error, ResultExt, ValidationCode};
 use orionrs_pulse::bson::{self, Bson, DateTime};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::dns::CachedResolver;
 use crate::echo::EchoRequest;
 use crate::js;
 
@@ -26,7 +27,12 @@ use crate::js;
 const MAX_REDIRECTS: usize = 5;
 const RETRY_DELAY: Duration = Duration::from_millis(200);
 
-type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+type HttpClient = Client<HttpsConnector<HttpConnector<CachedResolver>>, Full<Bytes>>;
+
+/// Idle connections kept per service, and how long. Each keeps its read buffer (up to the
+/// largest answer it read), so a burst left many of them holding memory.
+const MAX_IDLE_PER_HOST: usize = 32;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the requesters of one [`crate::Echoes`] share: [`crate::Echoes::password`] and
 /// [`crate::Echoes::service`] write it, so it doesn't matter when the requester was taken.
@@ -157,13 +163,19 @@ impl Requester {
         if let Some(client) = &*http {
             return Ok(client.clone());
         }
+        let mut http_connector = HttpConnector::new_with_resolver(CachedResolver::new());
+        http_connector.enforce_http(false);
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(crypto_provider())
             .internal()?
             .https_or_http()
             .enable_http1()
-            .build();
-        let client = Client::builder(TokioExecutor::new()).build(connector);
+            .wrap_connector(http_connector);
+        let client = Client::builder(TokioExecutor::new())
+            .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
+            .pool_idle_timeout(IDLE_TIMEOUT)
+            .pool_timer(TokioTimer::new())
+            .build(connector);
         *http = Some(client.clone());
         Ok(client)
     }
@@ -186,14 +198,14 @@ impl Requester {
     pub async fn request<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
     where
         P: EchoRequest + Serialize,
-        P::Response: DeserializeOwned,
+        P::Response: DeserializeOwned + 'static,
     {
         self.call(service, P::METHOD, params).await
     }
 
     /// Calls `method` on `service` without an [`EchoRequest`] type: `request({service, method,
     /// params})` in JS.
-    pub async fn call<T: DeserializeOwned>(
+    pub async fn call<T: DeserializeOwned + 'static>(
         &self,
         service: &str,
         method: &str,
@@ -397,6 +409,6 @@ fn remote_error(data: &Value) -> Error {
 
 /// Like params: an `undefined` answer, field or item is `Bson::Undefined` in a `Bson` or a
 /// `Document`, and `null` (`None`) in everything else.
-fn decode<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
+fn decode<T: DeserializeOwned + 'static>(value: Bson) -> Result<T, bson::de::Error> {
     crate::js::from_js_bson(value)
 }

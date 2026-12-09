@@ -18,34 +18,76 @@ pub fn serialize(value: &Bson) -> String {
     output
 }
 
-fn write_value(output: &mut String, value: &Bson) {
+/// `write_str` and `write_char` of a writer that can't fail: a `String`, or a
+/// [`JsonEscaped`] one.
+pub(crate) trait Out: Write {
+    fn put(&mut self, text: &str) {
+        let _ = self.write_str(text);
+    }
+
+    fn put_char(&mut self, character: char) {
+        let _ = self.write_char(character);
+    }
+}
+
+impl<W: Write + ?Sized> Out for W {}
+
+/// Writes into a `String` as the contents of a JSON string, so the text goes into a JSON body
+/// without a second copy.
+pub(crate) struct JsonEscaped<'a>(pub &'a mut String);
+
+impl Write for JsonEscaped<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        for character in text.chars() {
+            self.write_char(character)?;
+        }
+        Ok(())
+    }
+
+    fn write_char(&mut self, character: char) -> std::fmt::Result {
+        match character {
+            '"' => self.0.push_str("\\\""),
+            '\\' => self.0.push_str("\\\\"),
+            '\n' => self.0.push_str("\\n"),
+            '\r' => self.0.push_str("\\r"),
+            '\t' => self.0.push_str("\\t"),
+            character if (character as u32) < 0x20 => {
+                write!(self.0, "\\u{:04x}", character as u32)?;
+            }
+            character => self.0.push(character),
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn write_value<W: Out + ?Sized>(output: &mut W, value: &Bson) {
     match value {
-        Bson::Null => output.push_str("null"),
-        Bson::Undefined => output.push_str("undefined"),
-        Bson::Boolean(value) => output.push_str(if *value { "true" } else { "false" }),
+        Bson::Null => output.put("null"),
+        Bson::Undefined => output.put("undefined"),
+        Bson::Boolean(value) => output.put(if *value { "true" } else { "false" }),
         Bson::Int32(value) => write!(output, "{value}").unwrap_or_default(),
         Bson::Int64(value) => write!(output, "{value}").unwrap_or_default(),
-        Bson::Double(value) => output.push_str(&format_number(*value)),
+        Bson::Double(value) => output.put(&format_number(*value)),
         Bson::String(value) => write_string(output, value),
         Bson::DateTime(date) => {
             write!(output, "new Date(\"{}\")", to_iso_string(date.timestamp_millis())).unwrap_or_default();
         }
         Bson::RegularExpression(regex) => {
-            output.push_str("new RegExp(");
+            output.put("new RegExp(");
             write_string(output, &regex.pattern);
-            output.push_str(", ");
+            output.put(", ");
             write_string(output, &regex.options);
-            output.push(')');
+            output.put_char(')');
         }
         Bson::Array(items) => {
-            output.push('[');
+            output.put_char('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    output.push(',');
+                    output.put_char(',');
                 }
                 write_value(output, item);
             }
-            output.push(']');
+            output.put_char(']');
         }
         Bson::Document(document) => write_document(output, document),
         Bson::ObjectId(id) => write_string(output, &id.to_hex()),
@@ -53,73 +95,73 @@ fn write_value(output: &mut String, value: &Bson) {
     }
 }
 
-fn write_document(output: &mut String, document: &Document) {
-    output.push('{');
+fn write_document<W: Out + ?Sized>(output: &mut W, document: &Document) {
+    output.put_char('{');
     for (index, (key, value)) in document.iter().enumerate() {
         if index > 0 {
-            output.push(',');
+            output.put_char(',');
         }
         write_string(output, key);
-        output.push(':');
+        output.put_char(':');
         write_value(output, value);
     }
-    output.push('}');
+    output.put_char('}');
 }
 
-fn write_json(output: &mut String, value: &serde_json::Value) {
+fn write_json<W: Out + ?Sized>(output: &mut W, value: &serde_json::Value) {
     match value {
         serde_json::Value::String(value) => write_string(output, value),
         serde_json::Value::Array(items) => {
-            output.push('[');
+            output.put_char('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    output.push(',');
+                    output.put_char(',');
                 }
                 write_json(output, item);
             }
-            output.push(']');
+            output.put_char(']');
         }
         serde_json::Value::Object(entries) => {
-            output.push('{');
+            output.put_char('{');
             for (index, (key, item)) in entries.iter().enumerate() {
                 if index > 0 {
-                    output.push(',');
+                    output.put_char(',');
                 }
                 write_string(output, key);
-                output.push(':');
+                output.put_char(':');
                 write_json(output, item);
             }
-            output.push('}');
+            output.put_char('}');
         }
-        other => output.push_str(&other.to_string()),
+        other => output.put(&other.to_string()),
     }
 }
 
 /// `JSON.stringify` of a string, then serialize-javascript's escaping of `<`, `>`, `/`,
 /// U+2028 and U+2029.
-fn write_string(output: &mut String, value: &str) {
-    output.push('"');
+pub(crate) fn write_string<W: Out + ?Sized>(output: &mut W, value: &str) {
+    output.put_char('"');
     for character in value.chars() {
         match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\u{8}' => output.push_str("\\b"),
-            '\u{c}' => output.push_str("\\f"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            '<' => output.push_str("\\u003C"),
-            '>' => output.push_str("\\u003E"),
-            '/' => output.push_str("\\u002F"),
-            '\u{2028}' => output.push_str("\\u2028"),
-            '\u{2029}' => output.push_str("\\u2029"),
+            '"' => output.put("\\\""),
+            '\\' => output.put("\\\\"),
+            '\u{8}' => output.put("\\b"),
+            '\u{c}' => output.put("\\f"),
+            '\n' => output.put("\\n"),
+            '\r' => output.put("\\r"),
+            '\t' => output.put("\\t"),
+            '<' => output.put("\\u003C"),
+            '>' => output.put("\\u003E"),
+            '/' => output.put("\\u002F"),
+            '\u{2028}' => output.put("\\u2028"),
+            '\u{2029}' => output.put("\\u2029"),
             character if (character as u32) < 0x20 => {
                 write!(output, "\\u{:04x}", character as u32).unwrap_or_default();
             }
-            character => output.push(character),
+            character => output.put_char(character),
         }
     }
-    output.push('"');
+    output.put_char('"');
 }
 
 /// `Number.prototype.toString`, with `JSON.stringify`'s `null` for NaN and

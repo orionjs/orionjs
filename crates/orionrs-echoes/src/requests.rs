@@ -8,8 +8,9 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::response::Response;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hmac::{Hmac, Mac};
 use orionrs_core::{Error, json_response};
@@ -87,16 +88,22 @@ async fn receive(State(state): State<Arc<RequestsState>>, request: Request) -> R
     let Some(request) = request else {
         return json_response(StatusCode::BAD_REQUEST, &json!({"error": "Invalid echoes request"}));
     };
-    json_response(StatusCode::OK, &answer(&state, &request, echo.cloned()).await)
+    match answer(&state, &request, echo.cloned()).await {
+        Ok(body) => (StatusCode::OK, [(CONTENT_TYPE, HeaderValue::from_static(JSON_CONTENT_TYPE))], body).into_response(),
+        Err(error) => json_response(StatusCode::OK, &error),
+    }
 }
 
-async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option<RequestFn>) -> Value {
+const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+
+/// The JSON body of the answer, written by the echo, or the error answer.
+async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option<RequestFn>) -> Result<String, Value> {
     if !signatures_match(&state.signature, request.signature) {
-        return plain_error("Echoes invalid signature");
+        return Err(plain_error("Echoes invalid signature"));
     }
     let Some(echo) = echo else {
         let method = request.method.unwrap_or("undefined");
-        return plain_error(&format!("Echo named {method} not found in this service"));
+        return Err(plain_error(&format!("Echo named {method} not found in this service")));
     };
     let params = match request.serialized_params {
         None | Some(Value::Null) => Ok(None),
@@ -104,12 +111,9 @@ async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option
         Some(_) => Err(()),
     };
     let Ok(params) = params else {
-        return plain_error("Error deserializing echo message");
+        return Err(plain_error("Error deserializing echo message"));
     };
-    match echo(params).await {
-        Ok(result) => json!({"result": js::serialize(&result)}),
-        Err(error) => error_response(&error),
-    }
+    echo(params).await.map_err(|error| error_response(&error))
 }
 
 fn plain_error(message: &str) -> Value {

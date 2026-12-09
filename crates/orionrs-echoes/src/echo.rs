@@ -163,7 +163,7 @@ fn params_value(value: Option<&Bson>) -> Bson {
 /// `Document` params, so a handler that reads them raw tells them apart from `null` like in JS.
 /// Typed params read them as `null` (`None`), or as not there for a `#[serde(default)]` field
 /// that isn't an `Option`.
-pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
+pub(crate) fn decode_params<P: DeserializeOwned + 'static>(name: &str, value: Option<&Bson>) -> Result<P, Error> {
     let params = params_value(value);
     let is_empty = params.as_document().is_some_and(Document::is_empty);
     crate::js::from_js_bson(params)
@@ -171,7 +171,7 @@ pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson
         .map_err(|error| Error::internal(format!("Invalid params for echo {name}: {error}")))
 }
 
-fn event_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> {
+fn event_params<P: DeserializeOwned + 'static>(event: &ReceivedEvent) -> Result<P, Error> {
     let params = event.data.as_document().and_then(|data| data.get("params"));
     decode_params(&event.topic, params)
 }
@@ -191,8 +191,9 @@ pub(crate) fn handler_error(error: &Error) -> HandlerError {
 pub(crate) type HandlerResult = Result<(), HandlerError>;
 pub(crate) type SingleFn = Arc<dyn Fn(ReceivedEvent) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
 pub(crate) type BatchFn = Arc<dyn Fn(Vec<ReceivedEvent>) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
+/// A request echo: its params in, the JSON body of its answer (`{"result":"…"}`) out.
 pub(crate) type RequestFn =
-    Arc<dyn Fn(Option<Bson>) -> BoxFuture<'static, Result<Bson, Error>> + Send + Sync>;
+    Arc<dyn Fn(Option<Bson>) -> BoxFuture<'static, Result<String, Error>> + Send + Sync>;
 
 pub(crate) enum EventHandler {
     Single(SingleFn),
@@ -260,7 +261,7 @@ where
         async move {
             let params = decode_params::<P>(method, params.as_ref())?;
             let result = handler(params).await?;
-            bson::to_bson(&result).map_err(|error| {
+            crate::js::result_body(&result).map_err(|error| {
                 Error::internal(format!("Unable to serialize the result of {method}: {error}"))
             })
         }
