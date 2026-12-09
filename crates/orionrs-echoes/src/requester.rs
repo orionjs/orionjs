@@ -198,19 +198,22 @@ impl Requester {
     pub async fn request<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
     where
         P: EchoRequest + Serialize,
-        P::Response: DeserializeOwned + 'static,
+        P::Response: DeserializeOwned,
     {
         self.call(service, P::METHOD, params).await
     }
 
     /// Calls `method` on `service` without an [`EchoRequest`] type: `request({service, method,
     /// params})` in JS.
-    pub async fn call<T: DeserializeOwned + 'static>(
-        &self,
-        service: &str,
-        method: &str,
-        params: impl Serialize,
-    ) -> Result<T, Error> {
+    pub async fn call<T: DeserializeOwned>(&self, service: &str, method: &str, params: impl Serialize) -> Result<T, Error> {
+        let result = self.call_bson(service, method, params).await?;
+        decode(result).map_err(|error| Error::internal(format!("Invalid answer of {service}/{method}: {error}")))
+    }
+
+    /// [`Requester::call`] with the answer as it came, without decoding it: `undefined` stays
+    /// `Bson::Undefined`. Cheaper than `call::<Bson>`, which builds the value again, for a
+    /// service that passes the answer on.
+    pub async fn call_bson(&self, service: &str, method: &str, params: impl Serialize) -> Result<Bson, Error> {
         let params = bson::to_bson(&params)
             .map_err(|error| Error::internal(format!("Unable to serialize the params of {method}: {error}")))?;
         let body = json!({
@@ -222,12 +225,11 @@ impl Requester {
             },
             "signature": self.signature(),
         });
-        let result = self.answer(service, &body).await.map_err(|failure| match failure {
+        self.answer(service, &body).await.map_err(|failure| match failure {
             Failure::Network(message) => Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}")),
             Failure::Remote(Error::Internal(message)) => Error::Internal(format!("Echoes request error calling {service}/{method}: {message}")),
             Failure::Remote(error) => error,
-        })?;
-        decode(result).map_err(|error| Error::internal(format!("Invalid answer of {service}/{method}: {error}")))
+        })
     }
 
     /// The result, or why there is none. `call` adds the JS prefixes.
@@ -409,6 +411,6 @@ fn remote_error(data: &Value) -> Error {
 
 /// Like params: an `undefined` answer, field or item is `Bson::Undefined` in a `Bson` or a
 /// `Document`, and `null` (`None`) in everything else.
-fn decode<T: DeserializeOwned + 'static>(value: Bson) -> Result<T, bson::de::Error> {
+fn decode<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
     crate::js::from_js_bson(value)
 }
