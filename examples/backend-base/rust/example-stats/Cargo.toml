@@ -1,8 +1,0 @@
-[package]
-name = "example-stats"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-orion-native.workspace = true

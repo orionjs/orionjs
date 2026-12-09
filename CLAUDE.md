@@ -61,9 +61,9 @@ for pkg in packages/*/; do (cd "$pkg" && npm publish --otp=<code>); done  # Publ
 - `components` - UI component system
 - `core` - CLI tool for project scaffolding (bin: `orion`)
 
-### Rust host (v5)
+### Rust (v5)
 
-`crates/` holds the Rust crates (`orionrs`, `orionrs-core`, `orionrs-jobs`, `orionrs-echoes`, `orionrs-pulse`, `orionrs-mongo`, `orionrs-env`, `orionrs-graphql`). The `orionrs` host owns the port, the job scheduler and the Pulse consumers, and runs the Orionjs app as a worker (`ORION_HOST=rust`) behind a unix socket. Run `cargo test` at the repo root; the Mongo tests use the local replica set at `localhost:3003`. CI runs `cargo clippy --workspace --all-targets -- -D warnings` (pedantic; `unwrap`/`expect`/`panic` denied outside tests). Don't run `cargo fmt`: the crates are hand-formatted.
+`crates/` holds the Rust crates (`orionrs`, `orionrs-core`, `orionrs-jobs`, `orionrs-echoes`, `orionrs-pulse`, `orionrs-mongo`, `orionrs-env`, `orionrs-graphql`). Services are written in Rust with them; they share the wire and data formats of the JS packages (jobs, Pulse, echoes, GraphQL answers) so Rust and Node services run side by side. Run `cargo test` at the repo root; the Mongo tests use the local replica set at `localhost:3003`. CI runs `cargo clippy --workspace --all-targets -- -D warnings` (pedantic; `unwrap`/`expect`/`panic` denied outside tests). Don't run `cargo fmt`: the crates are hand-formatted.
 
 ### Core Concepts
 

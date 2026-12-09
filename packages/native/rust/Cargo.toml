@@ -1,3 +1,0 @@
-[workspace]
-members = ["orion-native", "orion-native-macros"]
-resolver = "2"
