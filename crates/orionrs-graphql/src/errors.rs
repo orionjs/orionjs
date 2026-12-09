@@ -21,6 +21,28 @@ pub(crate) fn format_resolver_error(error: &mut ServerError) {
     }
 }
 
+/// Logs a resolver's error like `errorHandler` of `@orion-js/graphql`:
+/// `Error in resolver "name" ` (`of model "Model"` for a field of a type), with the error's
+/// `code` and `message` (or `hash` and `message` for an internal error), so log alarms that
+/// look for a resolver keep working. Errors built with `async_graphql::Error::new` aren't
+/// logged, as before.
+pub(crate) fn log_resolver_error(error: &ServerError, resolver: &str, model: Option<&str>) {
+    let of_model = model.map(|model| format!("of model \"{model}\"")).unwrap_or_default();
+    if let Some(orion) = error.source::<Error>()
+        && let (Some(code), Some(_)) = (orion.code(), orion.info())
+    {
+        let message = orion.message();
+        tracing::warn!(code, message, resolver, "Error in resolver \"{resolver}\" {of_model}");
+    } else if let Some(orion) = error.source::<Error>() {
+        let message = orion.message();
+        let hash = get_error_hash(&message);
+        tracing::error!(hash, message, resolver, "Error in resolver \"{resolver}\" {of_model}");
+    } else if error.source.is_some() {
+        let hash = get_error_hash(&error.message);
+        tracing::error!(hash, message = error.message, resolver, "Error in resolver \"{resolver}\" {of_model}");
+    }
+}
+
 /// `errorHandler` of `@orion-js/graphql` for Orionjs errors. Internal errors keep their message
 /// in the log, like the HTTP answers of orionrs.
 fn orion_error(error: &Error) -> (String, ErrorExtensionValues) {
@@ -29,7 +51,6 @@ fn orion_error(error: &Error) -> (String, ErrorExtensionValues) {
     };
     let message = error.message();
     let hash = get_error_hash(&message);
-    tracing::warn!(code, message, "Error in resolver");
     let mut extensions = ErrorExtensionValues::default();
     extensions.set("isOrionError", true);
     extensions.set("isValidationError", matches!(error, Error::Validation { .. }));
@@ -42,7 +63,6 @@ fn orion_error(error: &Error) -> (String, ErrorExtensionValues) {
 /// Any other error: logged, and only its hash reaches the client.
 fn internal_error(message: &str) -> (String, ErrorExtensionValues) {
     let hash = get_error_hash(message);
-    tracing::error!(hash, message, "Error in resolver");
     let mut extensions = ErrorExtensionValues::default();
     extensions.set("isOrionError", false);
     extensions.set("isValidationError", false);
