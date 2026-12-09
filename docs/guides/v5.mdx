@@ -746,6 +746,31 @@ RecurrentJob::every("watchSocket", Duration::from_secs(60), |context| async move
 })
 ```
 
+To have the lock renewed for you, add `.renew_lock()` to the job: while the handler runs, the lock
+is extended every third of its lock time, so a job longer than `lock_time` isn't claimed again by
+another worker. A renewal that fails (MongoDB unreachable) is retried on the next one. Once the lock
+is lost, because another execution took it or it expired without a successful renewal, the handler
+is cancelled (its future is dropped at its next `.await`):
+
+```rust
+EventJob::new(|params: ImportFile, _context| async move { import(params).await })
+    .lock_time(Duration::from_secs(60))
+    .renew_lock()
+```
+
+To change an event that is already queued, use the scheduler instead of writing to
+`orionjs.jobs_dogs_records`, which races the workers. Both are a single atomic write scoped to the
+job and its `unique_identifier`, and return whether they changed something:
+
+```rust
+// Run it now if it's waiting for later. Pending means not running and not `maxTriesReached`, and
+// the date only moves earlier.
+scheduler.advance_pending::<SendEmail>("welcome-1", DateTime::now()).await?;
+
+// Delete it if it ran out of tries, so the same identifier can be scheduled again.
+scheduler.remove_exhausted::<SendEmail>("welcome-1").await?;
+```
+
 Call `App::jobs(...)` once per pool to keep long jobs from taking the workers of the others, like
 several `startWorkers` in dogs: each `Jobs` has its own `JobsConfig` and claims only its own jobs. `orionrs::jobs::RECORDS_COLLECTION` and
 `HISTORY_COLLECTION` name the collections, for tools that read them.

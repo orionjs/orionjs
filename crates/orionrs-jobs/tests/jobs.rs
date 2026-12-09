@@ -3,7 +3,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use common::*;
@@ -51,6 +51,9 @@ empty_jobs!(
     Extended = "extended",
     Stale = "stale",
     Slow = "slow",
+    Renewed = "renewed",
+    Stolen = "stolen",
+    Adjusted = "adjusted",
 );
 
 fn counter() -> Arc<AtomicU32> {
@@ -394,6 +397,115 @@ async fn long_jobs_extend_their_lock_or_become_stale() {
     let extended_runs = find_all(&history(&db), by_name("extended")).await;
     assert_eq!(extended_runs.len(), 1);
     assert_eq!(extended_runs[0].get_str("status").unwrap(), "success");
+    db.drop().await.unwrap();
+}
+
+/// A job that runs for several lock times keeps its lock with `renew_lock`: another host with
+/// the same job never claims it.
+#[tokio::test]
+async fn renewing_jobs_keep_their_lock_past_lock_time() {
+    let db = test_db("renew_lock").await;
+    let runs = counter();
+    let renewed = || {
+        let runs = runs.clone();
+        EventJob::new(move |_: Renewed, context| {
+            let runs = runs.clone();
+            async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                assert!(!context.is_stale());
+                Ok(())
+            }
+        })
+        .lock_time(Duration::from_millis(300))
+        .renew_lock()
+    };
+    let first = Jobs::new(db.clone()).with_config(fast_config()).job(renewed());
+    let scheduler = first.scheduler();
+    let first = first.start();
+    let second = Jobs::new(db.clone()).with_config(fast_config()).job(renewed()).start();
+
+    scheduler.schedule(&Renewed {}, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || find_one(&records(&db), by_name("renewed")).await.is_none()).await;
+    first.stop().await;
+    second.stop().await;
+
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let executions = find_all(&history(&db), by_name("renewed")).await;
+    assert_eq!(executions.len(), 1);
+    assert_eq!(executions[0].get_str("status").unwrap(), "success");
+    db.drop().await.unwrap();
+}
+
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A job with `renew_lock` whose lock another execution took is cancelled, and the job runs
+/// again once that lock expires.
+#[tokio::test]
+async fn renewing_jobs_are_cancelled_once_their_lock_is_stolen() {
+    let db = test_db("renew_lock_stolen").await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (job_started, job_cancelled) = (started.clone(), cancelled.clone());
+    let stolen = EventJob::new(move |_: Stolen, context| {
+        let (started, cancelled) = (job_started.clone(), job_cancelled.clone());
+        async move {
+            if context.tries() > 1 {
+                return Ok(());
+            }
+            let _cancelled = SetOnDrop(cancelled);
+            started.notify_one();
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    })
+    .lock_time(Duration::from_millis(300))
+    .renew_lock();
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(stolen);
+    let scheduler = jobs.scheduler();
+    let handle = jobs.start();
+
+    scheduler.schedule(&Stolen {}, ScheduleOptions::new()).await.unwrap();
+    started.notified().await;
+    records(&db).update_one(by_name("stolen"), doc! {"$set": {"lockId": "other"}}).await.unwrap();
+    wait_until(async || cancelled.load(Ordering::SeqCst)).await;
+    wait_until(async || find_one(&records(&db), by_name("stolen")).await.is_none()).await;
+    handle.stop().await;
+
+    let mut statuses: Vec<_> = find_all(&history(&db), by_name("stolen"))
+        .await
+        .iter()
+        .map(|execution| execution.get_str("status").unwrap().to_string())
+        .collect();
+    statuses.sort();
+    assert_eq!(statuses, ["stale", "success"]);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn scheduler_adjusts_queued_events() {
+    let db = test_db("adjust_queued").await;
+    let scheduler = Jobs::new(db.clone()).scheduler();
+    let later = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
+    let options = ScheduleOptions::new().run_at(later).unique_identifier("a");
+    scheduler.schedule(&Adjusted {}, options).await.unwrap();
+
+    let now = DateTime::now();
+    assert!(scheduler.advance_pending::<Adjusted>("a", now).await.unwrap());
+    let record = find_one(&records(&db), by_name("adjusted")).await.unwrap();
+    assert_eq!(*record.get_datetime("nextRunAt").unwrap(), now);
+    assert!(!scheduler.remove_exhausted::<Adjusted>("a").await.unwrap());
+
+    records(&db).update_one(by_name("adjusted"), doc! {"$set": {"status": "maxTriesReached"}}).await.unwrap();
+    assert!(!scheduler.advance_pending::<Adjusted>("a", DateTime::from_millis(0)).await.unwrap());
+    assert!(scheduler.remove_exhausted::<Adjusted>("a").await.unwrap());
+    assert!(find_one(&records(&db), by_name("adjusted")).await.is_none());
     db.drop().await.unwrap();
 }
 

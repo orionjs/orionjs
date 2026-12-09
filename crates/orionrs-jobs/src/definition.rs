@@ -84,6 +84,7 @@ pub struct JobDefinition {
     pub(crate) name: String,
     pub(crate) kind: Kind,
     pub(crate) lock_time: Option<Duration>,
+    pub(crate) renew_lock: bool,
     pub(crate) save_executions_for: Option<Duration>,
     pub(crate) on_error: Option<ErrorHandler>,
     pub(crate) handler: Handler,
@@ -115,16 +116,34 @@ impl JobDefinition {
     }
 
     fn new(name: String, kind: Kind, handler: Handler) -> Self {
-        Self { name, kind, lock_time: None, save_executions_for: None, on_error: None, handler }
+        Self {
+            name,
+            kind,
+            lock_time: None,
+            renew_lock: false,
+            save_executions_for: None,
+            on_error: None,
+            handler,
+        }
     }
 }
 
 macro_rules! common_options {
     ($($definition:tt)+) => {
         /// Lock for this job instead of `default_lock_time`. Extend it while running with
-        /// [`JobContext::extend_lock_time`].
+        /// [`JobContext::extend_lock_time`], or have it renewed with `renew_lock`.
         pub fn lock_time(mut self, lock_time: Duration) -> Self {
             self.$($definition)+.lock_time = Some(lock_time);
+            self
+        }
+
+        /// Renews the lock every third of the lock time while the handler runs, so jobs that
+        /// run longer than it aren't claimed again by another worker. A renewal that fails
+        /// (MongoDB unreachable) is retried on the next one. The handler is cancelled (its
+        /// future dropped) once the lock is lost: another execution took it, or it expired
+        /// without a successful renewal.
+        pub fn renew_lock(mut self) -> Self {
+            self.$($definition)+.renew_lock = true;
             self
         }
 
