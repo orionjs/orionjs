@@ -95,7 +95,7 @@ struct Server {
 /// `/capture` (records the body and answers `undefined`).
 async fn serve() -> (SocketAddr, Arc<Server>) {
     let server = Arc::new(Server::default());
-    let (echoes, _) = receiver().start(None).await.unwrap();
+    let (echoes, _) = receiver().start().await.unwrap();
     let flaky = server.clone();
     let captured = server.clone();
     let router = echoes
@@ -134,7 +134,7 @@ async fn requester(address: SocketAddr, password: &str) -> Requester {
         .service("users", format!("http://{address}/echoes-services"))
         .service("flaky", format!("http://{address}/flaky"));
     let requester = echoes.requester();
-    let _handle = echoes.start(None).await.unwrap();
+    let _handle = echoes.start().await.unwrap();
     requester
 }
 

@@ -6,7 +6,6 @@ mod probe;
 mod reconciler;
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orionrs_mongo::mongodb::Database;
@@ -43,7 +42,7 @@ use crate::scheduling::Scheduler;
 ///     .job(RecurrentJob::every("cleanup", Duration::from_secs(60), |_context| async { Ok(()) }))
 ///     .job(send_email);
 /// let scheduler = jobs.scheduler();
-/// let handle = jobs.start(None);
+/// let handle = jobs.start();
 ///
 /// scheduler.schedule(&SendEmail { to: "a@b.c".into() }, ScheduleOptions::new()).await?;
 /// handle.stop().await;
@@ -120,9 +119,8 @@ impl Jobs {
         self.definitions.keys().cloned().collect()
     }
 
-    /// Starts claiming its jobs. Must run inside a tokio runtime. Pass `None`: the argument
-    /// was the Orionjs (Node) worker, which is gone, and it goes away in 6.0.
-    pub fn start(self, _node: Option<Infallible>) -> JobsHandle {
+    /// Starts claiming its jobs. Must run inside a tokio runtime.
+    pub fn start(self) -> JobsHandle {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::new(self.config.n_partitions)),
             repo: self.repo,

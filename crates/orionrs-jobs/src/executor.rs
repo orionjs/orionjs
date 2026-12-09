@@ -264,7 +264,7 @@ mod tests {
         let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
         let jobs = Jobs::new(db.clone()).with_config(config).job(job);
         let scheduler = jobs.scheduler();
-        let handle = jobs.start(None);
+        let handle = jobs.start();
         scheduler.schedule(&LosesItsLock {}, ScheduleOptions::new()).await.unwrap();
         let history = db.collection::<Document>(crate::repo::HISTORY_COLLECTION);
         wait_until(async || history.count_documents(doc! {"jobName": "losesItsLock"}).await.unwrap() > 0).await;
@@ -302,7 +302,7 @@ mod tests {
         let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
         let jobs = Jobs::new(db.clone()).with_config(config).job(job);
         let scheduler = jobs.scheduler();
-        let handle = jobs.start(None);
+        let handle = jobs.start();
         scheduler.schedule(&RunsForever {}, ScheduleOptions::new()).await.unwrap();
         started.notified().await;
         tokio::time::timeout(Duration::from_secs(5), handle.stop()).await.unwrap();

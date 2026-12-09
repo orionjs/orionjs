@@ -246,12 +246,12 @@ impl Controllers {
     async fn start(jobs: Vec<Jobs>, echoes: Option<Echoes>) -> Result<Self> {
         let (echoes_router, echoes) = match echoes {
             Some(echoes) => {
-                let (router, handle) = echoes.start(None).await?;
+                let (router, handle) = echoes.start().await?;
                 (Some(router), Some(handle))
             }
             None => (None, None),
         };
-        let jobs = jobs.into_iter().map(|jobs| jobs.start(None)).collect();
+        let jobs = jobs.into_iter().map(|jobs| jobs.start()).collect();
         Ok(Self { jobs, echoes, echoes_router })
     }
 

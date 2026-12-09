@@ -71,7 +71,7 @@ async fn recurrent_jobs_run_and_reschedule() {
     })
     .priority(7);
 
-    let handle = Jobs::new(db.clone()).with_config(fast_config()).job(job).start(None);
+    let handle = Jobs::new(db.clone()).with_config(fast_config()).job(job).start();
     wait_until(async || runs.load(Ordering::SeqCst) >= 2).await;
     handle.stop().await;
 
@@ -97,7 +97,7 @@ async fn cron_jobs_schedule_their_next_run() {
     assert!(RecurrentJob::cron("bad", "not a cron", "UTC", |_| async { Ok(()) }).is_err());
     assert!(RecurrentJob::cron("bad", "0 * * * *", "Mars/Olympus", |_| async { Ok(()) }).is_err());
 
-    let handle = Jobs::new(db.clone()).with_config(fast_config()).job(job).start(None);
+    let handle = Jobs::new(db.clone()).with_config(fast_config()).job(job).start();
     wait_until(async || find_all(&history(&db), by_name("hourly")).await.len() == 1).await;
     handle.stop().await;
 
@@ -125,7 +125,7 @@ async fn event_jobs_run_with_typed_params_and_are_deleted() {
     let scheduler = jobs.scheduler();
     let input = Greeting { name: "Ada".into(), at: DateTime::from_millis(1_735_689_600_000) };
 
-    let handle = jobs.start(None);
+    let handle = jobs.start();
     scheduler.schedule(&input, ScheduleOptions::new()).await.unwrap();
     wait_until(async || received.lock().unwrap().len() == 1).await;
     wait_until(async || find_all(&history(&db), by_name("greet")).await.len() == 1).await;
@@ -208,7 +208,7 @@ async fn failing_events_retry_until_max_tries() {
         });
     let scheduler = jobs.scheduler();
 
-    let handle = jobs.start(None);
+    let handle = jobs.start();
     scheduler.schedule(&Fail {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || {
         let record = find_one(&records(&db), by_name("fail")).await.unwrap();
@@ -248,7 +248,7 @@ async fn events_without_on_error_run_again_when_the_lock_expires() {
     let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(flaky);
     let scheduler = jobs.scheduler();
 
-    let handle = jobs.start(None);
+    let handle = jobs.start();
     scheduler.schedule(&Flaky {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || find_one(&records(&db), by_name("flaky")).await.is_none()).await;
     handle.stop().await;
@@ -273,7 +273,7 @@ async fn a_newer_claim_fences_a_finished_execution() {
     let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(steal);
     let scheduler = jobs.scheduler();
 
-    let handle = jobs.start(None);
+    let handle = jobs.start();
     scheduler.schedule(&Steal {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || find_one(&history(&db), by_name("steal")).await.is_some()).await;
     handle.stop().await;
@@ -316,7 +316,7 @@ async fn long_jobs_extend_their_lock_or_become_stale() {
     let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(extended).job(stale);
     let scheduler = jobs.scheduler();
 
-    let handle = jobs.start(None);
+    let handle = jobs.start();
     scheduler.schedule(&Extended {}, ScheduleOptions::new()).await.unwrap();
     scheduler.schedule(&Stale {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || {
@@ -364,7 +364,7 @@ async fn stop_waits_for_running_executions_and_respects_capacity() {
     let events = (0..5).map(|_| (Slow {}, ScheduleOptions::new()));
     scheduler.schedule_many(events).await;
 
-    let handle = jobs.start(None);
+    let handle = jobs.start();
     wait_until(async || running.load(Ordering::SeqCst) == 2).await;
     assert_eq!(handle.running_executions(), 2);
     handle.stop().await;
@@ -415,8 +415,8 @@ async fn pools_claim_their_own_jobs_with_their_own_workers() {
     let slow_pool = Jobs::new(db.clone()).with_config(one_worker()).job(slow);
     let quick_pool = Jobs::new(db.clone()).with_config(one_worker()).job(quick);
     let scheduler = slow_pool.scheduler();
-    let slow_handle = slow_pool.start(None);
-    let quick_handle = quick_pool.start(None);
+    let slow_handle = slow_pool.start();
+    let quick_handle = quick_pool.start();
 
     scheduler.schedule(&SlowPool {}, ScheduleOptions::new()).await.unwrap();
     wait_until(async || slow_handle.running_executions() == 1).await;

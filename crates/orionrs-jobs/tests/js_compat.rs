@@ -93,7 +93,7 @@ async fn events_scheduled_from_js_run_in_rust() {
         }
     });
     let config = orionrs_jobs::JobsConfig { n_partitions: 2, ..fast_config() };
-    let handle = Jobs::new(db.clone()).with_config(config).job(from_js).start(None);
+    let handle = Jobs::new(db.clone()).with_config(config).job(from_js).start();
     wait_until(async || received.lock().unwrap().len() == 3).await;
     wait_until(async || records(&db).count_documents(doc! {}).await.unwrap() == 0).await;
     handle.stop().await;

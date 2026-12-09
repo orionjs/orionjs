@@ -43,7 +43,7 @@
 //!         Ok(User { name: format!("User {}", params.user_id) })
 //!     });
 //! let publisher = echoes.publisher();
-//! let (router, handle) = echoes.start(None).await?;
+//! let (router, handle) = echoes.start().await?;
 //! publisher.publish(&UserCreated { user_id: "1".into() }).await?;
 //! // serve `router` ... then:
 //! handle.stop().await;
@@ -59,7 +59,6 @@ mod requester;
 mod requests;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -239,9 +238,8 @@ impl Echoes {
     }
 
     /// Connects Pulse and starts consuming its event echoes. The router answers its request
-    /// echoes at the handler path. Pass `None`: the argument was the Orionjs (Node) worker,
-    /// which is gone, and it goes away in 6.0.
-    pub async fn start(self, _node: Option<Infallible>) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
+    /// echoes at the handler path.
+    pub async fn start(self) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
         let signature = self.requester.signature();
         let state = requests::RequestsState { echoes: self.requests, signature };
         let mut router = requests::router(&self.handler_path, Arc::new(state));

@@ -81,7 +81,7 @@ fn echoes() -> Echoes {
 }
 
 async fn router() -> axum::Router {
-    echoes().start(None).await.unwrap().0
+    echoes().start().await.unwrap().0
 }
 
 fn request(method: &str, serialized_params: &str, signature: &str) -> Value {
@@ -154,7 +154,7 @@ async fn runs_its_own_layers() {
         }
         next.run(request).await
     });
-    let (router, _handle) = echoes().layer(guard).start(None).await.unwrap();
+    let (router, _handle) = echoes().layer(guard).start().await.unwrap();
     let body = serde_json::to_vec(&request("greet", r#"{"name":"Ada"}"#, SIGNATURE)).unwrap();
     let call = |forwarded: bool| {
         let mut request = axum::http::Request::post("/echoes-services").header("content-type", "application/json");

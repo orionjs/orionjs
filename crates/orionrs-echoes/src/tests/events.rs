@@ -97,7 +97,7 @@ async fn consumes_its_event_echoes() {
             async { Ok(()) }
         });
     let publisher = echoes.publisher();
-    let (_, handle) = echoes.start(None).await.unwrap();
+    let (_, handle) = echoes.start().await.unwrap();
     let pulse = handle_pulse(&handle).clone();
     assert!(wait_for(|| pulse.subscriptions().len() == 2).await);
 
@@ -127,11 +127,11 @@ async fn consumes_its_event_echoes() {
 #[tokio::test]
 async fn requires_pulse_for_events_and_publishing() {
     let echoes = Echoes::new().event(|_: Ping, _| async { Ok(()) });
-    assert!(echoes.start(None).await.is_err());
+    assert!(echoes.start().await.is_err());
 
     let echoes = Echoes::new();
     let publisher = echoes.publisher();
-    let (_, handle) = echoes.start(None).await.unwrap();
+    let (_, handle) = echoes.start().await.unwrap();
     assert!(publisher.publish(&Ping {}).await.is_err());
     handle.stop().await;
 }
