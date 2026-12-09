@@ -17,7 +17,7 @@ Node services run side by side, and a service moved to Rust keeps its clients an
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.4.0`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.5.0`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -766,7 +766,8 @@ scheduler
 
 For a schedule `every` and `cron` can't express (`getNextRun` in dogs), use
 `RecurrentJob::with_next_run(name, next_run, handler)`: `next_run` returns the date of the next run
-and is asked after every run.
+and is asked after every run. `context.record().next_run_at` is when the current run was due (`runAfter`
+in `@orion-js/jobs` v2), to compute the next run or a retry from it instead of from now.
 
 Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`, or JS
 `job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with

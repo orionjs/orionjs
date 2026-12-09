@@ -159,6 +159,8 @@ fn to_job_to_run(
         name: record.get_str("jobName").unwrap_or_default().to_string(),
         job_type,
         params: record.get("params").cloned(),
+        // Claimed records always have one: they are claimed once it is due.
+        next_run_at: record.get_datetime("nextRunAt").copied().unwrap_or_else(|_| DateTime::now()),
         tries: u32::try_from(tries.max(0)).unwrap_or(u32::MAX),
         lock_time,
         priority: saturating_i32(get_number(record, "priority").unwrap_or(0)),

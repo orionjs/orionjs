@@ -67,6 +67,7 @@ async fn claims_by_priority_with_fencing(sorted: bool) {
     assert!(none.is_none());
     assert_eq!((first.job.tries, first.job.was_stale, first.job.priority), (1, false, 200));
     assert_eq!(first.job.params, Some(Bson::Document(doc! {"a": 1})));
+    assert_eq!(first.job.next_run_at, *high.get_datetime("nextRunAt").unwrap(), "when it was due, not now");
     let stored = find_one(&db, doc! {"_id": &first.job.job_id}).await.unwrap();
     assert_eq!(stored.get_str("lockId").unwrap(), first.job.lock_id);
     assert_eq!(stored.get_datetime("lockedUntil").unwrap(), &first.locked_until);
