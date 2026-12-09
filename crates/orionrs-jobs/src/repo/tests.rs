@@ -362,3 +362,34 @@ async fn removes_only_exhausted_events() {
     assert!(find_one(&db, doc! {"uniqueIdentifier": "other"}).await.is_some());
     db.drop().await.unwrap();
 }
+
+#[tokio::test]
+async fn cancels_only_pending_events() {
+    let (repo, db) = setup("cancel_pending", true).await;
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    let now = DateTime::now();
+    let keyed = |name: &str, id: &str| with(js_event(name, 100, now, 0), "uniqueIdentifier", id);
+    let expired = DateTime::from_millis(now.timestamp_millis() - 1000);
+    records
+        .insert_many([
+            keyed("job", "pending"),
+            with(keyed("job", "locked"), "lockedUntil", add(now, LOCK)),
+            with(keyed("job", "expired"), "lockedUntil", expired),
+            with(keyed("job", "exhausted"), "status", "maxTriesReached"),
+            keyed("other", "other"),
+        ])
+        .await
+        .unwrap();
+
+    assert!(repo.cancel_pending("job", "pending").await.unwrap());
+    assert!(!repo.cancel_pending("job", "pending").await.unwrap(), "already deleted");
+    assert!(!repo.cancel_pending("job", "locked").await.unwrap(), "running");
+    assert!(repo.cancel_pending("job", "expired").await.unwrap());
+    assert!(!repo.cancel_pending("job", "exhausted").await.unwrap());
+    assert!(!repo.cancel_pending("job", "other").await.unwrap(), "scoped to the job name");
+    assert!(!repo.cancel_pending("job", "missing").await.unwrap());
+    for (id, kept) in [("pending", false), ("locked", true), ("expired", false), ("exhausted", true), ("other", true)] {
+        assert_eq!(find_one(&db, doc! {"uniqueIdentifier": id}).await.is_some(), kept, "{id}");
+    }
+    db.drop().await.unwrap();
+}

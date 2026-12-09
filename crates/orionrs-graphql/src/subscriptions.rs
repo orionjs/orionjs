@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_graphql::http::{WebSocket, WebSocketProtocols, WsMessage};
 use async_graphql::{Data, Executor};
@@ -16,13 +17,19 @@ use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get};
 use futures_util::{SinkExt, StreamExt, future};
+use orionrs_core::Shutdown;
 use serde_json::Value;
+
+/// How long a client has to take the close frame when the app stops.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 type BoxFuture<T> = std::pin::Pin<Box<dyn Future<Output = T> + Send>>;
 type OnConnectionInit = Arc<dyn Fn(Value) -> BoxFuture<Data> + Send + Sync>;
 
 /// The route that serves the subscriptions of a schema over WebSocket. Mount it on
-/// `/subscriptions`, where Orionjs serves them:
+/// `/subscriptions`, where Orionjs serves them. When an `orionrs::App` stops, its connections
+/// are closed with `1001` (going away), so that clients reconnect to another instance, and
+/// the app waits for them to close.
 ///
 /// ```no_run
 /// # fn run(schema: async_graphql::Schema<async_graphql::EmptyMutation, async_graphql::EmptyMutation, async_graphql::EmptySubscription>, jwt: orionrs::JwtConfig) {
@@ -105,6 +112,7 @@ impl<E: Executor + Clone> Subscriptions<E> {
         let Some(protocol) = protocol else {
             return (StatusCode::BAD_REQUEST, "Unsupported WebSocket subprotocol").into_response();
         };
+        let shutdown = request.extensions().get::<Shutdown>().cloned();
         let (mut parts, _) = request.into_parts();
         let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
             Ok(upgrade) => upgrade,
@@ -112,10 +120,16 @@ impl<E: Executor + Clone> Subscriptions<E> {
         };
         upgrade
             .protocols([protocol.sec_websocket_protocol()])
-            .on_upgrade(move |socket| self.serve(socket, protocol))
+            .on_upgrade(move |socket| self.serve(socket, protocol, shutdown))
     }
 
-    async fn serve(self, socket: axum::extract::ws::WebSocket, protocol: WebSocketProtocols) {
+    async fn serve(
+        self,
+        socket: axum::extract::ws::WebSocket,
+        protocol: WebSocketProtocols,
+        shutdown: Option<Shutdown>,
+    ) {
+        let _connection = shutdown.as_ref().map(Shutdown::connection);
         let (mut sink, stream) = socket.split();
         let input = stream.take_while(|message| future::ready(message.is_ok())).filter_map(|message| {
             future::ready(match message {
@@ -134,10 +148,30 @@ impl<E: Executor + Clone> Subscriptions<E> {
                 WsMessage::Text(text) => Message::Text(text.into()),
                 WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame { code, reason: reason.into() })),
             });
-        while let Some(message) = output.next().await {
-            if sink.send(message).await.is_err() {
-                break;
+        let stopping = async {
+            match &shutdown {
+                Some(shutdown) => shutdown.stopping().await,
+                None => future::pending().await,
             }
+        };
+        tokio::pin!(stopping);
+        let forward = async {
+            while let Some(message) = output.next().await {
+                if sink.send(message).await.is_err() {
+                    return false;
+                }
+            }
+            false
+        };
+        // Also while a send waits on a client that doesn't read.
+        let is_stopping = tokio::select! {
+            is_stopping = forward => is_stopping,
+            () = &mut stopping => true,
+        };
+        if is_stopping {
+            let close = Message::Close(Some(CloseFrame { code: 1001, reason: "Server shutting down".into() }));
+            // A client that doesn't read doesn't hold the app.
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(close)).await;
         }
     }
 }

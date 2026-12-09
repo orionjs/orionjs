@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use async_graphql::{ErrorExtensionValues, ServerError, Value};
 use orionrs_core::Error;
+use serde_json::json;
 use sha1::{Digest, Sha1};
 
 /// What `async-graphql` reports for an execution error: an orionrs [`Error`] passed with `?`
@@ -19,6 +20,29 @@ pub(crate) fn format_resolver_error(error: &mut ServerError) {
         error.message = message;
         error.extensions = Some(extensions);
     }
+}
+
+/// A resolver's error as `formatError` of `@orion-js/graphql` 2 and 3 answers it: an Orionjs
+/// error is replaced by its `getInfo()`, and any other error by the `UserError` that its
+/// `errorHandler` throws instead, `{error: 'INTERNAL_SERVER_ERROR', message: 'Internal server
+/// error', extra: {hash}}`. `None` for errors built with `async_graphql::Error::new`, which
+/// keep Apollo's shape.
+pub(crate) fn orion_v2_error(error: &ServerError) -> Option<serde_json::Value> {
+    let orion = error.source::<Error>();
+    if let Some(mut info) = orion.and_then(Error::info) {
+        // v4 added the labels of the fields.
+        if let Some(fields) = info.as_object_mut() {
+            fields.remove("labels");
+        }
+        return Some(info);
+    }
+    let message = match orion {
+        Some(orion) => orion.message(),
+        None if error.source.is_some() => error.message.clone(),
+        None => return None,
+    };
+    let hash = get_error_hash(&message);
+    Some(json!({"error": "INTERNAL_SERVER_ERROR", "message": "Internal server error", "extra": {"hash": hash}}))
 }
 
 /// Logs a resolver's error like `errorHandler` of `@orion-js/graphql`:
@@ -72,7 +96,7 @@ fn internal_error(message: &str) -> (String, ErrorExtensionValues) {
 }
 
 /// First 10 hex chars of the message's sha1, like the JS error handler.
-fn get_error_hash(message: &str) -> String {
+pub(crate) fn get_error_hash(message: &str) -> String {
     Sha1::digest(message.as_bytes())[..5].iter().fold(String::with_capacity(10), |mut hash, byte| {
         let _ = write!(hash, "{byte:02x}");
         hash

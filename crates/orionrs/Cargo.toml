@@ -1,6 +1,6 @@
 [package]
 name = "orionrs"
-description = "Orionjs in Rust: an axum host that runs your Orionjs app as a worker and takes over its controllers one by one"
+description = "Orionjs in Rust: an axum app with the jobs, echoes, Pulse and wire formats of Orionjs, so Rust services run beside Node ones"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

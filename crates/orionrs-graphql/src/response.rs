@@ -10,8 +10,9 @@ use orionrs_core::json_response;
 use serde_json::{Map, Value, json};
 
 use crate::GraphQLRequest;
-use crate::errors::format_resolver_error;
+use crate::errors::{format_resolver_error, orion_v2_error};
 use crate::extension::get_operation;
+use crate::options::ErrorFormat;
 
 /// An Apollo error answered before running the operation.
 pub(crate) fn bad_request(status: StatusCode, message: &str) -> Response {
@@ -33,9 +34,10 @@ pub(crate) fn bad_request(status: StatusCode, message: &str) -> Response {
 /// the JS `UserError` and `ValidationError` (`isOrionError`, `isValidationError`, `code`,
 /// `hash` and `info`). Any other error returned with `?` (`Error::Internal`, a MongoDB error...)
 /// is logged and reaches the client as `Internal server error` with its hash.
-/// `async_graphql::Error::new(message)` is sent as it is.
+/// `async_graphql::Error::new(message)` is sent as it is. With [`ErrorFormat::OrionV2`]
+/// (set in [`crate::GraphQLOptions`]), errors are answered like Orionjs 2 and 3 instead.
 pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Response {
-    let GraphQLRequest { request, is_get } = request;
+    let GraphQLRequest { request, is_get, error_format } = request;
     // The schema parses the query too; it is parsed here only to refuse a mutation sent with
     // `GET`, and to classify errors: not for a `POST` that runs without them (most requests).
     let parse = |query: &str| {
@@ -64,7 +66,7 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
     let variables = request.variables.clone();
     let response = executor.execute(request).await;
     if response.errors.is_empty() {
-        return answer(response);
+        return answer(response, error_format);
     }
     let document = match document.map_or_else(|| parse(&query), Ok) {
         Ok(document) => document,
@@ -73,19 +75,29 @@ pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Resp
     let kinds: Vec<ErrorKind> = response.errors.iter().map(|error| classify(error, &document)).collect();
     if !kinds.is_empty() && !kinds.contains(&ErrorKind::Execution) {
         let errors = response.errors.into_iter().map(|error| describe_variable_error(error, &document, &variables));
-        return request_errors(errors.collect(), &kinds);
+        return request_errors(errors.collect(), &kinds, error_format);
     }
-    answer(response)
+    answer(response, error_format)
 }
 
 /// The `200` answer: the data, and the resolvers' errors as `@orion-js/graphql` sends them.
-fn answer(mut response: async_graphql::Response) -> Response {
-    for error in &mut response.errors {
-        format_resolver_error(error);
-    }
+fn answer(mut response: async_graphql::Response, error_format: ErrorFormat) -> Response {
+    let errors: Vec<Value> = response
+        .errors
+        .iter_mut()
+        .map(|error| {
+            if error_format == ErrorFormat::OrionV2
+                && let Some(error) = orion_v2_error(error)
+            {
+                return error;
+            }
+            format_resolver_error(error);
+            serde_json::to_value(&*error).unwrap_or_default()
+        })
+        .collect();
     let mut body = Map::new();
-    if !response.errors.is_empty() {
-        body.insert("errors".into(), serde_json::to_value(&response.errors).unwrap_or_default());
+    if !errors.is_empty() {
+        body.insert("errors".into(), Value::Array(errors));
     }
     let mut data = response.data.into_json().unwrap_or_default();
     write_numbers_like_js(&mut data);
@@ -199,10 +211,12 @@ fn describe_variable_error(error: ServerError, document: &ExecutableDocument, va
     ServerError::new(message, Some(definition.pos))
 }
 
-fn request_errors(errors: Vec<ServerError>, kinds: &[ErrorKind]) -> Response {
+fn request_errors(errors: Vec<ServerError>, kinds: &[ErrorKind], error_format: ErrorFormat) -> Response {
     // An invalid document is answered as such even when a variable is wrong too.
     if kinds.iter().all(|kind| *kind == ErrorKind::BadInput) {
-        return operation_errors(StatusCode::OK, errors, "BAD_USER_INPUT");
+        // Apollo Server 3 answers 400 to any operation that didn't run.
+        let status = if error_format == ErrorFormat::OrionV2 { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+        return operation_errors(status, errors, "BAD_USER_INPUT");
     }
     let code = kinds
         .iter()

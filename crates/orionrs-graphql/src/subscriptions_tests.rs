@@ -190,3 +190,27 @@ mod redis {
         assert_eq!(subscribers, 0);
     }
 }
+
+/// When the app stops, its subscriptions are closed with `1001` and the app waits for them.
+#[tokio::test]
+async fn closes_connections_when_the_app_stops() {
+    let shutdown = orionrs_core::Shutdown::new();
+    let schema = crate::schema(Query, EmptyMutation, Subscriptions_).data(PubSub::memory()).finish();
+    let router = axum::Router::new()
+        .route("/subscriptions", Subscriptions::new(schema).route())
+        .layer(axum::Extension(shutdown.clone()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut client = subscribe(&format!("ws://{address}/subscriptions"), "admin").await;
+
+    shutdown.stop();
+    let close = loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), client.next()).await.unwrap().unwrap().unwrap();
+        if let Message::Close(frame) = message {
+            break frame.unwrap();
+        }
+    };
+    assert_eq!(u16::from(close.code), 1001);
+    tokio::time::timeout(Duration::from_secs(5), shutdown.closed()).await.unwrap();
+}

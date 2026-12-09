@@ -668,3 +668,52 @@ async fn runs_batches_when_asked() {
     let (status, _) = post(json!([{"query": "{ hello }"}])).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// The clients of an Orionjs 2 or 3 app (Apollo Server 3): errors are their `getInfo()`, no
+/// CSRF prevention, and a limit on batches.
+#[tokio::test]
+async fn answers_like_orionjs_2_when_asked() {
+    let options = crate::GraphQLOptions::new()
+        .error_format(crate::ErrorFormat::OrionV2)
+        .csrf_prevention(false)
+        .max_batch_size(2);
+    let schema = crate::schema(Query::default(), Mutation, EmptySubscription).finish();
+    let router = Router::new()
+        .route("/graphql", get(graphql_batch).post(graphql_batch))
+        .layer(axum::Extension(options))
+        .with_state(schema);
+    let send = async |request: Request<Body>| {
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let post = |body: Value| {
+        Request::post("/graphql").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+
+    let (status, body) = send(post(json!({"query": "{ hello notFound labeled broken }"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"], json!({"hello": "Hello ", "notFound": null, "labeled": null, "broken": null}));
+    assert_eq!(body["errors"][0], json!({"error": "notFound", "message": "Example not found", "extra": {"id": 1}}));
+    let validation = json!({"error": "validationError", "message": "Validation Error", "validationErrors": {"url": "required"}});
+    assert_eq!(body["errors"][1], validation);
+    let hash = crate::errors::get_error_hash("password=hunter2");
+    let internal = json!({"error": "INTERNAL_SERVER_ERROR", "message": "Internal server error", "extra": {"hash": hash}});
+    assert_eq!(body["errors"][2], internal);
+
+    // Apollo Server 3 answers 400 to an operation that doesn't run.
+    let (status, body) = send(post(json!({"query": "query ($value: Int!) { count(value: $value) }"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["errors"][0]["extensions"]["code"], "BAD_USER_INPUT");
+
+    // No CSRF prevention: a `GET` without a content type or Apollo's headers runs.
+    let (status, body) = send(Request::get("/graphql?query=%7B%20hello%20%7D").body(Body::empty()).unwrap()).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"data": {"hello": "Hello "}})));
+
+    let (status, body) = send(post(json!([{"query": "{ hello }"}, {"query": "{ viewer }"}]))).await;
+    assert_eq!((status, body), (StatusCode::OK, json!([{"data": {"hello": "Hello "}}, {"data": {"viewer": "user-1"}}])));
+    let (status, body) = send(post(json!([{"query": "{ hello }"}, {"query": "{ hello }"}, {"query": "{ hello }"}]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["errors"][0]["message"], "Batch requests are limited to 2 operations. Received 3.");
+}
