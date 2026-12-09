@@ -35,7 +35,7 @@ impl Publisher {
             .get()
             .ok_or_else(|| Error::internal("You must start echoes (with Pulse) to publish events"))?;
         // As JS publishes them: a `uuid::Uuid` is a string and an `orionrs_mongo::date` a date.
-        let params = crate::js::to_js_bson(&params).map_err(|error| Error::internal(error.to_string()))?;
+        let params = orionrs_mongo::date::to_bson_with_dates(&params).map_err(|error| Error::internal(error.to_string()))?;
         pulse.publish(topic, doc! {"params": params}).await.internal()
     }
 }

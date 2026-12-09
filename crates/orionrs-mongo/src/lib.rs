@@ -118,6 +118,7 @@ pub fn typed_id(prefix: &str) -> String {
 }
 
 mod convert;
+mod date_bson;
 mod errors;
 mod id;
 mod indexes;
@@ -322,10 +323,9 @@ mod tests {
 /// in JSON, which is how Orionjs stores and returns dates.
 ///
 /// It tells them apart by `is_human_readable`: the driver (`insert_one`, `find`, [`InsertExt`])
-/// isn't, JSON is. The framework writes BSON the way the driver does, so job params and Pulse
-/// events store the date as a BSON date, and echoes send it as a JS `Date`. `bson::to_document`
-/// and `bson::to_bson` are human readable and write it as a string: build documents for Mongo
-/// (a `$set`) with [`to_document`] and [`to_bson`].
+/// isn't, JSON is. Job params, Pulse events and echoes store and send it as a date (a JS
+/// `Date`). `bson::to_document` and `bson::to_bson` are human readable and write it as a
+/// string: build documents for Mongo (a `$set`) with [`to_document`] and [`to_bson`].
 ///
 /// Reading takes a date or an ISO string from any format, so records that hold the string
 /// (jobs and Pulse events written by orionrs 5.2) still decode.
@@ -343,8 +343,11 @@ pub mod date {
     use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::format_description};
 
     /// The newtype that wraps the ISO string for a human readable serializer. JSON writes the
-    /// string; the echoes serializer, human readable too, writes a JS `Date` instead.
+    /// string; [`to_bson_with_dates`] and the echoes serializer write a date instead.
     pub const NEWTYPE: &str = "$__orionrs_date";
+
+    #[doc(hidden)]
+    pub use crate::date_bson::{newtype_date, to_bson_with_dates};
 
     pub fn serialize<S: Serializer>(date: &DateTime, serializer: S) -> Result<S::Ok, S::Error> {
         if !serializer.is_human_readable() {
@@ -363,7 +366,7 @@ pub mod date {
         }
     }
 
-    fn parse_iso_string(value: &str) -> Result<DateTime, String> {
+    pub(crate) fn parse_iso_string(value: &str) -> Result<DateTime, String> {
         let parsed = OffsetDateTime::parse(value, &Rfc3339).map_err(|error| format!("{error}: {value}"))?;
         let millis = i64::try_from(parsed.unix_timestamp_nanos() / 1_000_000)
             .map_err(|_| format!("date out of range: {value}"))?;

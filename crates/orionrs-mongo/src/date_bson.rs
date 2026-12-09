@@ -1,29 +1,24 @@
-//! The `Bson` of a value sent to JS: what `bson::to_bson` makes (human readable, so a
-//! `uuid::Uuid` is a string, as JS writes it), except that a date that is an ISO string only
-//! for human readable formats (`orionrs_mongo::date`) is a date, a JS `Date` on the other side.
+//! The `Bson` the framework stores and sends to JS (job params, Pulse events, echoes): what
+//! `bson::to_bson` makes (human readable, so a `uuid::Uuid` stays a string, as JS writes it),
+//! except that an [`crate::date`] field is a BSON date, a JS `Date` on the other side.
 
-use orionrs_pulse::bson::{self, Bson, Document};
+use mongodb::bson::{self, Bson, Document};
 use serde::ser::{self, Serialize};
 
-use super::date::parse_iso_string;
-
-/// The newtype `orionrs_mongo::date` wraps its ISO string in for a human readable serializer:
-/// transparent for JSON, a date for echoes.
-pub(crate) const DATE_NEWTYPE: &str = "$__orionrs_date";
+use crate::date::{NEWTYPE, parse_iso_string};
 
 type Result<T> = std::result::Result<T, bson::ser::Error>;
 
-/// `bson::to_bson(value)`, with the dates of `orionrs_mongo::date` as dates.
-pub(crate) fn to_js_bson<T: Serialize + ?Sized>(value: &T) -> Result<Bson> {
-    value.serialize(JsBson)
+/// `bson::to_bson(value)`, with the dates of [`crate::date`] as dates.
+pub fn to_bson_with_dates<T: Serialize + ?Sized>(value: &T) -> Result<Bson> {
+    value.serialize(WithDates)
 }
 
-/// The date of an `orionrs_mongo::date` newtype, from its ISO string.
-pub(crate) fn newtype_date<T: Serialize + ?Sized>(value: &T) -> Result<Bson> {
+/// The date of a [`crate::date`] newtype, from its ISO string.
+pub fn newtype_date<T: Serialize + ?Sized>(value: &T) -> Result<Bson> {
     let iso = bson::to_bson(value)?;
-    let millis = iso.as_str().and_then(parse_iso_string);
-    let millis = millis.ok_or_else(|| <bson::ser::Error as ser::Error>::custom(format!("expected an ISO date, found {iso}")))?;
-    Ok(Bson::DateTime(bson::DateTime::from_millis(millis)))
+    let date = iso.as_str().ok_or_else(|| format!("expected an ISO date, found {iso}")).and_then(parse_iso_string);
+    Ok(Bson::DateTime(date.map_err(<bson::ser::Error as ser::Error>::custom)?))
 }
 
 /// What `bson` makes of a finished document: Extended JSON (`{"$date": ...}`, `{"$oid": ...}`)
@@ -43,7 +38,7 @@ fn in_variant(variant: Option<&'static str>, value: Bson) -> Bson {
     }
 }
 
-struct JsBson;
+struct WithDates;
 
 /// Scalars, as `bson` writes them.
 macro_rules! forward_to_bson {
@@ -54,7 +49,7 @@ macro_rules! forward_to_bson {
     )*};
 }
 
-impl ser::Serializer for JsBson {
+impl ser::Serializer for WithDates {
     type Ok = Bson;
     type Error = bson::ser::Error;
     type SerializeSeq = Items;
@@ -107,7 +102,7 @@ impl ser::Serializer for JsBson {
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<Bson> {
-        if name == DATE_NEWTYPE {
+        if name == NEWTYPE {
             return newtype_date(value);
         }
         // `bson`'s own newtypes (a `bson::Uuid`, raw documents), which it turns into its types.
@@ -170,7 +165,7 @@ struct Items {
 
 impl Items {
     fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-        self.items.push(value.serialize(JsBson)?);
+        self.items.push(value.serialize(WithDates)?);
         Ok(())
     }
 
@@ -240,7 +235,7 @@ struct Fields {
 
 impl Fields {
     fn insert<T: Serialize + ?Sized>(&mut self, key: String, value: &T) -> Result<()> {
-        self.document.insert(key, value.serialize(JsBson)?);
+        self.document.insert(key, value.serialize(WithDates)?);
         Ok(())
     }
 

@@ -1,7 +1,5 @@
 use std::collections::HashMap;
 
-use mongodb::bson::de::DeserializerOptions;
-use mongodb::bson::ser::SerializerOptions;
 use mongodb::bson::{self, Bson, DateTime};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -38,20 +36,17 @@ pub struct ReceivedEvent {
 }
 
 impl ReceivedEvent {
-    /// The event data, deserialized as the driver reads documents (not human readable), the
-    /// way [`crate::Pulse::publish`] writes it.
-    #[expect(deprecated, reason = "bson's human_readable option; its replacement wraps each value")]
+    /// The event data, deserialized. An `orionrs_mongo::date` field reads a date or an ISO
+    /// string.
     pub fn data_as<T: DeserializeOwned>(&self) -> Result<T, bson::de::Error> {
-        bson::from_bson_with_options(self.data.clone(), DeserializerOptions::builder().human_readable(false).build())
+        bson::from_bson(self.data.clone())
     }
 }
 
-/// Event data as the driver writes documents: not human readable, so a date that serializes
-/// as an ISO string only for human readable formats (`orionrs_mongo::date`) is a BSON date, a
-/// JS `Date` for a JS subscriber.
-#[expect(deprecated, reason = "bson's human_readable option; its replacement wraps each value")]
+/// Event data as `bson::to_bson` writes it (a `uuid::Uuid` is a string, as JS writes it), but
+/// with an `orionrs_mongo::date` as a BSON date, a JS `Date` for a JS subscriber.
 pub(crate) fn data_to_bson<T: Serialize + ?Sized>(data: &T) -> Result<Bson, bson::ser::Error> {
-    bson::to_bson_with_options(data, SerializerOptions::builder().human_readable(false).build())
+    orionrs_mongo::date::to_bson_with_dates(data)
 }
 
 /// The effective settings of a subscription in this process.

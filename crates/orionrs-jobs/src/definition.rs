@@ -9,8 +9,6 @@ use chrono::Utc;
 use chrono_tz::Tz;
 use croner::Cron;
 use orionrs_core::{Error, Result, ResultExt};
-use orionrs_mongo::bson::de::DeserializerOptions;
-use orionrs_mongo::bson::ser::SerializerOptions;
 use orionrs_mongo::bson::{self, Bson, DateTime, Document};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -382,8 +380,8 @@ fn decode_params<P: DeserializeOwned>(params: Bson) -> std::result::Result<P, bs
         Bson::Document(document) if document.is_empty() => Some(Bson::Null),
         _ => None,
     };
-    from_stored_bson(params).or_else(|error| match fallback {
-        Some(fallback) => from_stored_bson(fallback).map_err(|_| error),
+    bson::from_bson(params).or_else(|error| match fallback {
+        Some(fallback) => bson::from_bson(fallback).map_err(|_| error),
         None => Err(error),
     })
 }
@@ -393,18 +391,10 @@ fn to_bson<R: Serialize>(result: &R) -> Bson {
     to_stored_bson(result).unwrap_or(Bson::Null)
 }
 
-/// A value as the driver writes it (not human readable, like `orionrs_mongo::to_bson`): an
-/// `orionrs_mongo::date` is a BSON date, as dogs stores a JS `Date`.
-#[expect(deprecated, reason = "bson's human_readable option; its replacement wraps each value")]
+/// A value as `bson::to_bson` writes it (a `uuid::Uuid` is a string, as dogs writes it), but
+/// with an `orionrs_mongo::date` as a BSON date, as dogs stores a JS `Date`.
 pub(crate) fn to_stored_bson<T: Serialize + ?Sized>(value: &T) -> bson::ser::Result<Bson> {
-    bson::to_bson_with_options(value, SerializerOptions::builder().human_readable(false).build())
-}
-
-/// A value as the driver reads it. `orionrs_mongo::date` also reads the ISO strings of the
-/// params scheduled by orionrs 5.2.
-#[expect(deprecated, reason = "bson's human_readable option; its replacement wraps each value")]
-fn from_stored_bson<T: DeserializeOwned>(value: Bson) -> bson::de::Result<T> {
-    bson::from_bson_with_options(value, DeserializerOptions::builder().human_readable(false).build())
+    orionrs_mongo::date::to_bson_with_dates(value)
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ categories = ["database", "asynchronous"]
 [dependencies]
 futures-util = "0.3"
 mongodb.workspace = true
+orionrs-mongo.workspace = true
 rand.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -21,7 +22,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-orionrs-mongo.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process"] }
 serde_json.workspace = true
 

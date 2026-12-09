@@ -2,7 +2,7 @@
 //! the `Bson` tree [`super::serialize`] reads: a large answer is held once, as text, instead of
 //! as a tree many times its size.
 //!
-//! It writes what `serialize(&to_js_bson(value))` writes, which is `bson::to_bson(value)` but
+//! It writes what `serialize(&to_bson_with_dates(value))` writes, which is `bson::to_bson(value)` but
 //! for `orionrs_mongo::date`: it presents itself as human readable like `bson`'s serializer (a
 //! `uuid::Uuid` is a string), the values BSON writes as Extended JSON (dates, ObjectIds,
 //! `Bson::Undefined`, the `bson` types inside a `Bson`) go through `bson` itself, and the ISO
@@ -14,7 +14,7 @@ use orionrs_pulse::bson::{self, Bson, Document};
 use serde::ser::{self, Serialize};
 
 use super::serialize::{JsonEscaped, Out, format_number, write_string, write_value};
-use super::to_bson::{DATE_NEWTYPE, newtype_date, to_js_bson};
+use orionrs_mongo::date::{NEWTYPE as DATE_NEWTYPE, newtype_date, to_bson_with_dates as to_js_bson};
 
 /// Why a value can't be written: what `bson::to_bson` would refuse.
 #[derive(Debug)]

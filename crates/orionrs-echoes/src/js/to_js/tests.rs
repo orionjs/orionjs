@@ -9,7 +9,9 @@ use orionrs_pulse::bson::{self, Binary, Bson, DateTime, Decimal128, RawDocumentB
 use serde::Serialize;
 
 use super::to_js_string;
-use crate::js::{serialize, to_js_bson};
+use orionrs_mongo::date::to_bson_with_dates as to_js_bson;
+
+use crate::js::serialize;
 
 /// Like `orionrs_mongo::date`: an ISO string in its newtype for a human readable serializer.
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with passes a reference")]
