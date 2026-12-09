@@ -40,8 +40,8 @@ struct Inner {
 }
 
 impl JobContext {
-    pub(crate) fn new(record: JobToRun, repo: JobsRepo, lock_time: Duration, stop: watch::Receiver<bool>) -> Self {
-        let lock = LockState { deadline: Instant::now() + lock_time, lost: false };
+    pub(crate) fn new(record: JobToRun, repo: JobsRepo, deadline: Instant, stop: watch::Receiver<bool>) -> Self {
+        let lock = LockState { deadline, lost: false };
         let inner = Inner {
             record,
             repo,
@@ -100,6 +100,30 @@ impl JobContext {
             Err(error) => {
                 self.mark_lost();
                 Err(error)
+            }
+        }
+    }
+
+    /// Renews the lock for `lock_time` every third of it, and returns once the lock is lost. An
+    /// error doesn't lose it: the lock expires unless a later renewal works. Dropped when the
+    /// execution finishes.
+    pub(crate) async fn keep_lock(&self, lock_time: Duration) {
+        let period = (lock_time / 3).max(Duration::from_millis(1));
+        loop {
+            tokio::time::sleep(period).await;
+            let _extending = self.inner.extending.lock().await;
+            if self.is_inactive() {
+                return;
+            }
+            let record = &self.inner.record;
+            let deadline = Instant::now() + lock_time;
+            match self.inner.repo.update_lock_time(&record.job_id, &record.lock_id, lock_time).await {
+                Ok(true) => self.inner.lock.send_modify(|lock| lock.deadline = deadline),
+                Ok(false) => {
+                    self.mark_lost();
+                    return;
+                }
+                Err(error) => tracing::warn!(%error, "Error renewing the lock of job \"{}\", retrying", record.name),
             }
         }
     }

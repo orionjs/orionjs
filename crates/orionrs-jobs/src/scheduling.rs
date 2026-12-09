@@ -151,6 +151,23 @@ impl Scheduler {
         }
     }
 
+    /// Moves the pending event of `J` with `unique_identifier` to run at `at`, if `at` is
+    /// earlier than its current run date. Pending means not running (unlocked, or its lock
+    /// expired) and not `maxTriesReached`. Returns `false` if nothing matched: no event with
+    /// this identifier, or it is running, exhausted, or already due by `at`.
+    ///
+    /// It is one atomic update, so it never races the workers claiming the event.
+    pub async fn advance_pending<J: Job>(&self, unique_identifier: &str, at: DateTime) -> Result<bool> {
+        self.repo.advance_pending(J::NAME, unique_identifier, at).await
+    }
+
+    /// Deletes the event of `J` with `unique_identifier` if it reached its max tries (status
+    /// `maxTriesReached`), so it can be scheduled again. Returns whether it deleted it; pending
+    /// and running events are kept.
+    pub async fn remove_exhausted<J: Job>(&self, unique_identifier: &str) -> Result<bool> {
+        self.repo.remove_exhausted(J::NAME, unique_identifier).await
+    }
+
     fn record(&self, name: String, params: Bson, options: ScheduleOptions) -> EventRecord {
         EventRecord {
             name,

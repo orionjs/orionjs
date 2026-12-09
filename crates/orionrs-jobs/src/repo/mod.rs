@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use orionrs_core::{Result, ResultExt};
 use orionrs_mongo::bson::{Document, doc};
+use orionrs_mongo::mongodb::error::{Error as MongoError, ErrorKind};
 use orionrs_mongo::mongodb::options::IndexOptions;
 use orionrs_mongo::mongodb::{Collection, Database, IndexModel};
 use tokio::sync::OnceCell;
@@ -30,6 +31,8 @@ const PARTITION_JOB_NAME_INDEX_NAME: &str =
     "jobs_dogs_records_partition_job_name_priority_next_run";
 const PARTITION_PRIORITY_INDEX_NAME: &str = "jobs_dogs_records_partition_priority_next_run";
 const SORTED_UPDATE_ONE_MIN_WIRE_VERSION: i64 = 25;
+const INDEX_OPTIONS_CONFLICT: i32 = 85;
+const INDEX_KEY_SPECS_CONFLICT: i32 = 86;
 
 #[derive(Clone)]
 pub(crate) struct JobsRepo {
@@ -37,6 +40,8 @@ pub(crate) struct JobsRepo {
     pub(crate) records: Collection<Document>,
     history: Collection<Document>,
     indexes: Arc<OnceCell<()>>,
+    /// Set once the unique `uniqueIdentifier` index exists (or conflicts with one that does).
+    unique_identifier_index: Arc<OnceCell<()>>,
     sorted_update_one: Arc<OnceCell<bool>>,
 }
 
@@ -47,6 +52,7 @@ impl JobsRepo {
             history: db.collection(HISTORY_COLLECTION),
             db,
             indexes: Arc::default(),
+            unique_identifier_index: Arc::default(),
             sorted_update_one: Arc::default(),
         }
     }
@@ -57,7 +63,33 @@ impl JobsRepo {
         self.indexes.get_or_init(|| self.create_indexes()).await;
     }
 
+    /// Creates the unique `uniqueIdentifier` index that keyed writes rely on to skip duplicates.
+    /// A failure is returned and not remembered, so the next keyed write tries again. A
+    /// conflicting index is reported and tolerated, like in `ensure_indexes`.
+    pub(crate) async fn ensure_unique_identifier_index(&self) -> Result<()> {
+        let create = || async {
+            let model = with_options(doc! {"uniqueIdentifier": 1}, |options| {
+                options.name = Some("uniqueIdentifier_1".into());
+                options.unique = Some(true);
+                options.sparse = Some(true);
+            });
+            match self.records.create_index(model).await {
+                Ok(_) => Ok(()),
+                Err(error) if is_index_conflict(&error) => {
+                    tracing::warn!(%error, "Conflicting uniqueIdentifier index on the jobs records, keeping it");
+                    Ok(())
+                }
+                Err(error) => Err(error).internal(),
+            }
+        };
+        self.unique_identifier_index.get_or_try_init(create).await?;
+        Ok(())
+    }
+
     async fn create_indexes(&self) {
+        if let Err(error) = self.ensure_unique_identifier_index().await {
+            tracing::warn!(%error, "Failed to create the jobs uniqueIdentifier index, retrying on the next keyed write");
+        }
         let records = [
             index(
                 doc! {"partition": 1, "jobName": 1, "priority": -1, "nextRunAt": 1},
@@ -71,11 +103,6 @@ impl JobsRepo {
                 options.name = Some("jobName_1".into());
                 options.unique = Some(true);
                 options.partial_filter_expression = Some(doc! {"type": "recurrent"});
-            }),
-            with_options(doc! {"uniqueIdentifier": 1}, |options| {
-                options.name = Some("uniqueIdentifier_1".into());
-                options.unique = Some(true);
-                options.sparse = Some(true);
             }),
             with_options(doc! {"lockId": 1}, |options| {
                 options.name = Some(LOCK_ID_INDEX_NAME.into());
@@ -146,6 +173,14 @@ fn with_options(keys: Document, configure: impl FnOnce(&mut IndexOptions)) -> In
     let mut options = IndexOptions::default();
     configure(&mut options);
     IndexModel::builder().keys(keys).options(options).build()
+}
+
+fn is_index_conflict(error: &MongoError) -> bool {
+    matches!(
+        &*error.kind,
+        ErrorKind::Command(command_error)
+            if matches!(command_error.code, INDEX_OPTIONS_CONFLICT | INDEX_KEY_SPECS_CONFLICT)
+    )
 }
 
 async fn create_index(collection: &Collection<Document>, model: IndexModel) {
