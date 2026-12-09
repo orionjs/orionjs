@@ -32,7 +32,9 @@ tower.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+orionrs-mongo.workspace = true
 tokio = { workspace = true, features = ["io-util", "process"] }
+uuid = { workspace = true, features = ["serde"] }
 
 [lints]
 workspace = true

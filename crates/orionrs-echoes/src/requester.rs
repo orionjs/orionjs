@@ -214,13 +214,13 @@ impl Requester {
     /// `Bson::Undefined`. Cheaper than `call::<Bson>`, which builds the value again, for a
     /// service that passes the answer on.
     pub async fn call_bson(&self, service: &str, method: &str, params: impl Serialize) -> Result<Bson, Error> {
-        let params = bson::to_bson(&params)
+        let params = js::to_js_string(&params)
             .map_err(|error| Error::internal(format!("Unable to serialize the params of {method}: {error}")))?;
         let body = json!({
             "body": {
                 "method": method,
                 "service": service,
-                "serializedParams": js::serialize(&params),
+                "serializedParams": params,
                 "date": js::to_iso_string(DateTime::now().timestamp_millis()),
             },
             "signature": self.signature(),

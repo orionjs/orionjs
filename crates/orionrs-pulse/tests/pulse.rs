@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{TestDatabase, wait_for};
-use orionrs_pulse::bson::{DateTime, Document, Timestamp, doc};
+use orionrs_pulse::bson::oid::ObjectId;
+use orionrs_pulse::bson::spec::BinarySubtype;
+use orionrs_pulse::bson::{Binary, Bson, DateTime, Document, Regex, Timestamp, doc};
 use orionrs_pulse::{HandlerError, OffsetReset, Pulse, ReceivedEvent, SubscribeOptions};
 
 fn earliest() -> SubscribeOptions {
@@ -71,6 +73,59 @@ async fn publishes_and_consumes_events() {
     let subscriptions = pulse.subscriptions();
     assert_eq!(subscriptions[0].topic, "order.created");
     assert_eq!(subscriptions[0].max_retries, 3);
+
+    pulse.close().await;
+    test.drop().await;
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct OrderShipped {
+    #[serde(with = "orionrs_mongo::date")]
+    shipped_at: DateTime,
+    id: ObjectId,
+}
+
+/// Data is written as the driver writes documents: an `orionrs_mongo::date` is a BSON date (a
+/// JS `Date` for a JS subscriber), and a document of `Bson` values is stored as it is. Data
+/// published by orionrs 5.2, with the date as an ISO string, still reads.
+#[tokio::test]
+async fn stores_mongo_dates_as_dates() {
+    let test = TestDatabase::new("dates").await;
+    let pulse = Pulse::connect(test.options("billing")).await.unwrap();
+    let events = test.database.collection::<Document>("orionjs.pulse.events");
+    let at = DateTime::from_millis(1_785_844_800_123);
+    let id = ObjectId::parse_str("65f1c0ffee0000000000abcd").unwrap();
+
+    let shipped = OrderShipped { shipped_at: at, id };
+    let published = pulse.publish("order.shipped", &shipped).await.unwrap();
+    let expected = doc! {"shippedAt": at, "id": id};
+    assert_eq!(published.data, Bson::Document(expected.clone()));
+    let stored = events.find_one(doc! {"_id": &published.id}).await.unwrap().unwrap();
+    assert_eq!(stored.get_document("data").unwrap(), &expected);
+
+    let raw = doc! {
+        "date": at,
+        "id": id,
+        "binary": Binary { subtype: BinarySubtype::Uuid, bytes: vec![7; 16] },
+        "bytes": Binary { subtype: BinarySubtype::Generic, bytes: vec![1, 2] },
+        "regex": Regex { pattern: "a".into(), options: "i".into() },
+        "undefined": Bson::Undefined,
+        "long": 9_007_199_254_740_993_i64,
+        "query": {"$set": {"a": 1}},
+        "list": [1, "two", {"nested": at}],
+    };
+    let published = pulse.publish("order.shipped", &raw).await.unwrap();
+    let stored = events.find_one(doc! {"_id": &published.id}).await.unwrap().unwrap();
+    assert_eq!(stored.get_document("data").unwrap(), &raw);
+
+    let (received, handler) = collector();
+    pulse.publish("order.shipped", doc! {"shippedAt": "2026-08-04T12:00:00.123Z", "id": id}).await.unwrap();
+    pulse.subscribe("order.shipped", earliest(), handler).await.unwrap();
+    assert!(wait_for(Duration::from_secs(10), || async { received.lock().unwrap().len() == 3 }).await);
+    let events = received.lock().unwrap().clone();
+    assert_eq!(events[0].data_as::<OrderShipped>().unwrap(), shipped);
+    assert_eq!(events[2].data_as::<OrderShipped>().unwrap(), shipped);
 
     pulse.close().await;
     test.drop().await;

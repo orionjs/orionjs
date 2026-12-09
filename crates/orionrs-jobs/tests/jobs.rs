@@ -141,6 +141,65 @@ async fn event_jobs_run_with_typed_params_and_are_deleted() {
     db.drop().await.unwrap();
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Reminder {
+    #[serde(with = "orionrs_mongo::date")]
+    remind_at: DateTime,
+    #[serde(default, with = "orionrs_mongo::date::option")]
+    until: Option<DateTime>,
+}
+
+impl Job for Reminder {
+    const NAME: &'static str = "remind";
+}
+
+/// The params orionrs 5.2 stored: the date as an ISO string.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReminderOf52 {
+    remind_at: String,
+}
+
+impl Job for ReminderOf52 {
+    const NAME: &'static str = "remind";
+}
+
+/// `orionrs_mongo::date` params and results are BSON dates, like a JS `Date` in dogs, and
+/// params stored as ISO strings still decode.
+#[tokio::test]
+async fn stores_mongo_dates_as_dates_and_reads_old_strings() {
+    let db = test_db("mongo_dates").await;
+    let at = DateTime::from_millis(1_735_689_600_123);
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let job_received = received.clone();
+    let remind = EventJob::new(move |params: Reminder, _| {
+        job_received.lock().unwrap().push(params.clone());
+        async move { Ok(params) }
+    });
+    let jobs = Jobs::new(db.clone()).with_config(fast_config()).job(remind);
+    let scheduler = jobs.scheduler();
+    let reminder = Reminder { remind_at: at, until: Some(at) };
+    let later = ScheduleOptions::new().run_in(Duration::from_secs(3600));
+    scheduler.schedule(&reminder, later.clone().unique_identifier("one")).await.unwrap();
+    let many = scheduler.schedule_many([(reminder.clone(), later.unique_identifier("many"))]).await;
+    assert_eq!(many.scheduled_count, 1);
+    for record in find_all(&records(&db), by_name("remind")).await {
+        assert_eq!(record.get_document("params").unwrap(), &doc! {"remindAt": at, "until": at});
+    }
+    records(&db).delete_many(doc! {}).await.unwrap();
+
+    let handle = jobs.start();
+    scheduler.schedule(&ReminderOf52 { remind_at: "2025-01-01T00:00:00.123Z".into() }, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || find_all(&history(&db), by_name("remind")).await.len() == 1).await;
+    handle.stop().await;
+
+    assert_eq!(received.lock().unwrap().as_slice(), &[Reminder { remind_at: at, until: None }]);
+    let execution = find_one(&history(&db), by_name("remind")).await.unwrap();
+    assert_eq!(execution.get_document("result").unwrap(), &doc! {"remindAt": at, "until": null});
+    db.drop().await.unwrap();
+}
+
 #[tokio::test]
 async fn scheduled_records_match_the_ones_dogs_writes() {
     let db = test_db("schedule").await;

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
-use mongodb::bson::{self, Bson, DateTime, Document, doc};
+use mongodb::bson::{Bson, DateTime, Document, doc};
 use mongodb::options::{ClientOptions, ReturnDocument, Tls};
 use mongodb::{Client, Database};
 use serde::Serialize;
@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use crate::documents::{ResolvedLocal, new_id, options_from_document};
 use crate::error::{HandlerError, PulseError, Result, configuration};
-use crate::event::{PublishedEvent, ReceivedEvent, SubscriptionInfo};
+use crate::event::{PublishedEvent, ReceivedEvent, SubscriptionInfo, data_to_bson};
 use crate::indexes::{Collections, create_collections_and_indexes};
 use crate::options::{ConnectOptions, ResolvedConnectOptions, Source, SubscribeOptions};
 pub(crate) use crate::state::{
@@ -214,7 +214,7 @@ impl Pulse {
             .event_retention_ms
             .map(|retention| DateTime::from_millis(created_at.timestamp_millis() + retention));
         let id = new_id();
-        let data = bson::to_bson(&data)?;
+        let data = data_to_bson(&data)?;
         let mut candidate = doc! {
             "_id": &id,
             "topic": topic,

@@ -2088,6 +2088,7 @@ dependencies = [
  "hyper-util",
  "orionrs-core",
  "orionrs-env",
+ "orionrs-mongo",
  "orionrs-pulse",
  "rustls",
  "serde",
@@ -2097,6 +2098,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2181,6 +2183,7 @@ version = "5.2.0"
 dependencies = [
  "futures-util",
  "mongodb",
+ "orionrs-mongo",
  "rand 0.9.5",
  "serde",
  "serde_json",

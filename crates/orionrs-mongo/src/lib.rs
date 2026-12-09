@@ -317,12 +317,18 @@ mod tests {
     }
 }
 
+
 /// Serde helper for dates: a BSON date in Mongo and an ISO string (`2025-01-01T00:00:00.000Z`)
 /// in JSON, which is how Orionjs stores and returns dates.
 ///
 /// It tells them apart by `is_human_readable`: the driver (`insert_one`, `find`, [`InsertExt`])
-/// isn't, JSON is, and so are `bson::to_document` and `bson::to_bson`, which write the date as a
-/// string. Build documents for Mongo (a `$set`) with [`to_document`] and [`to_bson`].
+/// isn't, JSON is. The framework writes BSON the way the driver does, so job params and Pulse
+/// events store the date as a BSON date, and echoes send it as a JS `Date`. `bson::to_document`
+/// and `bson::to_bson` are human readable and write it as a string: build documents for Mongo
+/// (a `$set`) with [`to_document`] and [`to_bson`].
+///
+/// Reading takes a date or an ISO string from any format, so records that hold the string
+/// (jobs and Pulse events written by orionrs 5.2) still decode.
 ///
 /// ```
 /// #[derive(serde::Serialize, serde::Deserialize)]
@@ -332,25 +338,35 @@ mod tests {
 /// }
 /// ```
 pub mod date {
-    use mongodb::bson::DateTime;
+    use mongodb::bson::{Bson, DateTime};
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
     use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::format_description};
+
+    /// The newtype that wraps the ISO string for a human readable serializer. JSON writes the
+    /// string; the echoes serializer, human readable too, writes a JS `Date` instead.
+    pub const NEWTYPE: &str = "$__orionrs_date";
 
     pub fn serialize<S: Serializer>(date: &DateTime, serializer: S) -> Result<S::Ok, S::Error> {
         if !serializer.is_human_readable() {
             return date.serialize(serializer);
         }
-        serializer.serialize_str(&to_iso_string(*date).map_err(serde::ser::Error::custom)?)
+        let iso = to_iso_string(*date).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_newtype_struct(NEWTYPE, &iso)
     }
 
+    /// A BSON date (a JS `Date` from echoes) or an ISO string, human readable or not.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DateTime, D::Error> {
-        if !deserializer.is_human_readable() {
-            return DateTime::deserialize(deserializer);
+        match Bson::deserialize(deserializer)? {
+            Bson::DateTime(date) => Ok(date),
+            Bson::String(value) => parse_iso_string(&value).map_err(D::Error::custom),
+            other => Err(D::Error::custom(format!("expected a date or an ISO string, found {other}"))),
         }
-        let value = String::deserialize(deserializer)?;
-        let parsed = OffsetDateTime::parse(&value, &Rfc3339).map_err(D::Error::custom)?;
+    }
+
+    fn parse_iso_string(value: &str) -> Result<DateTime, String> {
+        let parsed = OffsetDateTime::parse(value, &Rfc3339).map_err(|error| format!("{error}: {value}"))?;
         let millis = i64::try_from(parsed.unix_timestamp_nanos() / 1_000_000)
-            .map_err(|_| D::Error::custom(format!("date out of range: {value}")))?;
+            .map_err(|_| format!("date out of range: {value}"))?;
         Ok(DateTime::from_millis(millis))
     }
 
@@ -384,7 +400,7 @@ pub mod date {
 
     #[cfg(test)]
     mod tests {
-        use mongodb::bson::{self, DateTime};
+        use mongodb::bson::{self, Bson, DateTime, doc};
 
         #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
         struct Example {
@@ -392,16 +408,56 @@ pub mod date {
             created_at: DateTime,
         }
 
+        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+        struct Optional {
+            #[serde(default, with = "super::option")]
+            ends_at: Option<DateTime>,
+        }
+
+        const ISO: &str = "2025-01-01T00:00:00.123Z";
+
+        fn at() -> DateTime {
+            DateTime::from_millis(1_735_689_600_123)
+        }
+
         #[test]
         fn is_a_bson_date_in_mongo_and_an_iso_string_in_json() {
-            let example = Example { created_at: DateTime::from_millis(1_735_689_600_123) };
+            let example = Example { created_at: at() };
             let document = bson::to_raw_document_buf(&example).unwrap();
             assert!(document.get_datetime("created_at").is_ok());
             assert_eq!(bson::from_slice::<Example>(document.as_bytes()).unwrap(), example);
+            assert_eq!(crate::to_document(&example).unwrap(), doc! {"created_at": at()});
+            assert_eq!(crate::to_bson(&Optional { ends_at: Some(at()) }).unwrap(), Bson::Document(doc! {"ends_at": at()}));
 
             let json = serde_json::to_string(&example).unwrap();
-            assert_eq!(json, r#"{"created_at":"2025-01-01T00:00:00.123Z"}"#);
+            assert_eq!(json, format!(r#"{{"created_at":"{ISO}"}}"#));
+            assert_eq!(serde_json::to_value(&example).unwrap(), serde_json::json!({"created_at": ISO}));
             assert_eq!(serde_json::from_str::<Example>(&json).unwrap(), example);
+            // bson's own functions are human readable: a string, as the module says.
+            assert_eq!(bson::to_document(&example).unwrap(), doc! {"created_at": ISO});
+        }
+
+        /// Records written as strings decode where the driver reads, and dates decode where a
+        /// human readable deserializer reads.
+        #[test]
+        fn reads_a_date_or_an_iso_string_in_both_modes() {
+            let expected = Example { created_at: at() };
+            for document in [doc! {"created_at": ISO}, doc! {"created_at": at()}] {
+                assert_eq!(crate::from_document::<Example>(document.clone()).unwrap(), expected);
+                assert_eq!(bson::from_document::<Example>(document.clone()).unwrap(), expected);
+                let raw = bson::to_vec(&document).unwrap();
+                assert_eq!(bson::from_slice::<Example>(&raw).unwrap(), expected);
+            }
+            let extended_json = serde_json::json!({"created_at": {"$date": ISO}});
+            assert_eq!(serde_json::from_value::<Example>(extended_json).unwrap(), expected);
+            assert!(crate::from_document::<Example>(doc! {"created_at": 1}).is_err());
+            assert!(serde_json::from_str::<Example>(r#"{"created_at":"yesterday"}"#).is_err());
+
+            let some = Optional { ends_at: Some(at()) };
+            assert_eq!(crate::from_document::<Optional>(doc! {"ends_at": ISO}).unwrap(), some);
+            assert_eq!(bson::from_document::<Optional>(doc! {"ends_at": at()}).unwrap(), some);
+            assert_eq!(crate::from_document::<Optional>(doc! {"ends_at": null}).unwrap(), Optional { ends_at: None });
+            assert_eq!(serde_json::to_string(&some).unwrap(), format!(r#"{{"ends_at":"{ISO}"}}"#));
         }
     }
 }
