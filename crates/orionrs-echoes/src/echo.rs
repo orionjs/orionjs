@@ -191,8 +191,9 @@ pub(crate) fn handler_error(error: &Error) -> HandlerError {
 pub(crate) type HandlerResult = Result<(), HandlerError>;
 pub(crate) type SingleFn = Arc<dyn Fn(ReceivedEvent) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
 pub(crate) type BatchFn = Arc<dyn Fn(Vec<ReceivedEvent>) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
+/// A request echo: its params in, the JSON body of its answer (`{"result":"…"}`) out.
 pub(crate) type RequestFn =
-    Arc<dyn Fn(Option<Bson>) -> BoxFuture<'static, Result<Bson, Error>> + Send + Sync>;
+    Arc<dyn Fn(Option<Bson>) -> BoxFuture<'static, Result<String, Error>> + Send + Sync>;
 
 pub(crate) enum EventHandler {
     Single(SingleFn),
@@ -260,7 +261,7 @@ where
         async move {
             let params = decode_params::<P>(method, params.as_ref())?;
             let result = handler(params).await?;
-            bson::to_bson(&result).map_err(|error| {
+            crate::js::result_body(&result).map_err(|error| {
                 Error::internal(format!("Unable to serialize the result of {method}: {error}"))
             })
         }

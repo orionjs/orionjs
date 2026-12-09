@@ -33,7 +33,7 @@ redis = ["dep:redis"]
 
 [dev-dependencies]
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
-orionrs = { path = "../orionrs", version = "5.1.13" }
+orionrs = { path = "../orionrs", version = "5.1.14" }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = "0.29"
 tower.workspace = true
