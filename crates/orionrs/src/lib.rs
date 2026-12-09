@@ -251,7 +251,7 @@ impl Controllers {
             }
             None => (None, None),
         };
-        let jobs = jobs.into_iter().map(|jobs| jobs.start()).collect();
+        let jobs = jobs.into_iter().map(Jobs::start).collect();
         Ok(Self { jobs, echoes, echoes_router })
     }
 

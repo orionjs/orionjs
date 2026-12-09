@@ -872,7 +872,9 @@ requests from outside the private network.
 
 The requests password is read from `echoes_password` / `ECHOES_PASSWORD` (or set explicitly with
 `.password(...)`), and the handler path defaults to `/echoes-services` (override with
-`.handler_path(...)`). For batch consumers matching `createEchoBatchEvent` in JS, use
+`.handler_path(...)`). Without a password, echoes with request echoes don't start and the requester
+doesn't call: an empty key would make the signature a public constant. A service with only event
+echoes doesn't answer `/echoes-services`. For batch consumers matching `createEchoBatchEvent` in JS, use
 `.batch_event(batch_size, EventOptions::default(), handler)`.
 
 To call the request echoes of other services (`request()` in JS), list their URLs with
@@ -913,6 +915,26 @@ let count: u64 = requester
     .timeout(Duration::from_secs(5))
     .call("users", "countUsers", serde_json::json!({"active": true}))
     .await?;
+```
+
+A request type can also carry its service, retries and timeout, like a JS wrapper of
+`request({service, method, params, retries, timeout})`, so every caller makes the same call.
+`requester.send(&params)` sends it to its `SERVICE`; `RETRIES` and `TIMEOUT` also apply to
+`request(service, &params)`, unless the requester set its own with `.retries(...)` or
+`.timeout(...)`:
+
+```rust
+impl EchoRequest for GetUser {
+    const METHOD: &'static str = "getUser";
+    type Response = User;
+    const SERVICE: Option<&'static str> = Some("users");
+    const RETRIES: Option<u32> = Some(3);
+    const TIMEOUT: Option<Duration> = Some(Duration::from_secs(10));
+}
+
+let user = requester.send(&GetUser { user_id: id }).await?;
+// A path that can't wait:
+let user = requester.clone().retries(0).send(&GetUser { user_id: id }).await?;
 ```
 
 The requester uses the password and services of its `Echoes`, also the ones set after taking it,
