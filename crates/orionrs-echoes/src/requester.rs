@@ -34,6 +34,11 @@ type HttpClient = Client<HttpsConnector<HttpConnector<CachedResolver>>, Full<Byt
 const MAX_IDLE_PER_HOST: usize = 32;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A service that doesn't accept the connection fails fast instead of waiting for the OS (a
+/// minute or more), and TCP keepalive finds the pooled connections a peer dropped silently.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
+
 /// What the requesters of one [`crate::Echoes`] share: [`crate::Echoes::password`] and
 /// [`crate::Echoes::service`] write it, so it doesn't matter when the requester was taken.
 #[derive(Default)]
@@ -44,6 +49,7 @@ struct Shared {
 
 #[derive(Default)]
 struct Settings {
+    /// Set by [`crate::Echoes::password`], or the default one once read.
     password: Option<String>,
     /// Derived from the password on the first request, or when echoes starts.
     signature: Option<String>,
@@ -109,7 +115,8 @@ impl Settings {
 #[derive(Clone, Default)]
 pub struct Requester {
     shared: Arc<Shared>,
-    retries: u32,
+    /// Set with [`Requester::retries`]; otherwise the request's, or 0.
+    retries: Option<u32>,
     timeout: Option<Duration>,
 }
 
@@ -147,15 +154,21 @@ impl Requester {
     }
 
     /// The signature of the password, the default one (`echoes_password`) when none was set.
-    pub(crate) fn signature(&self) -> String {
+    /// An empty password is an error: its signature is a public constant.
+    pub(crate) fn signature(&self) -> Result<String, Error> {
         let mut settings = self.shared.settings.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(signature) = &settings.signature {
-            return signature.clone();
+            return Ok(signature.clone());
         }
-        let password = settings.password.clone().unwrap_or_else(crate::default_password);
-        let signature = crate::requests::get_signature(&password);
+        let password = settings.password.get_or_insert_with(crate::default_password);
+        if password.is_empty() {
+            return Err(Error::internal(
+                "The echoes password is missing: set echoes_password or ECHOES_PASSWORD, or Echoes::password",
+            ));
+        }
+        let signature = crate::requests::get_signature(password);
         settings.signature = Some(signature.clone());
-        signature
+        Ok(signature)
     }
 
     fn http(&self) -> Result<HttpClient, Error> {
@@ -165,6 +178,8 @@ impl Requester {
         }
         let mut http_connector = HttpConnector::new_with_resolver(CachedResolver::new());
         http_connector.enforce_http(false);
+        http_connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        http_connector.set_keepalive(Some(TCP_KEEPALIVE));
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(crypto_provider())
             .internal()?
@@ -181,26 +196,47 @@ impl Requester {
     }
 
     /// Retries of a failed HTTP call (a network error, a non-2xx status or a timeout), 200 ms
-    /// apart. Defaults to 0, like JS. Errors answered by the service are not retried.
+    /// apart. Defaults to the request's [`EchoRequest::RETRIES`], or 0 like JS. Errors answered
+    /// by the service are not retried.
     pub fn retries(mut self, retries: u32) -> Self {
-        self.retries = retries;
+        self.retries = Some(retries);
         self
     }
 
-    /// The time limit of each HTTP call. No limit by default, like JS.
+    /// The time limit of each HTTP call. Defaults to the request's [`EchoRequest::TIMEOUT`], or
+    /// no limit like JS.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
+    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on [`EchoRequest::SERVICE`], with the
+    /// request's retries and timeout, and decodes its answer as `P::Response`.
+    pub async fn send<P>(&self, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Serialize,
+        P::Response: DeserializeOwned,
+    {
+        let Some(service) = P::SERVICE else {
+            return Err(Error::internal(format!("Echo request {} has no service (EchoRequest::SERVICE)", P::METHOD)));
+        };
+        self.request(service, params).await
+    }
+
     /// Calls the method of `P` ([`EchoRequest::METHOD`]) on `service`, a name from
-    /// [`crate::Echoes::service`] or a URL, and decodes its answer as `P::Response`.
+    /// [`crate::Echoes::service`] or a URL, and decodes its answer as `P::Response`. The
+    /// request's retries and timeout apply unless this requester set its own.
     pub async fn request<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
     where
         P: EchoRequest + Serialize,
         P::Response: DeserializeOwned,
     {
-        self.call(service, P::METHOD, params).await
+        let requester = Self {
+            shared: self.shared.clone(),
+            retries: self.retries.or(P::RETRIES),
+            timeout: self.timeout.or(P::TIMEOUT),
+        };
+        requester.call(service, P::METHOD, params).await
     }
 
     /// Calls `method` on `service` without an [`EchoRequest`] type: `request({service, method,
@@ -223,7 +259,7 @@ impl Requester {
                 "serializedParams": params,
                 "date": js::to_iso_string(DateTime::now().timestamp_millis()),
             },
-            "signature": self.signature(),
+            "signature": self.signature()?,
         });
         self.answer(service, &body).await.map_err(|failure| match failure {
             Failure::Network(message) => Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}")),
@@ -255,7 +291,7 @@ impl Requester {
 
     async fn post(&self, http: &HttpClient, url: &str, body: &Value) -> Result<(u16, Value), String> {
         let body = Bytes::from(body.to_string());
-        let mut retries = self.retries;
+        let mut retries = self.retries.unwrap_or(0);
         loop {
             match self.post_once(http, url, &body).await {
                 Err(_) if retries > 0 => {
@@ -271,7 +307,7 @@ impl Requester {
     async fn post_once(&self, http: &HttpClient, url: &str, body: &Bytes) -> Result<(u16, Value), String> {
         let mut target: Uri = url.parse().map_err(|_| format!("Invalid URL: {url}"))?;
         for _ in 0..=MAX_REDIRECTS {
-            match self.send(http, &target, body.clone()).await? {
+            match self.exchange(http, &target, body.clone()).await? {
                 Hop::Answer(status, data) => return Ok((status, data)),
                 Hop::Redirect(location) => target = redirect_uri(&target, &location)?,
             }
@@ -279,7 +315,7 @@ impl Requester {
         Err("Echoes request exceeded the redirect limit".to_string())
     }
 
-    async fn send(&self, http: &HttpClient, uri: &Uri, body: Bytes) -> Result<Hop, String> {
+    async fn exchange(&self, http: &HttpClient, uri: &Uri, body: Bytes) -> Result<Hop, String> {
         let exchange = async {
             let request = Request::post(uri.clone())
                 .header(USER_AGENT, "Orionjs-Echoes/1.1")

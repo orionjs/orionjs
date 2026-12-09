@@ -13,6 +13,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hmac::{Hmac, Mac};
+use http_body_util::LengthLimitError;
 use orionrs_core::{Error, json_response};
 use serde_json::{Value, json};
 use sha1::Sha1;
@@ -71,8 +72,12 @@ pub(crate) fn router(path: &str, state: Arc<RequestsState>) -> Router {
 }
 
 async fn receive(State(state): State<Arc<RequestsState>>, request: Request) -> Response {
-    let Ok(bytes) = to_bytes(request.into_body(), BODY_LIMIT).await else {
-        return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"error": "request entity too large"}));
+    let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(error) if is_too_large(&error) => {
+            return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"error": "request entity too large"}));
+        }
+        Err(_) => return json_response(StatusCode::BAD_REQUEST, &json!({"error": "Invalid echoes request"})),
     };
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     let request = parsed.as_ref().map(EchoesRequest::read);
@@ -84,6 +89,12 @@ async fn receive(State(state): State<Arc<RequestsState>>, request: Request) -> R
         Ok(body) => (StatusCode::OK, [(CONTENT_TYPE, HeaderValue::from_static(JSON_CONTENT_TYPE))], body).into_response(),
         Err(error) => json_response(StatusCode::OK, &error),
     }
+}
+
+/// Over the limit, rather than a body that failed to arrive.
+fn is_too_large(error: &axum::Error) -> bool {
+    let error: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(error), |error| error.source()).any(<dyn std::error::Error>::is::<LengthLimitError>)
 }
 
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
