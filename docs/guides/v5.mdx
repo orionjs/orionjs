@@ -725,6 +725,10 @@ scheduler
     .await?;
 ```
 
+For a schedule `every` and `cron` can't express (`getNextRun` in dogs), use
+`RecurrentJob::with_next_run(name, next_run, handler)`: `next_run` returns the date of the next run
+and is asked after every run.
+
 Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`, or JS
 `job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with
 `context.extend_lock_time(duration).await` and check `context.is_stale()`. On shutdown the app waits
