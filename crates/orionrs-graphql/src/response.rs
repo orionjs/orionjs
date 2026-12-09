@@ -36,27 +36,50 @@ pub(crate) fn bad_request(status: StatusCode, message: &str) -> Response {
 /// `async_graphql::Error::new(message)` is sent as it is.
 pub async fn execute<E: Executor>(executor: &E, request: GraphQLRequest) -> Response {
     let GraphQLRequest { request, is_get } = request;
-    let document = match parse_query(&request.query) {
-        Ok(document) => document,
-        Err(error) => {
+    // The schema parses the query too; it is parsed here only to refuse a mutation sent with
+    // `GET`, and to classify errors: not for a `POST` that runs without them (most requests).
+    let parse = |query: &str| {
+        parse_query(query).map_err(|error| {
             let error = ServerError::from(error);
-            return operation_errors(StatusCode::BAD_REQUEST, vec![error], "GRAPHQL_PARSE_FAILED");
-        }
+            operation_errors(StatusCode::BAD_REQUEST, vec![error], "GRAPHQL_PARSE_FAILED")
+        })
     };
-    let operation = get_operation(&document, request.operation_name.as_deref());
-    if is_get && operation.is_some_and(|operation| operation.ty == OperationType::Mutation) {
-        let message = "Can only perform a mutation operation from a POST request.";
-        let mut response = bad_request(StatusCode::METHOD_NOT_ALLOWED, message);
-        response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
-        return response;
+    let mut document = None;
+    if is_get {
+        let parsed = match parse(&request.query) {
+            Ok(parsed) => parsed,
+            Err(response) => return response,
+        };
+        let operation = get_operation(&parsed, request.operation_name.as_deref());
+        if operation.is_some_and(|operation| operation.ty == OperationType::Mutation) {
+            let message = "Can only perform a mutation operation from a POST request.";
+            let mut response = bad_request(StatusCode::METHOD_NOT_ALLOWED, message);
+            response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
+            return response;
+        }
+        document = Some(parsed);
     }
+    // Kept to parse it if the response has errors (a `GET` one is already parsed).
+    let query = if is_get { String::new() } else { request.query.clone() };
     let variables = request.variables.clone();
-    let mut response = executor.execute(request).await;
+    let response = executor.execute(request).await;
+    if response.errors.is_empty() {
+        return answer(response);
+    }
+    let document = match document.map_or_else(|| parse(&query), Ok) {
+        Ok(document) => document,
+        Err(response) => return response,
+    };
     let kinds: Vec<ErrorKind> = response.errors.iter().map(|error| classify(error, &document)).collect();
     if !kinds.is_empty() && !kinds.contains(&ErrorKind::Execution) {
         let errors = response.errors.into_iter().map(|error| describe_variable_error(error, &document, &variables));
         return request_errors(errors.collect(), &kinds);
     }
+    answer(response)
+}
+
+/// The `200` answer: the data, and the resolvers' errors as `@orion-js/graphql` sends them.
+fn answer(mut response: async_graphql::Response) -> Response {
     for error in &mut response.errors {
         format_resolver_error(error);
     }

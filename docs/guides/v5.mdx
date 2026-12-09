@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.14`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.15`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -466,7 +466,9 @@ App::new().routes(Router::new().route("/graphql", get(graphql).post(graphql)).wi
   `Error::auth` reach the client with the message and `extensions` of `@orion-js/graphql`
   (`isOrionError`, `isValidationError`, `code`, `hash`, and `info`). Any other error passed with `?`
   (`Error::internal`, a MongoDB error...) is logged and reaches the client only as
-  `Internal server error` and its hash. A failed field is `null`, or the closest nullable field
+  `Internal server error` and its hash. Like `@orion-js/graphql`, errors are logged as
+  `Error in resolver "name"` (`of model "Model"` for a field of a type) with their `code` and
+  `message`, so log alarms on a resolver keep working. A failed field is `null`, or the closest nullable field
   above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
   resolvers to match that behavior. Errors have the `path` of their field, also in dynamic schemas
   (`async_graphql::dynamic`, with `.extension(orionrs_graphql::Apollo)`).

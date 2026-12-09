@@ -10,6 +10,7 @@
 //! - an error of a field has the field's `path`, also in dynamic schemas (whose resolvers'
 //!   errors `async-graphql` leaves without one).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_graphql::extensions::{
@@ -19,6 +20,7 @@ use async_graphql::extensions::{
 use async_graphql::parser::types::{DocumentOperations, ExecutableDocument, OperationDefinition, OperationType};
 use async_graphql::{PathSegment, QueryPathNode, QueryPathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value, Variables};
 
+use crate::errors::log_resolver_error;
 use crate::variables::remove_missing_variables;
 
 /// The extension [`crate::schema`] adds. Add it yourself with
@@ -36,12 +38,17 @@ impl ExtensionFactory for Apollo {
 #[derive(Default)]
 struct ApolloExtension {
     state: Mutex<State>,
+    is_mutation: AtomicBool,
+    /// A root field failed without a `null`: the rest of a mutation doesn't run.
+    root_failed: AtomicBool,
+    /// How many paths `state.failed` has, read without the lock: with none, a field that
+    /// resolved has nothing to do here (most fields).
+    pending_failures: AtomicUsize,
 }
 
 #[derive(Default)]
 struct State {
     operation_name: Option<String>,
-    is_mutation: bool,
     /// Required variables the request doesn't set, answered once the document validates.
     missing_variables: Vec<ServerError>,
     /// Errors of failed fields, which this extension answers as `null` instead of failing them.
@@ -81,7 +88,7 @@ impl Extension for ApolloExtension {
         let mut document = next.run(ctx, query, variables).await?;
         let mut state = self.state();
         if let Some(operation) = get_operation(&document, state.operation_name.as_deref()) {
-            state.is_mutation = operation.ty == OperationType::Mutation;
+            self.is_mutation.store(operation.ty == OperationType::Mutation, Ordering::SeqCst);
             state.missing_variables = get_missing_variables(operation, variables);
         }
         remove_missing_variables(&mut document, state.operation_name.as_deref(), variables);
@@ -117,25 +124,29 @@ impl Extension for ApolloExtension {
         info: ResolveInfo<'_>,
         next: NextResolve<'_>,
     ) -> ServerResult<Option<Value>> {
-        let path = info.path_node.to_string_vec();
-        let segments = path_segments(info.path_node);
+        let path_node = info.path_node;
+        let is_root = path_node.parent.is_none();
+        let parent_type = info.parent_type;
         let return_type = info.return_type;
-        let is_list_item = matches!(info.path_node.segment, QueryPathSegment::Index(_));
+        let is_list_item = matches!(path_node.segment, QueryPathSegment::Index(_));
         // Like graphql-js, a mutation stops at the first root field that fails without a null.
-        if path.len() == 1 {
-            let state = self.state();
-            if state.is_mutation && state.failed.iter().any(|failed| failed.len() == 1) {
-                return Ok(Some(Value::Null));
-            }
+        if is_root && self.is_mutation.load(Ordering::SeqCst) && self.root_failed.load(Ordering::SeqCst) {
+            return Ok(Some(Value::Null));
         }
         let result = next.run(ctx, info).await;
+        // Nothing failed here or below it: the value as it is, without building paths.
+        if result.is_ok() && self.pending_failures.load(Ordering::SeqCst) == 0 {
+            return result;
+        }
+        let path = path_node.to_string_vec();
         let mut state = self.state();
         let (value, mut failed) = match result {
             Ok(value) => (value, false),
             Err(mut error) => {
                 if error.path.is_empty() {
-                    error.path = segments;
+                    error.path = path_segments(path_node);
                 }
+                log_resolver_error(&error, path_node.field_name(), (!is_root).then_some(parent_type));
                 state.errors.push(error);
                 (None, true)
             }
@@ -152,14 +163,19 @@ impl Extension for ApolloExtension {
             }
         }
         if !failed {
+            self.pending_failures.store(state.failed.len(), Ordering::SeqCst);
             return Ok(value);
         }
         // A list item's nullability is its list's: the field above decides.
         if is_list_item || return_type.ends_with('!') {
+            if is_root {
+                self.root_failed.store(true, Ordering::SeqCst);
+            }
             state.failed.push(path);
         } else {
             state.nulled.push(path);
         }
+        self.pending_failures.store(state.failed.len(), Ordering::SeqCst);
         // `Some`: list items must have a value.
         Ok(Some(Value::Null))
     }
