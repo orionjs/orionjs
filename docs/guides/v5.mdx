@@ -71,6 +71,15 @@ Run it with `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. The app listens on
 `PORT` (default `3000`). On `SIGTERM` or `SIGINT`, it stops taking new requests, jobs, and events,
 and waits for what is running to finish before exiting.
 
+To bind the port yourself or stop on something other than a signal (tests, for example), use
+`App::serve(listener, shutdown)`: it does the same as `run()` on your `TcpListener` and stops when the
+`shutdown` future resolves. Unlike `run()`, it doesn't set up the logs.
+
+```rust
+let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+App::new().routes(routes).serve(listener, async { stopped.await.ok(); }).await?;
+```
+
 In Node, a resolver or an echo runs to the end even if the client leaves. In axum, a request whose
 connection closes (the client went away, the load balancer or an echoes caller timed out) stops at
 its next `await`, which can leave writes half done. Call `App::new().complete_requests()` to finish
@@ -327,7 +336,8 @@ let ids = examples.insert_all(&[first, second]).await?;
 ```
 
 `orionrs::mongo::date` writes a BSON date to the driver and an ISO string to JSON, telling them
-apart by `is_human_readable`. `bson::to_document` and `bson::to_bson` present themselves as human
+apart by `is_human_readable`. Job params and results, Pulse events, and echoes params also store it
+as a BSON date (a JS `Date` on the other side), and it reads either a date or an ISO string. `bson::to_document` and `bson::to_bson` present themselves as human
 readable, so a `$set` built with them would store the date as a string: build documents for Mongo
 with `mongo::to_document` and `mongo::to_bson` (and read them with `mongo::from_document` and
 `mongo::from_bson`), which work like the driver:
@@ -458,11 +468,18 @@ let schema = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscripti
 App::new().routes(Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema)) // ...
 ```
 
+To load the resolver params from a JSON exported by the JS service (an array of `ResolverInfo`, with
+`name`, `mutation`, `params`, `result`, and `basicResultQuery`), use
+`Params::new().with_json(RESOLVERS_JSON)?`. `ResolverInfo` serializes in that shape too.
+
+The schema keeps the parsed documents of the last 1000 queries (by their text) so a repeated query
+isn't parsed again. Validation still runs on every request.
+
 - **Errors:** return an orionrs `Error` with `?`. `Error::user`, `Error::validation`, and
   `Error::auth` reach the client with the message and `extensions` of `@orion-js/graphql`
   (`isOrionError`, `isValidationError`, `code`, `hash`, and `info`). Any other error passed with `?`
   (`Error::internal`, a MongoDB error...) is logged and reaches the client only as
-  `Internal server error` and its hash. Like `@orion-js/graphql`, errors are logged as
+  `Internal server error` and its hash. `Error` is `Clone` and `PartialEq`. Like `@orion-js/graphql`, errors are logged as
   `Error in resolver "name"` (`of model "Model"` for a field of a type) with their `code` and
   `message`, so log alarms on a resolver keep working. A failed field is `null`, or the closest nullable field
   above it is, like in graphql-js. Orionjs fields are nullable, so return `Option<T>` from fallible
