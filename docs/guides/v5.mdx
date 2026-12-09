@@ -30,7 +30,7 @@ ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.16`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.1.17`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -335,7 +335,8 @@ Insert with `insert` and `insert_all` (`InsertExt`, in the prelude) instead of t
 `insert_one` and `insert_many`. They refuse a document whose `_id` isn't a string: without one, the
 driver stores an `ObjectId`, which Orionjs never writes, and `findOne({_id})` from JS doesn't find
 it. Like an Orionjs collection, they return the ids and answer a duplicate key with
-`{email: notUnique}`:
+`{email: notUnique}`. Like the driver's `insert_one`, dates (`orionrs::mongo::date`) are stored as BSON
+dates:
 
 ```rust
 let examples = db.collection::<Example>("examples");

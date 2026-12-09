@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use mongodb::Collection;
-use mongodb::bson::{self, Bson, Document};
+use mongodb::bson::{self, RawDocumentBuf};
 use orionrs_core::Error;
 use serde::Serialize;
 
@@ -51,26 +51,29 @@ impl<T: Serialize + Send + Sync> InsertExt for Collection<T> {
 
     async fn insert(&self, document: &T) -> orionrs_core::Result<String> {
         let (id, document) = with_string_id(document)?;
-        self.clone_with_type::<Document>().insert_one(document).await.mongo()?;
+        self.clone_with_type::<RawDocumentBuf>().insert_one(document).await.mongo()?;
         Ok(id)
     }
 
     async fn insert_all(&self, documents: &[T]) -> orionrs_core::Result<Vec<String>> {
-        let (ids, documents): (Vec<String>, Vec<Document>) =
+        let (ids, documents): (Vec<String>, Vec<RawDocumentBuf>) =
             documents.iter().map(with_string_id).collect::<orionrs_core::Result<Vec<_>>>()?.into_iter().unzip();
         if !documents.is_empty() {
-            self.clone_with_type::<Document>().insert_many(documents).await.mongo()?;
+            self.clone_with_type::<RawDocumentBuf>().insert_many(documents).await.mongo()?;
         }
         Ok(ids)
     }
 }
 
 /// The document as BSON, with its `_id` if it is a non-empty string.
-fn with_string_id<T: Serialize>(document: &T) -> orionrs_core::Result<(String, Document)> {
-    let document = bson::to_document(document)
+/// The document as the driver writes it, with its `_id` if it is a non-empty string. The raw
+/// serializer, like the driver's own `insert_one`, isn't human readable: dates stay BSON dates
+/// (`orionrs_mongo::date` writes an ISO string only to a human readable serializer).
+fn with_string_id<T: Serialize>(document: &T) -> orionrs_core::Result<(String, RawDocumentBuf)> {
+    let document = bson::to_raw_document_buf(document)
         .map_err(|error| Error::internal(format!("Unable to serialize the document: {error}")))?;
-    match document.get("_id") {
-        Some(Bson::String(id)) if !id.is_empty() => Ok((id.clone(), document)),
+    match document.get_str("_id") {
+        Ok(id) if !id.is_empty() => Ok((id.to_string(), document)),
         _ => Err(Error::internal(
             "The document needs a string _id, like the ones of Orionjs collections (Id::new(), random_id() or object_id())",
         )),
@@ -91,6 +94,34 @@ mod tests {
         #[serde(rename = "_id")]
         id: Id<Example>,
         email: String,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reservation {
+        #[serde(rename = "_id")]
+        id: String,
+        #[serde(with = "crate::date")]
+        starts_at: mongodb::bson::DateTime,
+    }
+
+    /// Dates of `orionrs_mongo::date` are stored as BSON dates, like the driver's `insert_one`
+    /// writes them, not as the ISO string they are in JSON.
+    #[tokio::test]
+    async fn stores_dates_as_dates() {
+        let client = Client::with_uri_str("mongodb://localhost:3003/?directConnection=true").await.unwrap();
+        let db = client.database("orionrs_test_mongo_insert_dates");
+        db.drop().await.unwrap();
+        let at = mongodb::bson::DateTime::from_millis(1_785_844_800_123);
+        let reservations = db.collection::<Reservation>("reservations");
+        reservations.insert(&Reservation { id: "r1".into(), starts_at: at }).await.unwrap();
+        reservations.insert_all(&[Reservation { id: "r2".into(), starts_at: at }]).await.unwrap();
+        let raw = db.collection::<Document>("reservations");
+        for id in ["r1", "r2"] {
+            let stored = raw.find_one(doc! {"_id": id}).await.unwrap().unwrap();
+            assert_eq!(stored.get_datetime("startsAt").unwrap(), &at, "{stored:?}");
+        }
+        db.drop().await.unwrap();
     }
 
     impl IdPrefix for Example {
