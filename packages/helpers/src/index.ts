@@ -41,4 +41,3 @@ export {
 }
 
 export type {OrionErrorInformation}
-export * from './host'

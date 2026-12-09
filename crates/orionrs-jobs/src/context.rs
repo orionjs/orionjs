@@ -104,13 +104,13 @@ impl JobContext {
         }
     }
 
-    /// Whether the host is shutting down. [`crate::JobsHandle::stop`] waits for the running
+    /// Whether the app is shutting down. [`crate::JobsHandle::stop`] waits for the running
     /// executions, so a job that runs for long (a loop that renews its lock) should end.
     pub fn is_stopping(&self) -> bool {
         *self.inner.stop.borrow()
     }
 
-    /// Resolves once the host starts shutting down, to `select!` on in a job that would
+    /// Resolves once the app starts shutting down, to `select!` on in a job that would
     /// otherwise run until its work is done.
     pub async fn stopping(&self) {
         let mut stop = self.inner.stop.clone();

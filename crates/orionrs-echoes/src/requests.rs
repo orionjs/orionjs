@@ -1,12 +1,12 @@
-//! The echoes request receiver (`POST /echoes-services`): Rust echoes run here, the rest are
-//! forwarded to the Orionjs app. Same body, signature and JSON answers as the JS receiver.
+//! The echoes request receiver (`POST /echoes-services`). Same body, signature and JSON answers
+//! as the JS receiver.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
@@ -19,7 +19,6 @@ use sha1::Sha1;
 
 use crate::echo::RequestFn;
 use crate::js;
-use crate::node::NodeHost;
 
 /// The JS receiver's body limit.
 const BODY_LIMIT: usize = 10 * 1024 * 1024;
@@ -27,7 +26,6 @@ const BODY_LIMIT: usize = 10 * 1024 * 1024;
 pub(crate) struct RequestsState {
     pub echoes: BTreeMap<String, RequestFn>,
     pub signature: String,
-    pub node: Option<Arc<dyn NodeHost>>,
 }
 
 /// The fields of a request body. Read loosely, like the JS receiver, which checks the signature
@@ -73,18 +71,12 @@ pub(crate) fn router(path: &str, state: Arc<RequestsState>) -> Router {
 }
 
 async fn receive(State(state): State<Arc<RequestsState>>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
-    let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else {
+    let Ok(bytes) = to_bytes(request.into_body(), BODY_LIMIT).await else {
         return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"error": "request entity too large"}));
     };
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     let request = parsed.as_ref().map(EchoesRequest::read);
     let echo = request.as_ref().and_then(|request| state.echoes.get(request.method?));
-    if echo.is_none()
-        && let Some(node) = &state.node
-    {
-        return node.forward(Request::from_parts(parts, Body::from(bytes))).await;
-    }
     let Some(request) = request else {
         return json_response(StatusCode::BAD_REQUEST, &json!({"error": "Invalid echoes request"}));
     };

@@ -7,8 +7,7 @@
     "build": "orion build",
     "dev": "orion dev",
     "typecheck": "tsc --noEmit",
-    "test": "jest",
-    "e2e": "orion build && cargo build --manifest-path server/Cargo.toml && bun test server/e2e"
+    "test": "jest"
   },
   "dependencies": {
     "@orion-js/components": "^4.6.0",

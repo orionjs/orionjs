@@ -1,43 +1,31 @@
 ---
 title: 'Orion v5'
-description: 'Build Orion v5 services in Rust with orionrs, with an optional Orionjs Node worker for unported code'
+description: 'Build Orion v5 services in Rust with orionrs'
 ---
 
-Orion v5 apps are written in Rust with the `orionrs` crates. The Rust binary is the process that
-runs your service: it owns the HTTP port, runs the job scheduler, and consumes Pulse events.
+Orion v5 apps are written in Rust with the `orionrs` crates. The Rust binary runs your service: it
+owns the HTTP port, runs the job scheduler, and consumes Pulse events.
 
-If you are migrating an existing Orionjs (Node) app, the Rust host can run it as a worker behind a
-private unix socket. Routes, jobs, and echoes written in Rust run in Rust, and anything you have not
-ported yet goes to Node. Without a Node worker, the Rust binary runs standalone.
-
-```
-            ┌──────────────── Rust host (orionrs) ───────────────┐
- HTTP  ───► │ Rust routes        → handled here                  │
-            │ unported routes    → proxied to Node ───────────┐  │
- Mongo ◄──► │ job scheduler      → Rust jobs here, JS jobs ───┤  │
- Pulse ◄──► │ event consumer     → Rust echoes here, JS ones ─┤  │
-            └─────────────────────────────────────────────────┼──┘
-                                                              ▼
-                                     Orionjs worker (Node, optional)
-                                             private unix socket
-```
+orionrs speaks the protocols of Orionjs v4: the same MongoDB collections for jobs and Pulse events,
+the same echoes wire format, and the same answers to clients (HTTP errors, GraphQL, JWT). Rust and
+Node services run side by side, and a service moved to Rust keeps its clients and data.
 
 <Note>
-  Migrating an existing v4 app? See [Running an Orionjs Node worker](#running-an-orionjs-node-worker)
-  below and [Upgrading to v5](/guides/upgrading-to-v5). If you want to keep Node or Bun as the host
+  Migrating an existing v4 app? See [Migrating from v4](#migrating-from-v4) below and
+  [Upgrading to v5](/guides/upgrading-to-v5). If you want to keep Node or Bun as the host
   and call Rust functions for CPU-heavy work instead, see [Rust Libraries](/guides/rust).
 </Note>
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.1.18`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.2.0`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
 | Crate | What it does |
 | --- | --- |
-| `orionrs` | The host: `App`, axum routes, JWT extractor, env loader, re-exports the other crates |
-| `orionrs-core` | Shared `Error` / `Result` types, `Validator`, the `Json` / `Path` / `Query` / `QsQuery` extractors, the JS helpers of `orionrs::js` (`trim`, `Number(string)`, `String(number)`, `hashObject`), and the Node worker process, socket, and HTTP proxy |
+| `orionrs` | The app: `App`, axum routes, JWT extractor, env loader, re-exports the other crates |
+| `orionrs-core` | Shared `Error` / `Result` types, `Validator`, the `Json` / `Path` / `Query` / `QsQuery` extractors, and the JS helpers of `orionrs::js` (`trim`, `Number(string)`, `String(number)`, `hashObject`) |
 | `orionrs-jobs` | Jobs scheduler and runner, compatible with `@orion-js/dogs` |
 | `orionrs-echoes` | Echoes (events and requests), compatible with `@orion-js/echoes` |
 | `orionrs-pulse` | A Rust port of `@orion-js/pulse` |
@@ -45,7 +33,7 @@ All crates are version 5 (currently `5.1.18`), target Rust edition 2024 (Rust `1
 | `orionrs-env` | Reads the encrypted `orion-env` YAML file |
 | `orionrs-graphql` | GraphQL on `async-graphql`, answered like `@orion-js/graphql` (Apollo Server) |
 
-The host is built on [tokio](https://tokio.rs) (the async runtime), [tower](https://docs.rs/tower)
+orionrs is built on [tokio](https://tokio.rs) (the async runtime), [tower](https://docs.rs/tower)
 (middleware), and [axum](https://docs.rs/axum) (the web framework).
 
 ## Starting a service
@@ -80,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run it with `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. The host listens on `http_port` /
+Run it with `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. The app listens on `http_port` /
 `PORT` (default `3000`). On `SIGTERM` or `SIGINT`, it stops taking new requests, jobs, and events,
 and waits for what is running to finish before exiting.
 
@@ -88,18 +76,13 @@ In Node, a resolver or an echo runs to the end even if the client leaves. In axu
 connection closes (the client went away, the load balancer or an echoes caller timed out) stops at
 its next `await`, which can leave writes half done. Call `App::new().complete_requests()` to finish
 every request like Node: each one (routes, GraphQL, echoes requests) runs in its own task, and on
-shutdown the host waits for them.
-
-If you are pairing the binary with an existing Orionjs app, put this crate in a `server/` folder
-next to the app and attach the worker with `.node(...)` (see
-[Running an Orionjs Node worker](#running-an-orionjs-node-worker)).
+shutdown the app waits for them.
 
 ## Routes
 
 Routes are plain [axum](https://docs.rs/axum) routes passed to `App::routes(...)`. Paths match
 exactly, with their case and trailing slash: `/items/` and `/Items` don't run `/items`. Unmatched
-requests return axum's `404`, unless you configure a [fallback](#fallback) or a
-[Node worker](#running-an-orionjs-node-worker).
+requests return axum's `404`, unless you configure a [fallback](#fallback).
 
 The prelude's `Json`, `Path`, and `Query` are axum's extractors with Orionjs errors: a body, path,
 or query string that doesn't match its type answers `400` with a `UserError` (`invalidJson`,
@@ -195,8 +178,8 @@ The claims type covers the claims of every issuer (optional fields, or an untagg
 
 ### Middleware
 
-`App::layer(...)` adds a [tower](https://docs.rs/tower) layer to every request: the Rust routes,
-the echoes requests, and anything forwarded to a Node worker. Use it for CORS, compression, or a
+`App::layer(...)` adds a [tower](https://docs.rs/tower) layer to every request: the routes, the
+echoes requests, and the fallback. Use it for CORS, compression, or a
 check every route needs. Like `Router::layer`, the last one added runs first.
 
 ```rust
@@ -220,11 +203,11 @@ App::new()
 
 ### Fallback
 
-Rust routes match paths exactly, with their case and trailing slash: `/items/` and `/Items` don't
-run `/items`. Requests no route answers get axum's `404`, or go to the Node worker when one is
-attached (including a path a Rust route has with another method).
+Routes match paths exactly, with their case and trailing slash: `/items/` and `/Items` don't run
+`/items`. Requests no route answers get axum's `404`.
 
-`App::fallback(handler)` answers unmatched requests instead. Use it for catch-all paths instead of
+`App::fallback(handler)` answers unmatched requests instead, including a path a route has with
+another method. Use it for catch-all paths instead of
 a `/{*path}` route:
 
 ```rust
@@ -473,7 +456,6 @@ let params = Params::new().resolver(ResolverInfo::mutation(
     serde_json::json!({"name": {"type": "string", "label": "Name", "__graphQLType": "String"}}),
 ));
 let schema = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscription).data(params).finish();
-// Mount on `/graphql`, or a separate path like `/graphql-rs` if a Node worker still serves `/graphql`.
 App::new().routes(Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema)) // ...
 ```
 
@@ -669,8 +651,7 @@ pubsub.publish("onCallUpdate", &serde_json::json!({"channel": "all"}), &call).aw
 `subscribe(context)` takes the channel from the field's name and the arguments the client sent, as
 graphql-js passes them to `subscribe`. When publishing, pass the same params: an argument left out
 is not the same as `null`. The events are decoded into the field's type, so its `serde` names must
-match what the publisher sends. While a Node worker still serves `/subscriptions`, don't mount the
-route in Rust: the host forwards WebSockets to Node.
+match what the publisher sends.
 
 For channels named another way (Orionjs v3 hashed the params with `object-hash`), use
 `publish_to_channel(channel, name, data)` and `subscribe_to_channel(channel, name)`, with the
@@ -678,14 +659,14 @@ channel name already built. The payload is still `{[name]: data}`.
 
 ## Jobs
 
-With `App::jobs(...)`, the host schedules and runs jobs from `orionjs.jobs_dogs_records` and
+With `App::jobs(...)`, the app schedules and runs jobs from `orionjs.jobs_dogs_records` and
 `orionjs.jobs_dogs_history` (compatible with `@orion-js/dogs`).
 
 An event job is named by its params type (`impl Job`), so Rust code that schedules and runs it uses
 the same name and params. A job without params takes an empty struct (`struct Cleanup {}`), which
-also accepts jobs scheduled from JS without params. If you are scheduling a job that still runs in a
-Node worker, define only the params struct and `impl Job` in Rust, matching its `createEventJob`
-name and fields.
+also accepts jobs scheduled from JS without params. To schedule a job another service runs (also an
+Orionjs one, with `createEventJob`), define only the params struct and `impl Job`, with its name and
+fields.
 
 ```rust
 use std::time::Duration;
@@ -702,7 +683,7 @@ impl Job for SendEmail {
     const NAME: &'static str = "sendEmail";
 }
 
-// Can be handled in Rust or still live in a Node worker (createEventJob): Rust can schedule it either way.
+// Run by another service (a `createEventJob` in Orionjs): this one only schedules it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProcessExample {
@@ -716,7 +697,7 @@ impl Job for ProcessExample {
 let jobs = Jobs::new(db.clone())
     .with_config(JobsConfig {
         workers_count: 4,
-        n_partitions: 1, // Match nPartitions in JS startWorkers() if running a Node worker
+        n_partitions: 1, // The same in every worker of these jobs (nPartitions in JS startWorkers)
         ..Default::default()
     })
     .job(RecurrentJob::every("createExamples", Duration::from_secs(60), |_context| async {
@@ -739,7 +720,7 @@ let jobs = Jobs::new(db.clone())
 let scheduler = jobs.scheduler();
 App::new().jobs(jobs) // ...
 
-// Schedule an event job from Rust (runs in Rust, or in Node if not yet ported):
+// Schedule an event job, wherever it runs:
 scheduler
     .schedule(&ProcessExample { example_id: id }, ScheduleOptions::new())
     .await?;
@@ -747,7 +728,7 @@ scheduler
 
 Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`, or JS
 `job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with
-`context.extend_lock_time(duration).await` and check `context.is_stale()`. On shutdown the host waits
+`context.extend_lock_time(duration).await` and check `context.is_stale()`. On shutdown the app waits
 for running jobs, so a job that runs until its work is done (a loop) should end with
 `context.stopping()` (or check `context.is_stopping()`):
 
@@ -763,14 +744,13 @@ RecurrentJob::every("watchSocket", Duration::from_secs(60), |context| async move
 ```
 
 Call `App::jobs(...)` once per pool to keep long jobs from taking the workers of the others, like
-several `startWorkers` in dogs: each `Jobs` has its own `JobsConfig` and claims only its own jobs
-(the first one also runs the Orionjs app's). `orionrs::jobs::RECORDS_COLLECTION` and
+several `startWorkers` in dogs: each `Jobs` has its own `JobsConfig` and claims only its own jobs. `orionrs::jobs::RECORDS_COLLECTION` and
 `HISTORY_COLLECTION` name the collections, for tools that read them.
 
 To be told when an event job runs out of tries, like `onMaxTriesReached` in `startWorkers`, pass
 `.on_max_tries_reached(...)` to `Jobs`. Like in JS, it runs after the job is marked
 `maxTriesReached` (and only if the mark was written), and an error it returns is logged with the
-job still marked. Jobs that run in Node keep using the app's `onMaxTriesReached`:
+job still marked:
 
 ```rust
 let jobs = Jobs::new(db).on_max_tries_reached(|job| async move {
@@ -805,12 +785,11 @@ let jobs = Jobs::new(db.clone()).job(migrations);
 ```
 
 List only the migrations to run from Rust, with the names they have in JS; the ones already in
-`orionjs.migrations` are skipped. While a Node worker still has migrations, list them in Rust too:
-the Rust job replaces the app's.
+`orionjs.migrations` are skipped.
 
 ## Echoes
 
-With `App::echoes(...)`, the host answers request echoes on `POST /echoes-services` and, when
+With `App::echoes(...)`, the app answers request echoes on `POST /echoes-services` and, when
 `.pulse(...)` is configured, publishes and consumes [Pulse](/overview/other-modules/pulse/introduction)
 events (compatible with `@orion-js/echoes` and `@orion-js/pulse`).
 
@@ -961,7 +940,7 @@ follows, each event is a JSON line in the logger's format, so log queries keep w
 
 `fileName` is the module that logged and `metadata.value` has the event's fields. Call
 `orionrs::logging::init()` first in `main` to keep what is logged before `App::run`. Like in
-Node, an error is logged once, by whatever answered it: the host doesn't log `5xx` responses
+Node, an error is logged once, by whatever answered it: the app doesn't log `5xx` responses
 again (its request traces are at `debug`).
 
 `orionrs::logging::init_with(layer)` adds a layer that gets the same events, like Sentry's, which
@@ -973,82 +952,12 @@ orionrs::logging::init_with(sentry_tracing::layer());
 App::new() // ...
 ```
 
-## Running an Orionjs Node worker
-
-When you have an existing Orionjs app in TypeScript, add a `server/` crate next to it and pass
-`.node(...)` to `App`. The Rust host spawns the Node app as a worker so unported controllers keep
-running while you move them to Rust one at a time. Move a controller to Rust and it stops reaching
-Node, with no other change.
-
-```rust
-// server/src/main.rs
-use orionrs::prelude::*;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    App::new()
-        .routes(Router::new().route("/hello", get(|| async { "Hello from Rust" })))
-        .node(Node::command("node build/index.js"))
-        .run()
-        .await?;
-    Ok(())
-}
-```
-
-Run the host from the app's folder with the same env vars (`ORION_ENV_FILE_PATH`,
-`ORION_ENV_SECRET_KEY`). It starts the Node worker with `ORION_HOST=rust`, a private unix socket
-(`ORION_HOST_SOCKET`), and a per-process secret token (`ORION_HOST_TOKEN`).
-
-In development, override the worker command with `ORION_NODE_COMMAND` so the host runs `orion dev`
-instead of the built bundle:
-
-```bash
-ORION_NODE_COMMAND="bunx orion dev" cargo run --manifest-path server/Cargo.toml
-```
-
-`orion dev` restarts the worker on every change; the host keeps the port open and requests wait
-until the worker is back.
-
-On `SIGTERM` or `SIGINT`, the host stops taking new requests, jobs, and events, waits for what is
-running (in Rust and in Node), and then stops the worker's process group (`SIGTERM`, then `SIGKILL`
-after 10 seconds). If the worker exits by itself, the host exits with an error so your orchestrator
-restarts both.
-
-### How work splits between Rust and Node
-
-- **Routes and WebSockets:** Unmatched paths, and unmatched HTTP methods on a path handled by Rust,
-  are forwarded to the Node worker, so you can move `GET /items` to Rust while `POST /items` stays
-  in JS. The forwarded answer is the worker's, without an `Allow` header listing the Rust methods
-  (axum adds one; Express doesn't). WebSocket upgrades (`Connection: upgrade`) are forwarded too, and the host tunnels the
-  connection both ways (supported since `orionrs` 5.0.3, so subscriptions on `/subscriptions` work
-  unchanged).
-- **GraphQL:** `@orion-js/graphql` keeps running in Node on `/graphql`. Because a GraphQL schema
-  can't be split by resolver between Rust and JS, mount resolvers you write in Rust in their own
-  schema on a second path (such as `/graphql-rs`), and route operations there from the client (with
-  Apollo Client, a `split` link that picks the endpoint by operation). Keep the types both schemas
-  return in sync. Once nothing remains in Node, serve `/graphql` directly from Rust.
-- **Jobs:** The Node app keeps running its own jobs until you pass `.jobs(...)` to the host. With
-  `.jobs(...)`, the host claims every job from `orionjs.jobs_dogs_records` and
-  `orionjs.jobs_dogs_history`. Jobs defined in Rust run in Rust; jobs defined only in the app are
-  claimed by the host and run in Node, keeping their JS `onError`, `onStale`, `getNextRun`,
-  `executionGuard`, `canTakeJobs`, `getJobsFilter`, and `maxParallelExecutionsPerServer`. Call
-  `startWorkers` in the Node app as before: with the host it registers the jobs instead of polling.
-  A job defined in both runs in Rust. Match `n_partitions` in `JobsConfig` to `nPartitions` in JS.
-- **Echoes:** The Node app keeps consuming its own Pulse events until you give the host
-  `.echoes(...)` with `.pulse(...)` (using the same `consumerGroup` as the app). From then on, the
-  host consumes all Pulse events: echoes defined in Rust run in Rust, and the rest are delivered to
-  the Node worker through `echoes.deliver` with the same retries and dead letters. If you omit
-  `.pulse(...)`, the host handles Rust request echoes and forwards other requests while the Node app
-  keeps consuming its own Pulse events. For echoes that still run in Node, keep the topic and fields
-  of `impl EchoEvent` matching `createEchoEvent`, and the method, params, and response of
-  `impl EchoRequest` matching `createEchoRequest`.
-
 ## Migrating from v4
 
-Existing Orionjs v4 apps can upgrade their `@orion-js/*` packages to v5 first (without the Rust
-host, v5 Node apps still run like v4 apps), then put the `orionrs` host in front and port code to
-Rust incrementally. See [Upgrading to v5](/guides/upgrading-to-v5) for the step-by-step Node
-upgrade.
+Existing Orionjs v4 apps can upgrade their `@orion-js/*` packages to v5 first (v5 Node apps run
+like v4 apps), then move services to Rust one at a time: a Rust service shares the collections,
+jobs, Pulse events, and echoes of the Node ones, so they run side by side. See
+[Upgrading to v5](/guides/upgrading-to-v5) for the step-by-step Node upgrade.
 
 ### Breaking changes
 
@@ -1073,12 +982,4 @@ upgrade.
   [Upgrading to v5](/guides/upgrading-to-v5).
 
 Everything else is compatible with v4: same collections, same job and event protocols. v4 workers
-and v5 hosts can share jobs and Pulse consumer groups during a rolling deploy.
-
-## A full example
-
-[`examples/backend-base`](https://github.com/orionjs/orionjs/tree/master/examples/backend-base)
-runs a flow across both languages: a Rust route (`POST /examples`) publishes `example.created`, a
-JS echo schedules the JS job `processExample`, the host claims and runs it in Node, and it publishes
-`example.processed`, which a Rust echo handles. Its end-to-end tests (`bun run e2e`) start the real
-host binary and Orionjs app.
+and v5 services can share jobs and Pulse consumer groups during a rolling deploy.

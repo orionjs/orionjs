@@ -4,14 +4,14 @@ use std::time::Duration;
 pub const DEFAULT_MAX_TRIES_REACHED_RETENTION: Duration = Duration::from_secs(60 * 60 * 24 * 7);
 
 /// The scheduler settings, with the same defaults as `startWorkers` in `@orion-js/dogs`.
-/// They apply to the jobs defined in Rust; jobs dispatched to Node use the Node config.
 #[derive(Clone, Debug)]
 pub struct JobsConfig {
-    /// Maximum concurrent executions of Rust jobs. Default 4.
+    /// Maximum concurrent executions. Default 4.
     pub workers_count: usize,
     /// Wait between claims that found nothing. Default 3 seconds.
     pub poll_interval: Duration,
-    /// Partitions used to spread claim contention. Must match the Node config. Default 1.
+    /// Partitions used to spread claim contention. Must match every worker of the same jobs
+    /// (also v4 Node workers). Default 1.
     pub n_partitions: u32,
     /// Lock taken on every claim; a job can override it with `lock_time`. Default 30 seconds.
     pub default_lock_time: Duration,

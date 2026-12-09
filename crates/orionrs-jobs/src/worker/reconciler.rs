@@ -14,9 +14,8 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 const JITTER_MS: u64 = 30_000;
 
 pub(super) async fn run(shared: Arc<Shared>) {
-    let mut changes = shared.changes.subscribe();
+    let names = shared.job_names();
     while !shared.is_stopped() {
-        let names = shared.all_job_names();
         let modified = shared
             .repo
             .reconcile_partitions(&names, shared.config.n_partitions, BATCH_SIZE)
@@ -30,10 +29,8 @@ pub(super) async fn run(shared: Arc<Shared>) {
         } else {
             INTERVAL + Duration::from_millis(rand::rng().random_range(0..=JITTER_MS))
         };
-        // New Node jobs are reconciled right away.
         tokio::select! {
             () = tokio::time::sleep(delay) => {}
-            _ = changes.changed() => {}
             () = shared.stopped() => return,
         }
     }

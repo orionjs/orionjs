@@ -7,7 +7,7 @@ Orionjs is a TypeScript framework designed with simplicity in mind. It consists 
 
 Starting with v4.3, Orionjs uses **Bun** as its default runtime, giving you faster startup times, native TypeScript execution, and a built-in watch mode. Node.js is still fully supported via the `--node` flag.
 
-In **Orionjs v5**, you can optionally run your app behind a **Rust host** (`orionrs`). The Rust binary owns the public HTTP port, the background job scheduler, and the Pulse event consumers, while running your Orionjs app as a worker behind a private unix socket. Routes, jobs, and echoes declared in Rust run in Rust; everything else goes to Bun or Node. Without the host, v5 apps run like v4 apps. See the [Orion v5 guide](/guides/v5) and [Upgrading to v5](/guides/upgrading-to-v5).
+In **Orionjs v5**, services can be written in Rust with `orionrs`, which speaks the same protocols as Orionjs: the same MongoDB collections for jobs and Pulse events, the same echoes wire format, and the same answers to clients. Rust and Node services run side by side, and v5 Node apps run like v4 apps. See the [Orion v5 guide](/guides/v5) and [Upgrading to v5](/guides/upgrading-to-v5).
 
 <Note>
   Using Orionjs v4? Switch to **v4** in the version dropdown to read the v4 documentation, including the Kafka transport for Echoes.

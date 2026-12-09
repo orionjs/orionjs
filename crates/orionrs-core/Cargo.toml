@@ -1,6 +1,6 @@
 [package]
 name = "orionrs-core"
-description = "The base of orionrs: the error type, validation, the request extractors and the Orionjs (Node) worker"
+description = "The base of orionrs: the error type, validation and the request extractors"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,6 @@ categories = ["web-programming::http-server"]
 
 [dependencies]
 axum.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-hyperlocal.workspace = true
-libc.workspace = true
-rand.workspace = true
 ryu-js = "1"
 serde.workspace = true
 serde_json.workspace = true
@@ -25,10 +19,11 @@ serde_qs = "1.1"
 sha1 = "0.10"
 sha2 = "0.10"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 tower.workspace = true
 
 [lints]

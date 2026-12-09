@@ -7,8 +7,8 @@ use sha1::{Digest, Sha1};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Errors with the same HTTP responses as `@orion-js/http`, so clients can't tell
-/// whether a route runs in Rust or in Node.
+/// Errors with the same HTTP responses as `@orion-js/http`, so clients of an Orionjs app keep
+/// working.
 ///
 /// Other errors don't convert by themselves: map them to the error the client should see, or
 /// make them a 500 explicitly with [`ResultExt::internal`].

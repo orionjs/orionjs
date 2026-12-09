@@ -40,28 +40,21 @@ When deploying with Node.js, the CLI will automatically build your app before st
    npx orion prod --node --path ./build
    ```
 
-## Deploying with the Rust host (v5)
+## Deploying a Rust service (v5)
 
-When using the optional [v5 Rust host](/guides/v5), the Rust binary is your entrypoint process and starts the Orionjs app as its worker:
+An [Orion v5](/guides/v5) service written in Rust is a single binary:
 
-1. **Build the Orionjs app** (if running the worker with Node.js):
+1. **Build it in release mode**:
    ```bash
-   bunx orion build
+   cargo build --release
    ```
 
-2. **Build the Rust host binary in release mode**:
+2. **Run the binary** with the same environment variables as an Orionjs app:
    ```bash
-   cargo build --release --manifest-path server/Cargo.toml
+   ./target/release/my-service
    ```
 
-3. **Run the host binary** from the app directory with the same environment variables:
-   ```bash
-   ./server/target/release/server
-   ```
-
-The host reads `http_port` / `PORT` from the env file or process environment and spawns the command configured with `Node::command(...)` (overridable via `ORION_NODE_COMMAND`, for example `ORION_NODE_COMMAND="bunx orion prod"`).
-
-On `SIGTERM` or `SIGINT`, the host stops accepting new HTTP requests, jobs, and events, waits for in-flight work in both Rust and Node to finish, and then sends `SIGTERM` to the worker's process group (falling back to `SIGKILL` after 10 seconds). If the worker exits unexpectedly, the host exits with an error so your orchestrator restarts both together.
+It reads `http_port` / `PORT` from the env file or process environment. On `SIGTERM` or `SIGINT`, it stops accepting new HTTP requests, jobs, and events, and waits for in-flight work to finish before exiting.
 
 ## Environment Variables
 

@@ -8,7 +8,7 @@ use tokio_util::task::TaskTracker;
 
 /// Runs each request in its own task and waits for it, so dropping the request (the client
 /// closed the connection, a load balancer or a caller timed out) doesn't cancel its handler
-/// between two writes. `tracker` lets the host wait for them on shutdown.
+/// between two writes. `tracker` lets the app wait for them on shutdown.
 pub(crate) fn layer(router: Router, tracker: TaskTracker) -> Router {
     router.layer(axum::middleware::from_fn_with_state(tracker, complete))
 }

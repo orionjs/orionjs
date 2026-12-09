@@ -1,32 +1,29 @@
-//! The scheduler: one claim loop with two capacity pools (Rust jobs and jobs dispatched to
-//! Node), the adaptive acquisition hint probe and the partition reconciler, like
-//! `WorkerService` in dogs.
+//! The scheduler: the claim loop, the adaptive acquisition hint probe and the partition
+//! reconciler, like `WorkerService` in dogs.
 
 mod claim_loop;
 mod probe;
 mod reconciler;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use orionrs_core::node::NodeClient;
 use orionrs_mongo::mongodb::Database;
 use rand::seq::SliceRandom;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 
 use crate::config::JobsConfig;
 use crate::definition::{BoxFuture, JobDefinition};
 use crate::record::JobToRun;
-use crate::node::{self, NodeHost, NodeJobs};
 use crate::repo::{AcquisitionHint, JobsRepo};
 use crate::scheduling::Scheduler;
 
 /// The jobs of this host. Add Rust jobs, then [`start`](Jobs::start) it.
 ///
 /// ```no_run
-/// # async fn run(db: orionrs_mongo::mongodb::Database, node: Option<orionrs_core::node::NodeClient>) -> orionrs_core::Result<()> {
+/// # async fn run(db: orionrs_mongo::mongodb::Database) -> orionrs_core::Result<()> {
 /// use std::time::Duration;
 /// use orionrs_jobs::{EventJob, Job, Jobs, JobsConfig, RecurrentJob, ScheduleOptions};
 ///
@@ -46,7 +43,7 @@ use crate::scheduling::Scheduler;
 ///     .job(RecurrentJob::every("cleanup", Duration::from_secs(60), |_context| async { Ok(()) }))
 ///     .job(send_email);
 /// let scheduler = jobs.scheduler();
-/// let handle = jobs.start(node);
+/// let handle = jobs.start(None);
 ///
 /// scheduler.schedule(&SendEmail { to: "a@b.c".into() }, ScheduleOptions::new()).await?;
 /// handle.stop().await;
@@ -57,7 +54,6 @@ pub struct Jobs {
     config: JobsConfig,
     definitions: HashMap<String, JobDefinition>,
     on_max_tries_reached: Option<MaxTriesHandler>,
-    elsewhere: HashSet<String>,
 }
 
 pub(crate) type MaxTriesHandler = Arc<dyn Fn(JobToRun) -> BoxFuture<orionrs_core::Result<()>> + Send + Sync>;
@@ -79,7 +75,6 @@ impl Jobs {
             config: JobsConfig::default(),
             definitions: HashMap::new(),
             on_max_tries_reached: None,
-            elsewhere: HashSet::new(),
         }
     }
 
@@ -94,7 +89,7 @@ impl Jobs {
         self
     }
 
-    /// Adds a Rust job. A job with the same name in Node is not dispatched to Node anymore.
+    /// Adds a job.
     pub fn job(mut self, job: impl Into<JobDefinition>) -> Self {
         let job = job.into();
         if self.definitions.contains_key(&job.name) {
@@ -104,10 +99,9 @@ impl Jobs {
         self
     }
 
-    /// Runs after an event job of Rust is marked `maxTriesReached`, to tell someone
+    /// Runs after an event job is marked `maxTriesReached`, to tell someone
     /// (`onMaxTriesReached` in dogs). It runs only if the mark was written, and the job keeps
-    /// its slot until it ends. An error is logged and the job stays marked. Jobs that run in
-    /// Node use the app's own `onMaxTriesReached`.
+    /// its slot until it ends. An error is logged and the job stays marked.
     pub fn on_max_tries_reached<F, Fut>(mut self, handler: F) -> Self
     where
         F: Fn(JobToRun) -> Fut + Send + Sync + 'static,
@@ -121,45 +115,28 @@ impl Jobs {
         Scheduler::from_repo(self.repo.clone(), self.config.n_partitions)
     }
 
-    /// The names of its Rust jobs.
+    /// The names of its jobs.
     pub fn job_names(&self) -> Vec<String> {
         self.definitions.keys().cloned().collect()
     }
 
-    /// Jobs that another `Jobs` of this host runs in Rust (a separate pool): with a Node
-    /// worker, their Orionjs versions aren't run in Node either. `App` sets it when it has
-    /// several `Jobs`.
-    pub fn runs_elsewhere(mut self, names: impl IntoIterator<Item = String>) -> Self {
-        self.elsewhere.extend(names);
-        self
-    }
-
-    /// Starts claiming jobs: the Rust ones, and with `node`, the ones the app registered in
-    /// its `jobs` manifest that Rust doesn't define. Must run inside a tokio runtime.
-    pub fn start(self, node: Option<NodeClient>) -> JobsHandle {
-        self.start_with(node.map(|node| Arc::new(node) as Arc<dyn NodeHost>))
-    }
-
-    pub(crate) fn start_with(self, node: Option<Arc<dyn NodeHost>>) -> JobsHandle {
+    /// Starts claiming its jobs. Must run inside a tokio runtime. Pass `None`: the argument
+    /// was the Orionjs (Node) worker, which is gone, and it goes away in 6.0.
+    pub fn start(self, _node: Option<Infallible>) -> JobsHandle {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::new(self.config.n_partitions)),
             repo: self.repo,
             config: self.config,
-            rust_jobs: self.definitions,
+            jobs: self.definitions,
             on_max_tries_reached: self.on_max_tries_reached,
-            elsewhere: self.elsewhere,
-            node,
             capacity: watch::channel(0).0,
-            changes: watch::channel(0).0,
             stop: watch::channel(false).0,
         });
-        let mut tasks = Vec::new();
-        if let Some(node) = &shared.node {
-            tasks.push(tokio::spawn(node::watch_manifest(shared.clone(), node.manifest())));
-        }
-        tasks.push(tokio::spawn(probe::run(shared.clone())));
-        tasks.push(tokio::spawn(reconciler::run(shared.clone())));
-        tasks.push(tokio::spawn(claim_loop::run(shared.clone())));
+        let tasks = vec![
+            tokio::spawn(probe::run(shared.clone())),
+            tokio::spawn(reconciler::run(shared.clone())),
+            tokio::spawn(claim_loop::run(shared.clone())),
+        ];
         JobsHandle { shared, tasks }
     }
 }
@@ -181,7 +158,7 @@ impl JobsHandle {
         Scheduler::from_repo(self.shared.repo.clone(), self.shared.config.n_partitions)
     }
 
-    /// Executions (Rust and Node) using capacity right now.
+    /// Executions using capacity right now.
     pub fn running_executions(&self) -> usize {
         self.shared.active()
     }
@@ -208,36 +185,20 @@ impl Drop for JobsHandle {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pool {
-    Rust,
-    Node,
-}
-
 pub(crate) struct Shared {
     pub repo: JobsRepo,
     pub config: JobsConfig,
-    pub rust_jobs: HashMap<String, JobDefinition>,
+    pub jobs: HashMap<String, JobDefinition>,
     pub on_max_tries_reached: Option<MaxTriesHandler>,
-    /// Rust jobs of another `Jobs` of the host, not run in Node.
-    pub elsewhere: HashSet<String>,
-    pub node: Option<Arc<dyn NodeHost>>,
     state: Mutex<State>,
     /// Bumped whenever an execution releases its capacity.
     capacity: watch::Sender<u64>,
-    /// Bumped whenever the Node jobs change.
-    pub changes: watch::Sender<u64>,
     stop: watch::Sender<bool>,
 }
 
 pub(crate) struct State {
-    rust_running: usize,
-    node_running: usize,
+    running: usize,
     running_by_name: HashMap<String, usize>,
-    pub node_jobs: Option<Arc<NodeJobs>>,
-    pub node_paused_until: Option<Instant>,
-    /// Consecutive failures to reach Node, for the pause backoff.
-    pub node_failures: u32,
     pub hint: AcquisitionHint,
     partition_order: Vec<u32>,
     partition_cursor: usize,
@@ -246,12 +207,8 @@ pub(crate) struct State {
 impl State {
     fn new(n_partitions: u32) -> Self {
         Self {
-            rust_running: 0,
-            node_running: 0,
+            running: 0,
             running_by_name: HashMap::new(),
-            node_jobs: None,
-            node_paused_until: None,
-            node_failures: 0,
             hint: AcquisitionHint::ByJobName,
             partition_order: shuffled_partitions(n_partitions),
             partition_cursor: 0,
@@ -287,17 +244,11 @@ impl Shared {
     }
 
     pub(crate) fn active(&self) -> usize {
-        let state = self.state();
-        state.rust_running + state.node_running
+        self.state().running
     }
 
-    /// Rust job names, then the Node ones.
-    pub(crate) fn all_job_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.rust_jobs.keys().cloned().collect();
-        if let Some(node_jobs) = &self.state().node_jobs {
-            names.extend(node_jobs.names.iter().cloned());
-        }
-        names
+    pub(crate) fn job_names(&self) -> Vec<String> {
+        self.jobs.keys().cloned().collect()
     }
 
     /// Every claim checks the next partition; the order is reshuffled after each sweep.
@@ -312,22 +263,16 @@ impl Shared {
         partition
     }
 
-    pub(crate) fn reserve(self: &Arc<Self>, pool: Pool, name: &str) -> CapacityGuard {
+    pub(crate) fn reserve(self: &Arc<Self>, name: &str) -> CapacityGuard {
         let mut state = self.state();
-        match pool {
-            Pool::Rust => state.rust_running += 1,
-            Pool::Node => state.node_running += 1,
-        }
+        state.running += 1;
         *state.running_by_name.entry(name.to_string()).or_default() += 1;
-        CapacityGuard { shared: self.clone(), pool, name: name.to_string() }
+        CapacityGuard { shared: self.clone(), name: name.to_string() }
     }
 
-    fn release(&self, pool: Pool, name: &str) {
+    fn release(&self, name: &str) {
         let mut state = self.state();
-        match pool {
-            Pool::Rust => state.rust_running -= 1,
-            Pool::Node => state.node_running -= 1,
-        }
+        state.running -= 1;
         if let Some(count) = state.running_by_name.get_mut(name) {
             *count -= 1;
             if *count == 0 {
@@ -342,12 +287,11 @@ impl Shared {
 /// Capacity used by one execution, released when dropped.
 pub(crate) struct CapacityGuard {
     shared: Arc<Shared>,
-    pool: Pool,
     name: String,
 }
 
 impl Drop for CapacityGuard {
     fn drop(&mut self) {
-        self.shared.release(self.pool, &self.name);
+        self.shared.release(&self.name);
     }
 }
