@@ -117,11 +117,13 @@ pub fn typed_id(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::now_v7())
 }
 
+mod convert;
 mod errors;
 mod id;
 mod indexes;
 mod insert;
 
+pub use convert::{from_bson, from_document, to_bson, to_document};
 pub use errors::{MongoResultExt, orion_error};
 pub use id::{Id, IdPrefix};
 pub use insert::InsertExt;
@@ -160,6 +162,33 @@ pub fn js_number(value: f64) -> bson::Bson {
     bson::Bson::Double(value)
 }
 
+/// Serde helper for a number written like [`js_number`]: an `f64` that is an int32 when it fits,
+/// as the Node driver writes JS numbers. `#[serde(with = "orionrs_mongo::js_number")]`, or
+/// `js_number::option` for an `Option<f64>`.
+pub mod js_number {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        super::js_number(*value).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        f64::deserialize(deserializer)
+    }
+
+    pub mod option {
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        pub fn serialize<S: Serializer>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+            value.map(crate::js_number).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+            Option::<f64>::deserialize(deserializer)
+        }
+    }
+}
+
 /// `document` without its `undefined` properties, nested ones too; in arrays they are `null`.
 /// What an Orionjs collection writes for a JS object (its schema leaves `undefined` out),
 /// where the Rust driver would write `undefined`, a deprecated BSON type. For params that came
@@ -194,6 +223,26 @@ fn remove_nested_undefined(value: &mut bson::Bson) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    struct Prices {
+        #[serde(with = "js_number")]
+        whole: f64,
+        #[serde(with = "js_number")]
+        fraction: f64,
+        #[serde(with = "js_number::option")]
+        maybe: Option<f64>,
+    }
+
+    /// Like the Node driver: an int32 when it fits, a double otherwise; plain numbers in JSON.
+    #[test]
+    fn serializes_js_numbers_like_the_node_driver() {
+        let prices = Prices { whole: 3.0, fraction: 3.5, maybe: Some(4.0) };
+        let document = to_document(&prices).unwrap();
+        assert_eq!(document, bson::doc! {"whole": 3, "fraction": 3.5, "maybe": 4});
+        assert_eq!(from_document::<Prices>(document).unwrap(), prices);
+        assert_eq!(serde_json::to_string(&prices).unwrap(), r#"{"whole":3,"fraction":3.5,"maybe":4}"#);
+    }
 
     #[test]
     fn removes_undefined_like_orionjs_collections() {
@@ -270,6 +319,10 @@ mod tests {
 
 /// Serde helper for dates: a BSON date in Mongo and an ISO string (`2025-01-01T00:00:00.000Z`)
 /// in JSON, which is how Orionjs stores and returns dates.
+///
+/// It tells them apart by `is_human_readable`: the driver (`insert_one`, `find`, [`InsertExt`])
+/// isn't, JSON is, and so are `bson::to_document` and `bson::to_bson`, which write the date as a
+/// string. Build documents for Mongo (a `$set`) with [`to_document`] and [`to_bson`].
 ///
 /// ```
 /// #[derive(serde::Serialize, serde::Deserialize)]

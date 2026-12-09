@@ -4,26 +4,14 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// `String(value)` in JS (`Number.prototype.toString`): `3` for `3.0`, `1e+21`, `1e-7`.
+/// `String(value)` in JS (`Number.prototype.toString`): `3` for `3.0`, `1e+21`, `1e-7`. Between
+/// two shortest digit strings equally close to the value it picks the even one, like V8
+/// (`String(1e15 + 0.25)` is `1000000000000000.2`).
 pub fn number_to_string(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
     if value == 0.0 {
         return "0".to_string();
     }
-    if (1e-6..1e21).contains(&value.abs()) {
-        return value.to_string();
-    }
-    // Rust writes `1e21` and `1.5e-7`; JS writes `1e+21` and `1.5e-7`.
-    let scientific = format!("{value:e}");
-    match scientific.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
-        _ => scientific,
-    }
+    ryu_js::Buffer::new().format(value).to_string()
 }
 
 /// The white space `trim()` and `Number()` remove.
@@ -139,6 +127,21 @@ mod tests {
         assert_eq!(number_to_string(123_456_789_012_345_680_000.0), "123456789012345680000");
         assert_eq!(number_to_string(0.1 + 0.2), "0.30000000000000004");
         assert_eq!(number_to_string(f64::NAN), "NaN");
+        assert_eq!(number_to_string(f64::NEG_INFINITY), "-Infinity");
+        // Ties between two shortest strings go to the even one, like V8 (from Node).
+        let v8 = [
+            (1e15 + 0.25, "1000000000000000.2"),
+            (1e15 + 0.75, "1000000000000000.8"),
+            (-1e15 - 0.25, "-1000000000000000.2"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (9_007_199_254_740_994.0, "9007199254740994"),
+            (4.35, "4.35"),
+            (5e-7, "5e-7"),
+        ];
+        for (value, expected) in v8 {
+            assert_eq!(number_to_string(value), expected);
+        }
     }
 
     /// Hashes `hashObject` of `@orion-js/helpers` gives.

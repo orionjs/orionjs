@@ -10,6 +10,7 @@ use async_graphql::{ID, Object, OutputType, TypeName};
 use orionrs_core::{Error, Validator};
 use orionrs_core::js::hash_object;
 use orionrs_mongo::bson::{Document, doc};
+use orionrs_mongo::mongodb::options::FindOptions;
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 
@@ -89,6 +90,16 @@ impl Pagination {
         let sort = self.sort.as_ref()?;
         let (by, kind) = (sort.by.as_deref()?, sort.kind.as_deref()?);
         Some(doc! {by: if kind == "asc" { 1 } else { -1 }})
+    }
+
+    /// [`Pagination::skip`], [`Pagination::limit`] and [`Pagination::sort_document`] as the
+    /// options of the page's `find`: `collection.find(query).with_options(pagination.find_options())`.
+    pub fn find_options(&self) -> FindOptions {
+        let mut options = FindOptions::default();
+        options.skip = Some(self.skip());
+        options.limit = self.limit();
+        options.sort = self.sort_document();
+        options
     }
 
     /// These params as the resolver got them, for [`paginated_id`]: add the query's other
@@ -258,6 +269,15 @@ mod tests {
 
     impl PaginatedName for RequestList {
         const MODEL_NAME: Option<&'static str> = Some("RequestListAtWebsite");
+    }
+
+    #[test]
+    fn makes_the_options_of_the_page() {
+        let pagination = Pagination::new(Some(BigInt(3)), Some(BigInt(10)))
+            .sort(Some("name".into()), Some("asc".into()), &["name"], (None, None));
+        let options = pagination.find_options();
+        assert_eq!((options.skip, options.limit), (Some(20), Some(10)));
+        assert_eq!(options.sort, Some(orionrs_mongo::bson::doc! {"name": 1}));
     }
 
     /// `modelName` names the type, like `createPaginatedResolver({modelName})`.
