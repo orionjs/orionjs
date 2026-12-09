@@ -223,6 +223,17 @@ impl Echoes {
         self
     }
 
+    /// The methods of its request echoes ([`EchoRequest::METHOD`]), sorted: to check a service
+    /// answers the same requests as its Orionjs app.
+    pub fn request_names(&self) -> Vec<String> {
+        self.requests.keys().cloned().collect()
+    }
+
+    /// The topics of its event echoes ([`EchoEvent::TOPIC`]), sorted.
+    pub fn event_names(&self) -> Vec<String> {
+        self.events.keys().cloned().collect()
+    }
+
     /// Whether echoes has a Pulse connection, so the host consumes events. Without it the
     /// app keeps consuming its own events.
     pub fn has_pulse(&self) -> bool {

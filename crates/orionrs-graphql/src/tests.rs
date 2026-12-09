@@ -130,6 +130,13 @@ impl ExamplesQuery {
         };
         Ok(Paginated::new(id, &pagination, 45, items))
     }
+
+    /// A count that timed out.
+    async fn uncounted_examples(&self, page: Option<BigInt>) -> Result<Paginated<Example>, Error> {
+        let pagination = Pagination::new(page, None);
+        let id = paginated_id(None, None, &pagination.params());
+        Ok(Paginated::with_optional_count(id, &pagination, None, async { Ok(vec![Example]) }))
+    }
 }
 
 static ITEMS_QUERIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -551,6 +558,11 @@ async fn answers_paginated_queries_like_orionjs() {
     assert_eq!((&page["totalCount"], &page["totalPages"]), (&json!(45), &json!(3)));
     assert_eq!((&page["hasNextPage"], &page["hasPreviousPage"]), (&json!(true), &json!(true)));
     assert_eq!(page["items"].as_array().unwrap().len(), 20);
+
+    // No count: `totalCount` null, like JS with a `null` count.
+    let (_, body) = query("{ uncountedExamples(page: 2) { totalCount totalPages hasNextPage hasPreviousPage items { name } } }").await;
+    let expected = json!({"totalCount": null, "totalPages": 0, "hasNextPage": false, "hasPreviousPage": null, "items": [{"name": "example"}]});
+    assert_eq!(body["data"]["uncountedExamples"], expected);
 
     let before = ITEMS_QUERIES.load(std::sync::atomic::Ordering::SeqCst);
     let (_, body) = query("{ paginatedExamples(limit: 0) { totalPages hasNextPage hasPreviousPage } }").await;

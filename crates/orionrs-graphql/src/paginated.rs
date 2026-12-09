@@ -171,7 +171,8 @@ impl PaginatedName for DefaultName {
 /// `paginated_id(N::MODEL_NAME, ...)`.
 pub struct Paginated<T, N = DefaultName> {
     id: String,
-    count: u64,
+    /// `None` when it couldn't be counted (a count that timed out), answered `null` like JS.
+    count: Option<u64>,
     skip: u64,
     limit: Option<i64>,
     pending: Mutex<Option<ItemsFuture<T>>>,
@@ -190,6 +191,16 @@ impl<T, N> Paginated<T, N> {
     /// [`Pagination::skip`], [`Pagination::limit`] and [`Pagination::sort_document`]); it runs
     /// only if the query selects `items`.
     pub fn new<F>(id: impl Into<String>, pagination: &Pagination, count: u64, items: F) -> Self
+    where
+        F: Future<Output = Result<Vec<T>, Error>> + Send + 'static,
+    {
+        Self::with_optional_count(id, pagination, Some(count), items)
+    }
+
+    /// [`Paginated::new`] for a count that may be missing (it timed out, or wasn't run):
+    /// `totalCount` is `null`, `totalPages` 0 (1 without a limit), `hasNextPage` false and
+    /// `hasPreviousPage` `null`, like `@orion-js/paginated-mongodb` with a `null` count.
+    pub fn with_optional_count<F>(id: impl Into<String>, pagination: &Pagination, count: Option<u64>, items: F) -> Self
     where
         F: Future<Output = Result<Vec<T>, Error>> + Send + 'static,
     {
@@ -223,21 +234,24 @@ impl<T: OutputType, N: PaginatedName + Send + Sync> Paginated<T, N> {
     }
 
     async fn total_count(&self) -> Option<BigInt> {
-        Some(BigInt(i64::try_from(self.count).unwrap_or(i64::MAX)))
+        self.count.map(|count| BigInt(i64::try_from(count).unwrap_or(i64::MAX)))
     }
 
     async fn total_pages(&self) -> Option<BigInt> {
         let Some(limit) = self.limit.and_then(|limit| u64::try_from(limit).ok()) else { return Some(BigInt(1)) };
-        Some(BigInt(i64::try_from(self.count.div_ceil(limit)).unwrap_or(i64::MAX)))
+        // `Math.ceil(null / limit)` is 0.
+        let pages = self.count.unwrap_or(0).div_ceil(limit);
+        Some(BigInt(i64::try_from(pages).unwrap_or(i64::MAX)))
     }
 
     async fn has_next_page(&self) -> Option<bool> {
         let Some(limit) = self.limit.and_then(|limit| u64::try_from(limit).ok()) else { return Some(false) };
-        Some(self.skip + limit < self.count)
+        Some(self.skip + limit < self.count.unwrap_or(0))
     }
 
+    /// `count && skip !== 0`: `null` without a count.
     async fn has_previous_page(&self) -> Option<bool> {
-        Some(self.count != 0 && self.skip != 0)
+        self.count.map(|count| count != 0 && self.skip != 0)
     }
 
     async fn items(&self) -> Result<Option<Vec<Option<&T>>>, Error> {

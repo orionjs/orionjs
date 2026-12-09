@@ -584,6 +584,10 @@ impl ExamplesQuery {
 }
 ```
 
+For a count that may be missing (a `countDocuments` that timed out), use
+`Paginated::with_optional_count(id, &pagination, None, items)`: `totalCount` is `null`, like JS with a
+`null` count.
+
 `paginated_id`'s first argument is the JS resolver's `modelName` option, usually not set. With a
 `modelName`, the type is named after it: implement `PaginatedName` on a marker type, return
 `Paginated<T, Marker>`, and pass `Marker::MODEL_NAME` to `paginated_id`:
