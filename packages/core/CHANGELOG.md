@@ -1,5 +1,11 @@
 # @orion-js/core
 
+## 5.0.1
+
+### Patch Changes
+
+- 05dbacc: Remove Rust libraries (`orion rust build`, `orion rust new`, and building `./rust` in `orion dev` and `orion build`). `@orion-js/native` is not part of v5: Orion v5 services are written in Rust with orionrs instead.
+
 ## 5.0.0
 
 ### Major Changes

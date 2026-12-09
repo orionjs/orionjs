@@ -1,5 +1,16 @@
 # @orion-js/migrations
 
+## 5.0.2
+
+### Patch Changes
+
+- Updated dependencies [05dbacc]
+  - @orion-js/helpers@5.0.1
+  - @orion-js/dogs@5.0.2
+  - @orion-js/mongodb@5.0.1
+  - @orion-js/services@5.0.1
+  - @orion-js/typed-model@5.0.1
+
 ## 5.0.1
 
 ### Patch Changes

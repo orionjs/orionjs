@@ -1,5 +1,11 @@
 # @orion-js/helpers
 
+## 5.0.1
+
+### Patch Changes
+
+- 05dbacc: Remove the worker mode of the Orion v5 Rust host (`ORION_HOST=rust`): orionrs no longer runs an Orionjs app as its worker. Removes `isRustHost`, `registerHostService` and `getHostRegistry` from helpers, the host socket and `/__orion/host` endpoint from http (`getHostSocketPath`), and the `jobs` and `echoes` host services. Apps always listen on their port, poll their jobs and consume their Pulse events, like in v4.
+
 ## 5.0.0
 
 ### Major Changes

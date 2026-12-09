@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/trpc",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "main": "./dist/index.cjs",
   "author": "nicolaslopezj",
   "license": "MIT",
@@ -12,10 +12,10 @@
     "dev": "tsup --watch"
   },
   "dependencies": {
-    "@orion-js/http": "5.0.0",
-    "@orion-js/helpers": "5.0.0",
+    "@orion-js/http": "5.0.1",
+    "@orion-js/helpers": "5.0.1",
     "@orion-js/schema": "5.0.0",
-    "@orion-js/services": "5.0.0",
+    "@orion-js/services": "5.0.1",
     "@trpc/server": "^11.0.0"
   },
   "devDependencies": {

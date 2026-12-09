@@ -1,5 +1,15 @@
 # @orion-js/echoes-orion
 
+## 5.0.1
+
+### Patch Changes
+
+- Updated dependencies [05dbacc]
+  - @orion-js/helpers@5.0.1
+  - @orion-js/http@5.0.1
+  - @orion-js/echoes@5.0.2
+  - @orion-js/services@5.0.1
+
 ## 5.0.0
 
 ### Major Changes

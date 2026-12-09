@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/typed-model",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -23,10 +23,10 @@
     "dev": "tsup --watch"
   },
   "dependencies": {
-    "@orion-js/models": "5.0.0",
-    "@orion-js/resolvers": "5.0.0",
+    "@orion-js/models": "5.0.1",
+    "@orion-js/resolvers": "5.0.1",
     "@orion-js/schema": "5.0.0",
-    "@orion-js/services": "5.0.0"
+    "@orion-js/services": "5.0.1"
   },
   "peerDependencies": {
     "@orion-js/logger": "5.0.0"

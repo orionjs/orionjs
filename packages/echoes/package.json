@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/echoes",
-  "version": "5.0.1",
+  "version": "5.0.2",
   "main": "./dist/index.cjs",
   "types": "./dist/index.d.ts",
   "files": [
@@ -16,7 +16,7 @@
     "dev": "tsup --watch"
   },
   "dependencies": {
-    "@orion-js/helpers": "5.0.0",
+    "@orion-js/helpers": "5.0.1",
     "@orion-js/pulse": "5.0.0",
     "serialize-javascript": "^6.0.0"
   },

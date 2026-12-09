@@ -1,5 +1,11 @@
 # @orion-js/crypto
 
+## 5.0.1
+
+### Patch Changes
+
+- @orion-js/services@5.0.1
+
 ## 5.0.0
 
 ### Major Changes

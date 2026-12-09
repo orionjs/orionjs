@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/dogs",
-  "version": "5.0.1",
+  "version": "5.0.2",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -26,10 +26,10 @@
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.0",
-    "@orion-js/helpers": "5.0.0",
+    "@orion-js/helpers": "5.0.1",
     "@orion-js/schema": "5.0.0",
-    "@orion-js/services": "5.0.0",
-    "@orion-js/typed-model": "5.0.0",
+    "@orion-js/services": "5.0.1",
+    "@orion-js/typed-model": "5.0.1",
     "cron-parser": "^5.5.0",
     "dataloader": "2.2.2",
     "dot-object": "^2.1.5",
@@ -37,11 +37,11 @@
   },
   "peerDependencies": {
     "@orion-js/logger": "5.0.0",
-    "@orion-js/mongodb": "5.0.0"
+    "@orion-js/mongodb": "5.0.1"
   },
   "devDependencies": {
     "@orion-js/logger": "5.0.0",
-    "@orion-js/mongodb": "5.0.0",
+    "@orion-js/mongodb": "5.0.1",
     "mongodb-memory-server": "^10.1.4",
     "tsup": "^8.0.1",
     "typescript": "^7.0.2"

@@ -1,6 +1,6 @@
 {
   "name": "@orion-js/http",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "main": "./dist/index.cjs",
   "types": "./dist/index.d.ts",
   "files": [
@@ -17,10 +17,10 @@
   },
   "dependencies": {
     "@orion-js/env": "5.0.0",
-    "@orion-js/helpers": "5.0.0",
-    "@orion-js/resolvers": "5.0.0",
+    "@orion-js/helpers": "5.0.1",
+    "@orion-js/resolvers": "5.0.1",
     "@orion-js/schema": "5.0.0",
-    "@orion-js/services": "5.0.0",
+    "@orion-js/services": "5.0.1",
     "body-parser": "1.20.3",
     "express": "4.21.2"
   },

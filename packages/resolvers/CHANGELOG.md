@@ -1,5 +1,12 @@
 # @orion-js/resolvers
 
+## 5.0.1
+
+### Patch Changes
+
+- Updated dependencies [05dbacc]
+  - @orion-js/helpers@5.0.1
+
 ## 5.0.0
 
 ### Major Changes

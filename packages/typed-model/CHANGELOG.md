@@ -1,5 +1,13 @@
 # @orion-js/typed-model
 
+## 5.0.1
+
+### Patch Changes
+
+- @orion-js/models@5.0.1
+- @orion-js/resolvers@5.0.1
+- @orion-js/services@5.0.1
+
 ## 5.0.0
 
 ### Major Changes
