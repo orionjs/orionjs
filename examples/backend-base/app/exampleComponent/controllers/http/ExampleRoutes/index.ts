@@ -9,24 +9,6 @@ export default class ExampleRoutes {
   private exampleService!: ExampleService
 
   @Route()
-  exampleStats = createRoute({
-    path: '/example-stats',
-    method: 'get',
-    resolve: async () => {
-      return {body: await this.exampleService.getExampleStats()}
-    },
-  })
-
-  @Route()
-  exampleSlugs = createRoute({
-    path: '/example-slugs',
-    method: 'get',
-    resolve: async () => {
-      return {body: await this.exampleService.getExampleSlugs()}
-    },
-  })
-
-  @Route()
   example = createRoute({
     path: '/example/:exampleId',
     method: 'get',

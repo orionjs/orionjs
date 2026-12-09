@@ -15,9 +15,4 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            examples/backend-base/server -> target
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy --manifest-path examples/backend-base/server/Cargo.toml --all-targets --locked -- -D warnings

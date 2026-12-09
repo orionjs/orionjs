@@ -128,6 +128,8 @@ impl Extension for ApolloExtension {
         let is_root = path_node.parent.is_none();
         let parent_type = info.parent_type;
         let return_type = info.return_type;
+        // The schema's name, not the alias the query gave it (`session: loginWithCode`).
+        let field_name = info.name;
         let is_list_item = matches!(path_node.segment, QueryPathSegment::Index(_));
         // Like graphql-js, a mutation stops at the first root field that fails without a null.
         if is_root && self.is_mutation.load(Ordering::SeqCst) && self.root_failed.load(Ordering::SeqCst) {
@@ -146,7 +148,7 @@ impl Extension for ApolloExtension {
                 if error.path.is_empty() {
                     error.path = path_segments(path_node);
                 }
-                log_resolver_error(&error, path_node.field_name(), (!is_root).then_some(parent_type));
+                log_resolver_error(&error, field_name, (!is_root).then_some(parent_type));
                 state.errors.push(error);
                 (None, true)
             }

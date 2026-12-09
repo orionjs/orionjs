@@ -78,9 +78,9 @@ await userRepository.create({
 })
 ```
 
-## Using MongoDB from the v5 Rust Host (`orionrs-mongo`)
+## Using MongoDB from Rust (`orionrs-mongo`)
 
-When you move routes, jobs, or echoes to the [Orion v5 Rust host](/guides/v5), `orionrs-mongo` (re-exported as `orionrs::mongo`) provides a thin layer over the official `mongodb` Rust driver that matches Orionjs conventions without adding an ORM:
+In an [Orion v5](/guides/v5) service written in Rust, `orionrs-mongo` (re-exported as `orionrs::mongo`) provides a thin layer over the official `mongodb` Rust driver that matches Orionjs conventions without adding an ORM:
 
 - `mongo::connect(&env)` connects to `mongo_url` / `MONGO_URL` and returns its default `Database`.
 - `mongo::connect_named(&env, "analytics")` connects to `mongo_url_analytics` / `MONGO_URL_ANALYTICS`, matching named connections in JS.

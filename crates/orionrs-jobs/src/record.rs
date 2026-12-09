@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-use base64::prelude::{BASE64_STANDARD, Engine};
-use orionrs_mongo::bson::{self, Bson, Document, doc};
+use orionrs_mongo::bson::{Bson, Document, doc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,36 +46,6 @@ pub struct JobToRun {
     pub unique_identifier: Option<String>,
     /// The previous execution lost its lock without finishing.
     pub was_stale: bool,
-}
-
-impl JobToRun {
-    /// The JSON that Node's `jobs.execute` receives. `paramsBson` is the base64 BSON of
-    /// `{params}`, which Node reads with `BSON.deserialize` like the driver reads documents, so
-    /// params arrive exactly as stored (dates, int64, `$` keys).
-    pub(crate) fn to_json(&self) -> Result<Value, bson::ser::Error> {
-        // Without params the key is left out, so JS gets `undefined` like in v4.
-        let mut wrapper = doc! {};
-        if let Some(params) = &self.params {
-            wrapper.insert("params", params.clone());
-        }
-        let params = bson::to_vec(&wrapper)?;
-        let mut job = json!({
-            "jobId": self.job_id,
-            "executionId": self.execution_id,
-            "lockId": self.lock_id,
-            "name": self.name,
-            "type": self.job_type.as_str(),
-            "paramsBson": BASE64_STANDARD.encode(params),
-            "tries": self.tries,
-            "lockTime": u64::try_from(self.lock_time.as_millis()).unwrap_or(u64::MAX),
-            "priority": self.priority,
-            "wasStale": self.was_stale,
-        });
-        if let Some(unique_identifier) = &self.unique_identifier {
-            job["uniqueIdentifier"] = json!(unique_identifier);
-        }
-        Ok(job)
-    }
 }
 
 /// Reads a JS number, which can be stored as int32, int64 or double.

@@ -36,7 +36,10 @@ pub enum OnError {
 pub(crate) enum Schedule {
     Every(Duration),
     Cron { cron: Arc<Cron>, timezone: Tz },
+    Custom(NextRun),
 }
+
+type NextRun = Arc<dyn Fn() -> DateTime + Send + Sync>;
 
 impl Schedule {
     /// Like `getNextRunDate` in dogs: the next cron match is strictly after now.
@@ -53,6 +56,7 @@ impl Schedule {
                     }
                 }
             }
+            Self::Custom(next_run) => next_run(),
         }
     }
 }
@@ -186,6 +190,37 @@ impl RecurrentJob {
         let schedule = Schedule::Cron { cron: Arc::new(cron), timezone };
         schedule.next_run();
         Ok(Self::new(name.into(), schedule, handler))
+    }
+
+    /// Runs at the date `next_run` returns, asked after every run, like `getNextRun` in dogs.
+    /// For schedules `every` and `cron` can't express.
+    ///
+    /// ```
+    /// use orionrs_jobs::RecurrentJob;
+    /// use orionrs_mongo::bson::DateTime;
+    ///
+    /// // `getNextRun` in dogs: any date the app computes.
+    /// fn next_run_date() -> DateTime {
+    ///     DateTime::from_millis(DateTime::now().timestamp_millis() + 24 * 60 * 60 * 1000)
+    /// }
+    ///
+    /// let reports = RecurrentJob::with_next_run(
+    ///     "sendReports",
+    ///     next_run_date,
+    ///     |_context| async { Ok(()) },
+    /// );
+    /// ```
+    pub fn with_next_run<F, Fut, R>(
+        name: impl Into<String>,
+        next_run: impl Fn() -> DateTime + Send + Sync + 'static,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(JobContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+        R: Serialize,
+    {
+        Self::new(name.into(), Schedule::Custom(Arc::new(next_run)), handler)
     }
 
     fn new<F, Fut, R>(name: String, schedule: Schedule, handler: F) -> Self
@@ -342,7 +377,7 @@ mod tests {
     use orionrs_mongo::bson::{Bson, Document, doc};
     use serde::Deserialize;
 
-    use super::decode_params;
+    use super::{Schedule, decode_params};
 
     #[derive(Deserialize, Debug, PartialEq)]
     struct Empty {}
@@ -364,5 +399,12 @@ mod tests {
         let named = decode_params::<Named>(Bson::Document(doc! {"name": "a"})).unwrap();
         assert_eq!(named, Named { name: Some("a".into()) });
         assert!(decode_params::<Named>(Bson::Int32(1)).is_err());
+    }
+
+    #[test]
+    fn asks_a_custom_schedule_for_the_next_run() {
+        let at = orionrs_mongo::bson::DateTime::from_millis(1_767_261_600_000);
+        let schedule = Schedule::Custom(std::sync::Arc::new(move || at));
+        assert_eq!(schedule.next_run(), at);
     }
 }

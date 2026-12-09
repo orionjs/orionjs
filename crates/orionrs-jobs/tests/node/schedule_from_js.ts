@@ -1,9 +1,10 @@
-// Schedules events the way an Orionjs app does (`job.schedule()`), for Rust to run them.
-// Run with ORION_HOST=rust so dogs only registers the jobs, and MONGO_URL.
-import {createEventJob, startWorkers} from '../../../../packages/dogs/dist/index.js'
+// Schedules events the way an Orionjs app does (`job.schedule()`), for Rust to run them. Run
+// with MONGO_URL. Without workers: only the name and partitions `startWorkers` would set.
+import {createEventJob} from '../../../../packages/dogs/dist/index.js'
 
 const fromJs = createEventJob({resolve: async () => {}})
-startWorkers({jobs: {fromJs}, nPartitions: 2})
+fromJs.jobName = 'fromJs'
+fromJs.nPartitions = 2
 
 const at = new Date('2025-01-01T00:00:00.000Z')
 await fromJs.schedule({params: {at, count: 1, ratio: 1.5, tags: ['a']}, uniqueIdentifier: 'js-1'})

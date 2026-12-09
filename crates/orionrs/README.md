@@ -1,6 +1,6 @@
 # orionrs
 
-The Rust host of [Orionjs](https://www.orionjs.com) v5. It receives the traffic, claims the jobs and consumes the events. The Orionjs app runs behind it as a worker. Routes, jobs and echoes you write in Rust run in Rust, and everything else still runs in Node, so you can move controllers over one at a time.
+[Orionjs](https://www.orionjs.com) v5 in Rust: an axum server with the jobs, echoes, JWT, errors and logs of Orionjs. It answers clients like an Orionjs app and shares data and services with them: the same MongoDB records, Pulse events and echoes protocol.
 
 ```rust
 use orionrs::prelude::*;
@@ -9,7 +9,6 @@ use orionrs::prelude::*;
 async fn main() -> Result<(), orionrs::StartError> {
     App::new()
         .routes(Router::new().route("/hello", get(|| async { "hello from rust" })))
-        .node(Node::command("node .orion/build/index.js"))
         .run()
         .await
 }

@@ -1,19 +1,16 @@
 //! Orionjs echoes in Rust.
 //!
-//! Like routes, echoes move to Rust one at a time: the echoes defined here run in Rust and
-//! every other one keeps running in the Orionjs app.
+//! Same wire format as `@orion-js/echoes`, so Rust and Orionjs services talk to each other.
 //!
-//! - **Events** are consumed through Pulse ([`orionrs_pulse`]). The host also consumes the
-//!   app's event echoes (from its `echoes` manifest) and runs them in Node with
-//!   `echoes.deliver`, so retries and dead letters behave exactly as in JS. A Rust echo with
-//!   the same topic wins.
-//! - **Requests** (`POST /echoes-services`) run here when the method is a Rust echo and are
-//!   forwarded to the app otherwise. Same signature, wire format and answers as JS.
+//! - **Events** are consumed through Pulse ([`orionrs_pulse`]), with the retries and dead
+//!   letters of JS.
+//! - **Requests** (`POST /echoes-services`) run the request echoes. Same signature, wire format
+//!   and answers as JS.
 //! - **Calls to other services** go through a [`Requester`] (`request()` in JS), with the
 //!   same password and the URLs of [`Echoes::service`].
 //!
 //! ```no_run
-//! # async fn run(db: orionrs_pulse::mongodb::Database, node: Option<orionrs_core::node::NodeClient>) -> orionrs_core::Result<()> {
+//! # async fn run(db: orionrs_pulse::mongodb::Database) -> orionrs_core::Result<()> {
 //! use orionrs_echoes::{EchoEvent, EchoRequest, EventContext, Echoes};
 //! use orionrs_pulse::ConnectOptions;
 //! use serde::{Deserialize, Serialize};
@@ -46,7 +43,7 @@
 //!         Ok(User { name: format!("User {}", params.user_id) })
 //!     });
 //! let publisher = echoes.publisher();
-//! let (router, handle) = echoes.start(node).await?;
+//! let (router, handle) = echoes.start(None).await?;
 //! publisher.publish(&UserCreated { user_id: "1".into() }).await?;
 //! // serve `router` ... then:
 //! handle.stop().await;
@@ -57,21 +54,19 @@ mod dns;
 mod echo;
 mod events;
 pub mod js;
-mod node;
 mod publisher;
 mod requester;
 mod requests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
 use orionrs_core::{Error, ResultExt};
-use orionrs_core::node::NodeClient;
 use orionrs_pulse::{ConnectOptions, Pulse, SubscribeOptions};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::task::JoinHandle;
 
 pub use echo::{BatchItem, EchoEvent, EchoRequest, EventContext, EventOptions, OrUndefined};
 pub use orionrs_pulse;
@@ -79,11 +74,10 @@ pub use publisher::Publisher;
 pub use requester::Requester;
 
 use echo::{EventEcho, EventHandler, RequestFn};
-use node::NodeHost;
 
 const DEFAULT_HANDLER_PATH: &str = "/echoes-services";
 
-/// The echoes of the host: build it, then [`Echoes::start`] it.
+/// The echoes of the app: build it, then [`Echoes::start`] it.
 pub struct Echoes {
     pulse: Option<ConnectOptions>,
     defaults: SubscribeOptions,
@@ -148,8 +142,7 @@ impl Echoes {
         self
     }
 
-    /// Subscription defaults of the Rust echoes (like `pulse.subscription` in JS). The app's
-    /// echoes use the app's own defaults from its manifest.
+    /// Subscription defaults of its event echoes (like `pulse.subscription` in JS).
     pub fn subscription_defaults(mut self, defaults: SubscribeOptions) -> Self {
         self.defaults = defaults;
         self
@@ -234,12 +227,6 @@ impl Echoes {
         self.events.keys().cloned().collect()
     }
 
-    /// Whether echoes has a Pulse connection, so the host consumes events. Without it the
-    /// app keeps consuming its own events.
-    pub fn has_pulse(&self) -> bool {
-        self.pulse.is_some()
-    }
-
     /// Publishes events once echoes started. Clone it freely.
     pub fn publisher(&self) -> Publisher {
         self.publisher.clone()
@@ -251,19 +238,12 @@ impl Echoes {
         self.requester.clone()
     }
 
-    /// Connects Pulse and starts consuming the Rust echoes and, with `node`, the app's.
-    /// The router answers echoes requests at the handler path.
-    pub async fn start(self, node: Option<NodeClient>) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
-        let node = node.map(|node| Arc::new(node) as Arc<dyn NodeHost>);
-        self.start_with(node).await
-    }
-
-    pub(crate) async fn start_with(
-        self,
-        node: Option<Arc<dyn NodeHost>>,
-    ) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
+    /// Connects Pulse and starts consuming its event echoes. The router answers its request
+    /// echoes at the handler path. Pass `None`: the argument was the Orionjs (Node) worker,
+    /// which is gone, and it goes away in 6.0.
+    pub async fn start(self, _node: Option<Infallible>) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
         let signature = self.requester.signature();
-        let state = requests::RequestsState { echoes: self.requests, signature, node: node.clone() };
+        let state = requests::RequestsState { echoes: self.requests, signature };
         let mut router = requests::router(&self.handler_path, Arc::new(state));
         for layer in self.layers {
             router = layer(router);
@@ -276,20 +256,14 @@ impl Echoes {
             }
             None => None,
         };
-        let rust_topics: HashSet<String> = self.events.keys().cloned().collect();
         if let Some(pulse) = &pulse {
-            if let Err(error) = events::subscribe_rust_echoes(pulse, self.events, &self.defaults).await {
+            if let Err(error) = events::subscribe(pulse, self.events, &self.defaults).await {
                 pulse.close().await;
                 return Err(error).internal();
             }
             self.publisher.set(pulse.clone());
         }
-        let watcher = node.map(|node| {
-            let node_events =
-                events::NodeEvents::new(pulse.clone(), node, self.handler_path, rust_topics, self.defaults);
-            tokio::spawn(node_events.watch())
-        });
-        Ok((router, EchoesHandle { pulse, watcher, publisher: self.publisher, requester: self.requester }))
+        Ok((router, EchoesHandle { pulse, publisher: self.publisher, requester: self.requester }))
     }
 }
 
@@ -312,7 +286,6 @@ pub(crate) fn default_password() -> String {
 /// Running echoes. [`EchoesHandle::stop`] them on shutdown.
 pub struct EchoesHandle {
     pulse: Option<Pulse>,
-    watcher: Option<JoinHandle<()>>,
     publisher: Publisher,
     requester: Requester,
 }
@@ -334,10 +307,6 @@ impl EchoesHandle {
 
     /// Stops consuming, waits for the running handlers and releases the Pulse leases.
     pub async fn stop(self) {
-        if let Some(watcher) = self.watcher {
-            watcher.abort();
-            let _ = watcher.await;
-        }
         if let Some(pulse) = self.pulse {
             pulse.close().await;
         }

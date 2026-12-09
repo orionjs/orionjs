@@ -11,7 +11,6 @@ import build from './build'
 import check from './check'
 import info from './info'
 import repl from './repl'
-import {newLibrary, rustBuild} from './rust'
 
 const program = new Command()
 
@@ -68,20 +67,6 @@ program
   .requiredOption('-e, --expression <expression>', 'Expression to evaluate')
   .option('--port <port>', 'Port of the dev server (default: auto-detect from .orion/port)')
   .action(run(repl))
-
-const rust = program.command('rust').description('Rust libraries in ./rust, called from the app')
-
-rust
-  .command('build')
-  .description('Compile ./rust into one addon and update app/rust')
-  .option('--release', 'Build with optimizations')
-  .option('--check', 'Fail if app/rust is out of date instead of updating it')
-  .action(run(rustBuild))
-
-rust
-  .command('new <name>')
-  .description('Create a Rust library in ./rust/<name> with an example export')
-  .action(run(newLibrary))
 
 program.version(version, '-v --version')
 

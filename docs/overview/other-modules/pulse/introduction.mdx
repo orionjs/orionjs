@@ -155,8 +155,8 @@ pulse.close().await;
 ```
 
 You can also connect from a connection string with `ConnectOptions::from_url(url, "billing")` (which
-defaults to `max_pool_size` of `1` and `max_idle_time` of 30 seconds, matching JS Pulse). When using
-the [Orion v5 Rust host](/guides/v5#echoes), `orionrs-echoes` uses `orionrs-pulse` under the hood.
+defaults to `max_pool_size` of `1` and `max_idle_time` of 30 seconds, matching JS Pulse). In
+[Orion v5 services written in Rust](/guides/v5#echoes), `orionrs-echoes` uses `orionrs-pulse` under the hood.
 
 ## Next steps
 

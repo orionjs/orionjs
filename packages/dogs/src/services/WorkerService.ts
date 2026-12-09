@@ -1,4 +1,4 @@
-import {isRustHost, sleep} from '@orion-js/helpers'
+import {sleep} from '@orion-js/helpers'
 import {logger} from '@orion-js/logger'
 import {Inject, Service} from '@orion-js/services'
 import {
@@ -11,7 +11,6 @@ import {JobDefinitionWithName, JobsDefinition} from '../types/JobsDefinition'
 import {DEFAULT_MAX_TRIES_REACHED_RETENTION_MS, StartWorkersConfig} from '../types/StartConfig'
 import {JobToRun, WorkersInstance} from '../types/Worker'
 import {ExecuteJobConfig, Executor} from './Executor'
-import {HostWorkerService} from './HostWorkerService'
 import {
   DEFAULT_JOBS_FILTER_TIMEOUT_MS,
   getTakeableJobNames,
@@ -68,9 +67,6 @@ export class WorkerService {
 
   @Inject(() => Executor)
   private executor: Executor
-
-  @Inject(() => HostWorkerService)
-  private hostWorkerService: HostWorkerService
 
   getJobNames(jobs: JobsDefinition) {
     return Object.keys(jobs)
@@ -561,7 +557,6 @@ export class WorkerService {
 
   /**
    * Starts one job scheduler with the provided concurrency configuration.
-   * As a worker of the Rust host, it only registers the jobs: the host claims and dispatches them.
    * @param userConfig - Configuration for the scheduler. Required field: jobs
    */
   startWorkers(userConfig: StartWorkersConfig): WorkersInstance {
@@ -591,10 +586,6 @@ export class WorkerService {
 
     setNameToJobs(config.jobs, config.nPartitions)
     this.jobsRepo.configureJobPartitions?.(this.getJobNames(config.jobs), config.nPartitions)
-
-    if (isRustHost('jobs')) {
-      return this.hostWorkerService.start(config, getExecuteConfig(config))
-    }
 
     const workersInstance = this.createWorkersInstanceDefinition(config)
     logger.debug('Starting job scheduler', config)

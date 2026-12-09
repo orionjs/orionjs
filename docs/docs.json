@@ -110,7 +110,6 @@
               "guides/upgrading-to-v5",
               "guides/bun",
               "guides/repl",
-              "guides/rust",
               "guides/v4"
             ]
           },

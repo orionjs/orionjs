@@ -7,8 +7,7 @@
     "build": "orion build",
     "dev": "orion dev",
     "typecheck": "tsc --noEmit",
-    "test": "jest",
-    "e2e": "orion build && cargo build --manifest-path server/Cargo.toml && bun test server/e2e"
+    "test": "jest"
   },
   "dependencies": {
     "@orion-js/components": "^4.6.0",
@@ -24,7 +23,6 @@
     "@orion-js/migrations": "^4.6.0",
     "@orion-js/models": "^4.6.0",
     "@orion-js/mongodb": "^4.6.0",
-    "@orion-js/native": "^4.6.0",
     "@orion-js/paginated-mongodb": "^4.6.0",
     "@orion-js/resolvers": "^4.6.0",
     "@orion-js/schema": "^4.6.0",
@@ -63,7 +61,6 @@
     "@orion-js/migrations": "file:../../packages/migrations",
     "@orion-js/models": "file:../../packages/models",
     "@orion-js/mongodb": "file:../../packages/mongodb",
-    "@orion-js/native": "file:../../packages/native",
     "@orion-js/paginated-mongodb": "file:../../packages/paginated-mongodb",
     "@orion-js/pulse": "file:../../packages/pulse",
     "@orion-js/resolvers": "file:../../packages/resolvers",

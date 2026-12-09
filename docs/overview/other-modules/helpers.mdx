@@ -132,22 +132,6 @@ const composedMiddleware = composeMiddlewares([middleware1, middleware2])
 await composedMiddleware(context)
 ```
 
-## Rust Host Helpers (v5)
-
-In Orionjs v5, `@orion-js/helpers` exports utilities used by packages that coordinate with the [Rust host](/guides/v5):
-
-- `isRustHost(service?: 'jobs' | 'echoes'): boolean` — returns `true` when `ORION_HOST=rust` (and, when `service` is passed, when that service is listed in `ORION_HOST_SERVICES`, or when `ORION_HOST_SERVICES` is unset).
-- `registerHostService(name: string, service: HostService): void` — registers a host-callable service (its `manifest()` and `actions`) in the process-wide host registry (used by `@orion-js/dogs` for `jobs` and `@orion-js/echoes` for `echoes`).
-- `getHostRegistry(): HostRegistry` — returns the process-wide host registry (`instanceId`, `version`, `services`, `listeners`).
-
-```typescript
-import {isRustHost} from '@orion-js/helpers'
-
-if (isRustHost('jobs')) {
-  // Jobs are claimed and dispatched by the Rust host
-}
-```
-
 ## Error Classes
 
 ### OrionError

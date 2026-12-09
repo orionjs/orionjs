@@ -1,12 +1,9 @@
-use std::sync::Arc;
-
 use orionrs_core::Error;
 use orionrs_pulse::bson::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{StubNode, call, call_raw};
-use crate::node::NodeHost;
+use super::{call, call_raw};
 use crate::{EchoRequest, Echoes};
 
 /// `createHmac('sha1', 'test-secret').update('').digest('hex')`.
@@ -83,9 +80,8 @@ fn echoes() -> Echoes {
         .request(|params: MaybeName| async move { Ok(params.name.into()) })
 }
 
-async fn router(node: Option<Arc<StubNode>>) -> axum::Router {
-    let node = node.map(|node| node as Arc<dyn NodeHost>);
-    echoes().start_with(node).await.unwrap().0
+async fn router() -> axum::Router {
+    echoes().start(None).await.unwrap().0
 }
 
 fn request(method: &str, serialized_params: &str, signature: &str) -> Value {
@@ -109,7 +105,7 @@ fn signs_like_js() {
 #[tokio::test]
 async fn runs_a_rust_request_echo() {
     let params = r#"{"name":"Ada \u003Cb\u003E","at":new Date("2026-08-04T12:00:00.123Z"),"tags":["a",undefined],"extra":undefined}"#;
-    let (status, body) = call(router(None).await, request("greet", params, SIGNATURE)).await;
+    let (status, body) = call(router().await, request("greet", params, SIGNATURE)).await;
     assert_eq!(status, 200);
     assert_eq!(
         body,
@@ -119,7 +115,7 @@ async fn runs_a_rust_request_echo() {
 
 #[tokio::test]
 async fn rejects_a_wrong_signature() {
-    let (status, body) = call(router(None).await, request("greet", "{}", "nope")).await;
+    let (status, body) = call(router().await, request("greet", "{}", "nope")).await;
     assert_eq!(status, 200);
     assert_eq!(
         body,
@@ -129,7 +125,7 @@ async fn rejects_a_wrong_signature() {
 
 #[tokio::test]
 async fn answers_undefined() {
-    let router = router(None).await;
+    let router = router().await;
     let (_, body) = call(router.clone(), request("maybeName", r#"{"name":"Ada"}"#, SIGNATURE)).await;
     assert_eq!(body, json!({"result": r#""Ada""#}));
     let (_, body) = call(router, request("maybeName", "{}", SIGNATURE)).await;
@@ -144,7 +140,7 @@ async fn answers_json_like_express() {
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
-    let response = router(None).await.oneshot(request).await.unwrap();
+    let response = router().await.oneshot(request).await.unwrap();
     assert_eq!(response.headers()["content-type"], "application/json; charset=utf-8");
 }
 
@@ -158,7 +154,7 @@ async fn runs_its_own_layers() {
         }
         next.run(request).await
     });
-    let (router, _handle) = echoes().layer(guard).start_with(None).await.unwrap();
+    let (router, _handle) = echoes().layer(guard).start(None).await.unwrap();
     let body = serde_json::to_vec(&request("greet", r#"{"name":"Ada"}"#, SIGNATURE)).unwrap();
     let call = |forwarded: bool| {
         let mut request = axum::http::Request::post("/echoes-services").header("content-type", "application/json");
@@ -174,7 +170,7 @@ async fn runs_its_own_layers() {
 /// The JS receiver checks the signature before reading the rest of the body.
 #[tokio::test]
 async fn checks_the_signature_before_the_body() {
-    let router = router(None).await;
+    let router = router().await;
     let (status, body) = call(router.clone(), json!({"nothing": true})).await;
     assert_eq!((status, body["error"].as_str()), (200, Some("Echoes invalid signature")));
     let (status, body) = call(router.clone(), json!({"signature": SIGNATURE})).await;
@@ -187,7 +183,7 @@ async fn checks_the_signature_before_the_body() {
 
 #[tokio::test]
 async fn answers_user_and_validation_errors_like_js() {
-    let router = router(None).await;
+    let router = router().await;
     let (_, body) = call(router.clone(), request("findUser", r#"{"userId":"missing"}"#, SIGNATURE)).await;
     assert_eq!(
         body,
@@ -226,26 +222,8 @@ async fn answers_user_and_validation_errors_like_js() {
 }
 
 #[tokio::test]
-async fn forwards_other_methods_to_node() {
-    let node = StubNode::new();
-    let router = router(Some(node.clone())).await;
-    let original = request("jsMethod", "{}", "whatever node checks");
-    let (status, body) = call(router.clone(), original.clone()).await;
-    assert_eq!((status, body), (200, json!({"result": "\"from node\""})));
-
-    let (_, body) = call_raw(router, b"not json".to_vec()).await;
-    assert_eq!(body, json!({"result": "\"from node\""}));
-
-    let forwarded = node.forwarded.lock().unwrap().clone();
-    assert_eq!(forwarded.len(), 2);
-    assert_eq!(forwarded[0].0, "/echoes-services");
-    assert_eq!(serde_json::from_slice::<Value>(&forwarded[0].1).unwrap(), original);
-    assert_eq!(forwarded[1].1, b"not json");
-}
-
-#[tokio::test]
-async fn answers_unknown_methods_without_node() {
-    let router = router(None).await;
+async fn answers_unknown_methods() {
+    let router = router().await;
     let (_, body) = call(router.clone(), request("jsMethod", "{}", SIGNATURE)).await;
     assert_eq!(body["error"], "Echo named jsMethod not found in this service");
     let (status, _) = call_raw(router, b"not json".to_vec()).await;

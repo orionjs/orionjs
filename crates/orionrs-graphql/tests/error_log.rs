@@ -4,7 +4,7 @@
 //! on other threads.
 //!
 //! Resolver errors are logged with the resolver's name, like `@orion-js/graphql`, which log
-//! alarms look for.
+//! alarms look for. An alias in the query doesn't change it.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -56,7 +56,7 @@ async fn logs_the_resolver_like_orionjs() {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let schema = orionrs_graphql::schema(Query, EmptyMutation, EmptySubscription).finish();
-    let response = schema.execute("{ requestLoginCode user { roles } }").await;
+    let response = schema.execute("{ token: requestLoginCode account: user { list: roles } }").await;
     assert_eq!(response.errors.len(), 2);
 
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();

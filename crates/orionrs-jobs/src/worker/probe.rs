@@ -23,16 +23,11 @@ struct Probe {
 
 pub(super) async fn run(shared: Arc<Shared>) {
     let mut probe = Probe::default();
-    let mut changes = shared.changes.subscribe();
+    let names = shared.job_names();
+    if names.is_empty() {
+        return;
+    }
     while !shared.is_stopped() {
-        let names = shared.all_job_names();
-        if names.is_empty() {
-            // Node jobs may still come.
-            tokio::select! {
-                _ = changes.changed() => continue,
-                () = shared.stopped() => return,
-            }
-        }
         run_probe(&shared, &names, &mut probe).await;
         tokio::select! {
             () = tokio::time::sleep(PROBE_INTERVAL) => {}

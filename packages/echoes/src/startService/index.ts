@@ -1,7 +1,5 @@
-import {isRustHost} from '@orion-js/helpers'
 import config from '../config'
 import PulseManager from '../events/PulseManager'
-import {registerEchoesHostService} from '../host'
 import requestsHandler from '../requestsHandler'
 import {getEchoesLogger, getEchoesRuntime} from '../runtime'
 import {EchoesOptions} from '../types'
@@ -19,11 +17,6 @@ async function registerRequestsHandler(options: EchoesOptions) {
   await registerHandler(requestsHandler(options))
 }
 
-/**
- * Starts Echoes. When the app runs as a worker of the Orion v5 Rust host, the host consumes
- * the events and calls back into the app for the echoes it doesn't handle, so Pulse is only
- * used to publish here.
- */
 export default async function startService(options: EchoesOptions) {
   config.echoes = options.echoes
 
@@ -35,12 +28,10 @@ export default async function startService(options: EchoesOptions) {
   const pulse = options.events?.pulse
   if (pulse) {
     const manager = new PulseManager(pulse, options.echoes)
-    await manager.start({consume: !isRustHost('echoes')})
+    await manager.start()
     events = manager
     config.events = manager
   }
-
-  if (isRustHost('echoes')) registerEchoesHostService(options)
 }
 
 export async function stopService() {

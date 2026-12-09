@@ -1,5 +1,5 @@
 //! The dogs collections, read and written exactly like `JobsRepo` and `JobsHistoryRepo` in
-//! `@orion-js/dogs`, so Rust hosts and Node workers can share them.
+//! `@orion-js/dogs`, so Rust services and Node workers can share them.
 
 mod claim;
 mod events;

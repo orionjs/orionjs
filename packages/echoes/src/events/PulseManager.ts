@@ -65,18 +65,15 @@ export default class PulseManager {
     private readonly echoes: EchoesMap,
   ) {}
 
-  /**
-   * Connects to Pulse. With `consume: false` (Orion v5 worker mode, where the Rust host
-   * consumes the events) it only publishes.
-   */
-  async start({consume}: {consume: boolean}) {
+  /** Connects to Pulse and subscribes the event echoes. */
+  async start() {
     // Loaded lazily so services that only use requests never load the MongoDB driver.
     const {connect} = await import('@orion-js/pulse')
     const {subscription, ...connectOptions} = this.options
     this.pulse = connect(connectOptions)
     try {
       await this.pulse.awaitConnection()
-      if (consume) await this.subscribe(subscription)
+      await this.subscribe(subscription)
     } catch (error) {
       await this.close().catch(() => undefined)
       throw error
