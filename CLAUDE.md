@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Orionjs is a Node.js/TypeScript framework for building GraphQL server applications. It's a monorepo with 20 packages under `/packages/*` managed by Bun workspaces.
 
-Website: https://orionjs.com
+Website: https://orionrs.dev
 
 ## Common Commands
 
