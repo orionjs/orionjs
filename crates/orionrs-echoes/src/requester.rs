@@ -186,14 +186,14 @@ impl Requester {
     pub async fn request<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
     where
         P: EchoRequest + Serialize,
-        P::Response: DeserializeOwned,
+        P::Response: DeserializeOwned + 'static,
     {
         self.call(service, P::METHOD, params).await
     }
 
     /// Calls `method` on `service` without an [`EchoRequest`] type: `request({service, method,
     /// params})` in JS.
-    pub async fn call<T: DeserializeOwned>(
+    pub async fn call<T: DeserializeOwned + 'static>(
         &self,
         service: &str,
         method: &str,
@@ -397,6 +397,6 @@ fn remote_error(data: &Value) -> Error {
 
 /// Like params: an `undefined` answer, field or item is `Bson::Undefined` in a `Bson` or a
 /// `Document`, and `null` (`None`) in everything else.
-fn decode<T: DeserializeOwned>(value: Bson) -> Result<T, bson::de::Error> {
+fn decode<T: DeserializeOwned + 'static>(value: Bson) -> Result<T, bson::de::Error> {
     crate::js::from_js_bson(value)
 }

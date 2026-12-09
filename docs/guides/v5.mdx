@@ -929,7 +929,8 @@ including a `PermissionsError`, becomes an internal error
 error, a non-2xx status, a timeout) is `Echoes request network error calling users/getUser: ...`,
 as in JS. An `undefined` answer or field decodes like `undefined` params: `None` for an `Option`,
 `Bson::Undefined` in a `Bson` or a `Document`. To type a value you also keep raw (a `Bson` answer),
-decode it the same way with `orionrs::echoes::js::from_js_bson::<T>(value)`.
+decode it the same way with `orionrs::echoes::js::from_js_bson::<T>(value)`. Asking for a `Bson` or a
+`Document` returns the answer as it is, without copying it.
 
 ## Logs
 
