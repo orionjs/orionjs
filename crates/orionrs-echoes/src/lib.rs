@@ -53,6 +53,7 @@
 //! # Ok(()) }
 //! ```
 
+mod dns;
 mod echo;
 mod events;
 pub mod js;
