@@ -81,7 +81,7 @@ fn echoes() -> Echoes {
 }
 
 async fn router() -> axum::Router {
-    echoes().start(None).await.unwrap().0
+    echoes().start().await.unwrap().0
 }
 
 fn request(method: &str, serialized_params: &str, signature: &str) -> Value {
@@ -154,7 +154,7 @@ async fn runs_its_own_layers() {
         }
         next.run(request).await
     });
-    let (router, _handle) = echoes().layer(guard).start(None).await.unwrap();
+    let (router, _handle) = echoes().layer(guard).start().await.unwrap();
     let body = serde_json::to_vec(&request("greet", r#"{"name":"Ada"}"#, SIGNATURE)).unwrap();
     let call = |forwarded: bool| {
         let mut request = axum::http::Request::post("/echoes-services").header("content-type", "application/json");
@@ -228,4 +228,31 @@ async fn answers_unknown_methods() {
     assert_eq!(body["error"], "Echo named jsMethod not found in this service");
     let (status, _) = call_raw(router, b"not json".to_vec()).await;
     assert_eq!(status, 400);
+}
+
+/// An empty password signs with a public constant, so request echoes don't start without one,
+/// and a service without them doesn't answer echoes requests at all.
+#[tokio::test]
+async fn needs_a_password_for_request_echoes() {
+    let error = echoes().password("").start().await.unwrap_err();
+    assert!(error.message().starts_with("The echoes password is missing"), "{error:?}");
+
+    let (router, _handle) = Echoes::new().password("").start().await.unwrap();
+    let (status, _) = call(router, request("greet", "{}", &crate::requests::get_signature(""))).await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test]
+async fn answers_413_only_over_the_limit() {
+    use tower::ServiceExt;
+    let send = |body: axum::body::Body| async {
+        let request = axum::http::Request::post("/echoes-services").body(body).unwrap();
+        router().await.oneshot(request).await.unwrap().status().as_u16()
+    };
+    let failing = futures_util::stream::iter([
+        Ok(axum::body::Bytes::from_static(b"{\"signature\":")),
+        Err(std::io::Error::other("connection reset")),
+    ]);
+    assert_eq!(send(axum::body::Body::from_stream(failing)).await, 400);
+    assert_eq!(send(axum::body::Body::from(vec![b' '; 10 * 1024 * 1024 + 1])).await, 413);
 }

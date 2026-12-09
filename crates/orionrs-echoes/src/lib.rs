@@ -43,7 +43,7 @@
 //!         Ok(User { name: format!("User {}", params.user_id) })
 //!     });
 //! let publisher = echoes.publisher();
-//! let (router, handle) = echoes.start(None).await?;
+//! let (router, handle) = echoes.start().await?;
 //! publisher.publish(&UserCreated { user_id: "1".into() }).await?;
 //! // serve `router` ... then:
 //! handle.stop().await;
@@ -59,7 +59,6 @@ mod requester;
 mod requests;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -149,7 +148,8 @@ impl Echoes {
     }
 
     /// The shared secret of echoes requests, received and sent. Defaults to `echoes_password` /
-    /// `ECHOES_PASSWORD` from the process or the Orionjs env file.
+    /// `ECHOES_PASSWORD` from the process or the Orionjs env file. Without one, request echoes
+    /// don't start and the requester doesn't call.
     pub fn password(self, password: impl Into<String>) -> Self {
         self.requester.set_password(password.into());
         self
@@ -239,15 +239,20 @@ impl Echoes {
     }
 
     /// Connects Pulse and starts consuming its event echoes. The router answers its request
-    /// echoes at the handler path. Pass `None`: the argument was the Orionjs (Node) worker,
-    /// which is gone, and it goes away in 6.0.
-    pub async fn start(self, _node: Option<Infallible>) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
-        let signature = self.requester.signature();
-        let state = requests::RequestsState { echoes: self.requests, signature };
-        let mut router = requests::router(&self.handler_path, Arc::new(state));
-        for layer in self.layers {
-            router = layer(router);
-        }
+    /// echoes at the handler path, and is empty without request echoes. Request echoes need a
+    /// password ([`Echoes::password`]).
+    pub async fn start(self) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
+        let router = if self.requests.is_empty() {
+            axum::Router::new()
+        } else {
+            let signature = self.requester.signature()?;
+            let state = requests::RequestsState { echoes: self.requests, signature };
+            let mut router = requests::router(&self.handler_path, Arc::new(state));
+            for layer in self.layers {
+                router = layer(router);
+            }
+            router
+        };
 
         let pulse = match self.pulse {
             Some(options) => Some(Pulse::connect(options).await.internal()?),

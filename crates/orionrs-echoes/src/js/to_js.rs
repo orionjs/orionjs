@@ -2,9 +2,11 @@
 //! the `Bson` tree [`super::serialize`] reads: a large answer is held once, as text, instead of
 //! as a tree many times its size.
 //!
-//! It writes what `serialize(&bson::to_bson(value))` writes: it presents itself as human
-//! readable like `bson`'s serializer, and the values BSON writes as Extended JSON (dates,
-//! ObjectIds, `Bson::Undefined`, the `bson` types inside a `Bson`) go through `bson` itself.
+//! It writes what `serialize(&to_bson_with_dates(value))` writes, which is `bson::to_bson(value)` but
+//! for `orionrs_mongo::date`: it presents itself as human readable like `bson`'s serializer (a
+//! `uuid::Uuid` is a string), the values BSON writes as Extended JSON (dates, ObjectIds,
+//! `Bson::Undefined`, the `bson` types inside a `Bson`) go through `bson` itself, and the ISO
+//! string of an `orionrs_mongo::date` is a `new Date(...)`.
 
 use std::fmt::Display;
 
@@ -12,6 +14,7 @@ use orionrs_pulse::bson::{self, Bson, Document};
 use serde::ser::{self, Serialize};
 
 use super::serialize::{JsonEscaped, Out, format_number, write_string, write_value};
+use orionrs_mongo::date::{NEWTYPE as DATE_NEWTYPE, newtype_date, to_bson_with_dates as to_js_bson};
 
 /// Why a value can't be written: what `bson::to_bson` would refuse.
 #[derive(Debug)]
@@ -37,7 +40,7 @@ impl From<bson::ser::Error> for ToJsError {
     }
 }
 
-/// `serialize(&bson::to_bson(value)?)`, without the `Bson` tree.
+/// `serialize(&to_js_bson(value)?)`, without the `Bson` tree.
 pub fn to_js_string<T: Serialize + ?Sized>(value: &T) -> Result<String, ToJsError> {
     let mut output = String::new();
     value.serialize(JsSerializer { output: &mut output })?;
@@ -174,6 +177,10 @@ impl<'a, W: Out> ser::Serializer for JsSerializer<'a, W> {
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(self, name: &'static str, value: &T) -> Result<(), ToJsError> {
+        // An `orionrs_mongo::date`, whose ISO string is a JS `Date`.
+        if name == DATE_NEWTYPE {
+            return write_bson(self.output, newtype_date(value));
+        }
         // A `bson::Uuid`, which `bson`'s serializer turns from its string into a Binary. Its
         // other newtypes are special only when it isn't human readable.
         if name == "$__bson_private_uuid" {
@@ -359,7 +366,7 @@ impl<'a, W: Out> Object<'a, W> {
     fn value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), ToJsError> {
         match &mut self.state {
             ObjectState::Bson { document, key } => {
-                document.insert(key.take().unwrap_or_default(), bson::to_bson(value)?);
+                document.insert(key.take().unwrap_or_default(), to_js_bson(value)?);
                 Ok(())
             }
             _ => value.serialize(JsSerializer { output: &mut *self.output }),

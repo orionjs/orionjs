@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use orionrs_core::{Error, ResultExt};
-use orionrs_pulse::bson::{self, doc};
+use orionrs_pulse::bson::doc;
 use orionrs_pulse::{PublishedEvent, Pulse};
 use serde::Serialize;
 
@@ -34,7 +34,8 @@ impl Publisher {
             .pulse
             .get()
             .ok_or_else(|| Error::internal("You must start echoes (with Pulse) to publish events"))?;
-        let params = bson::to_bson(&params).map_err(|error| Error::internal(error.to_string()))?;
+        // As JS publishes them: a `uuid::Uuid` is a string and an `orionrs_mongo::date` a date.
+        let params = orionrs_mongo::date::to_bson_with_dates(&params).map_err(|error| Error::internal(error.to_string()))?;
         pulse.publish(topic, doc! {"params": params}).await.internal()
     }
 }

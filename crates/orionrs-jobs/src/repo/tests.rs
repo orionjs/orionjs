@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use orionrs_mongo::bson::{Bson, DateTime, Document, doc};
+use orionrs_mongo::mongodb::IndexModel;
+use orionrs_mongo::mongodb::options::IndexOptions;
 
-use super::{AcquisitionHint, JobsRepo, RECORDS_COLLECTION};
+use super::{AcquisitionHint, EventRecord, JobsRepo, RECORDS_COLLECTION};
 use crate::definition::add;
 use crate::test_support::{find_one, test_db};
 
@@ -252,5 +254,111 @@ async fn probes_a_database_without_the_partition_indexes() {
         let time = repo.acquisition_execution_time(&names(&["job"]), hint, 0).await.unwrap();
         assert!(time >= 0.0);
     }
+    db.drop().await.unwrap();
+}
+
+fn keyed_event(unique_identifier: &str) -> EventRecord {
+    EventRecord {
+        name: "job".into(),
+        params: Bson::Null,
+        next_run_at: DateTime::now(),
+        priority: 100,
+        unique_identifier: Some(unique_identifier.into()),
+        partition: 0,
+    }
+}
+
+/// A failure creating the unique index isn't remembered: the next keyed write creates it.
+#[tokio::test]
+async fn keyed_writes_retry_the_unique_index_until_it_exists() {
+    let db = test_db("unique_index_retry").await;
+    let repo = JobsRepo::new(db.clone());
+    // MongoDB can't index a view, so creating every index fails.
+    db.create_collection(RECORDS_COLLECTION).view_on("missing".to_string()).pipeline(vec![]).await.unwrap();
+    assert!(repo.insert_event(keyed_event("a")).await.is_err());
+    let counts = repo.insert_events(vec![keyed_event("b")]).await;
+    assert_eq!(counts.errors.len(), 1);
+
+    db.collection::<Document>(RECORDS_COLLECTION).drop().await.unwrap();
+    assert!(repo.insert_event(keyed_event("a")).await.unwrap());
+    let index_names = db.collection::<Document>(RECORDS_COLLECTION).list_index_names().await.unwrap();
+    assert!(index_names.iter().any(|name| name == "uniqueIdentifier_1"));
+    assert!(!repo.insert_event(keyed_event("a")).await.unwrap());
+    db.drop().await.unwrap();
+}
+
+/// An index on uniqueIdentifier with other options (like one an older version created) is kept.
+#[tokio::test]
+async fn keyed_writes_tolerate_a_conflicting_unique_index() {
+    let db = test_db("unique_index_conflict").await;
+    let model = IndexModel::builder()
+        .keys(doc! {"uniqueIdentifier": 1})
+        .options(IndexOptions::builder().name("uniqueIdentifier_1".to_string()).build())
+        .build();
+    db.collection::<Document>(RECORDS_COLLECTION).create_index(model).await.unwrap();
+    let repo = JobsRepo::new(db.clone());
+
+    assert!(repo.insert_event(keyed_event("a")).await.unwrap());
+    assert!(repo.unique_identifier_index.initialized());
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn advances_only_pending_events_to_an_earlier_date() {
+    let (repo, db) = setup("advance_pending", true).await;
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    let now = DateTime::now();
+    let later = add(now, Duration::from_secs(3600));
+    let keyed = |id: &str| with(js_event("job", 100, later, 0), "uniqueIdentifier", id);
+    let expired = DateTime::from_millis(now.timestamp_millis() - 1000);
+    records
+        .insert_many([
+            keyed("pending"),
+            with(keyed("locked"), "lockedUntil", add(now, LOCK)),
+            with(keyed("expired"), "lockedUntil", expired),
+            with(keyed("exhausted"), "status", "maxTriesReached"),
+            with(js_event("other", 100, later, 0), "uniqueIdentifier", "other"),
+        ])
+        .await
+        .unwrap();
+
+    assert!(repo.advance_pending("job", "pending", now).await.unwrap());
+    assert!(!repo.advance_pending("job", "pending", later).await.unwrap(), "only moves earlier");
+    assert!(!repo.advance_pending("job", "locked", now).await.unwrap());
+    assert!(repo.advance_pending("job", "expired", now).await.unwrap());
+    assert!(!repo.advance_pending("job", "exhausted", now).await.unwrap());
+    assert!(!repo.advance_pending("job", "other", now).await.unwrap(), "scoped to the job name");
+    assert!(!repo.advance_pending("job", "missing", now).await.unwrap());
+    let expected = [("pending", now), ("locked", later), ("exhausted", later), ("other", later)];
+    for (id, next_run_at) in expected {
+        let stored = find_one(&db, doc! {"uniqueIdentifier": id}).await.unwrap();
+        assert_eq!(*stored.get_datetime("nextRunAt").unwrap(), next_run_at, "{id}");
+    }
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn removes_only_exhausted_events() {
+    let (repo, db) = setup("remove_exhausted", true).await;
+    let records = db.collection::<Document>(RECORDS_COLLECTION);
+    let keyed = |name: &str, id: &str| {
+        with(js_event(name, 100, DateTime::now(), 0), "uniqueIdentifier", id)
+    };
+    records
+        .insert_many([
+            keyed("job", "pending"),
+            with(keyed("job", "exhausted"), "status", "maxTriesReached"),
+            with(keyed("other", "other"), "status", "maxTriesReached"),
+        ])
+        .await
+        .unwrap();
+
+    assert!(!repo.remove_exhausted("job", "pending").await.unwrap());
+    assert!(!repo.remove_exhausted("job", "other").await.unwrap(), "scoped to the job name");
+    assert!(repo.remove_exhausted("job", "exhausted").await.unwrap());
+    assert!(!repo.remove_exhausted("job", "exhausted").await.unwrap());
+    assert!(find_one(&db, doc! {"uniqueIdentifier": "exhausted"}).await.is_none());
+    assert!(find_one(&db, doc! {"uniqueIdentifier": "pending"}).await.is_some());
+    assert!(find_one(&db, doc! {"uniqueIdentifier": "other"}).await.is_some());
     db.drop().await.unwrap();
 }

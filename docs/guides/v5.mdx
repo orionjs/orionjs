@@ -17,7 +17,7 @@ Node services run side by side, and a service moved to Rust keeps its clients an
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.2.0`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.3.0`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -746,6 +746,31 @@ RecurrentJob::every("watchSocket", Duration::from_secs(60), |context| async move
 })
 ```
 
+To have the lock renewed for you, add `.renew_lock()` to the job: while the handler runs, the lock
+is extended every third of its lock time, so a job longer than `lock_time` isn't claimed again by
+another worker. A renewal that fails (MongoDB unreachable) is retried on the next one. Once the lock
+is lost, because another execution took it or it expired without a successful renewal, the handler
+is cancelled (its future is dropped at its next `.await`):
+
+```rust
+EventJob::new(|params: ImportFile, _context| async move { import(params).await })
+    .lock_time(Duration::from_secs(60))
+    .renew_lock()
+```
+
+To change an event that is already queued, use the scheduler instead of writing to
+`orionjs.jobs_dogs_records`, which races the workers. Both are a single atomic write scoped to the
+job and its `unique_identifier`, and return whether they changed something:
+
+```rust
+// Run it now if it's waiting for later. Pending means not running and not `maxTriesReached`, and
+// the date only moves earlier.
+scheduler.advance_pending::<SendEmail>("welcome-1", DateTime::now()).await?;
+
+// Delete it if it ran out of tries, so the same identifier can be scheduled again.
+scheduler.remove_exhausted::<SendEmail>("welcome-1").await?;
+```
+
 Call `App::jobs(...)` once per pool to keep long jobs from taking the workers of the others, like
 several `startWorkers` in dogs: each `Jobs` has its own `JobsConfig` and claims only its own jobs. `orionrs::jobs::RECORDS_COLLECTION` and
 `HISTORY_COLLECTION` name the collections, for tools that read them.
@@ -872,7 +897,9 @@ requests from outside the private network.
 
 The requests password is read from `echoes_password` / `ECHOES_PASSWORD` (or set explicitly with
 `.password(...)`), and the handler path defaults to `/echoes-services` (override with
-`.handler_path(...)`). For batch consumers matching `createEchoBatchEvent` in JS, use
+`.handler_path(...)`). Without a password, echoes with request echoes don't start and the requester
+doesn't call: an empty key would make the signature a public constant. A service with only event
+echoes doesn't answer `/echoes-services`. For batch consumers matching `createEchoBatchEvent` in JS, use
 `.batch_event(batch_size, EventOptions::default(), handler)`.
 
 To call the request echoes of other services (`request()` in JS), list their URLs with
@@ -913,6 +940,26 @@ let count: u64 = requester
     .timeout(Duration::from_secs(5))
     .call("users", "countUsers", serde_json::json!({"active": true}))
     .await?;
+```
+
+A request type can also carry its service, retries and timeout, like a JS wrapper of
+`request({service, method, params, retries, timeout})`, so every caller makes the same call.
+`requester.send(&params)` sends it to its `SERVICE`; `RETRIES` and `TIMEOUT` also apply to
+`request(service, &params)`, unless the requester set its own with `.retries(...)` or
+`.timeout(...)`:
+
+```rust
+impl EchoRequest for GetUser {
+    const METHOD: &'static str = "getUser";
+    type Response = User;
+    const SERVICE: Option<&'static str> = Some("users");
+    const RETRIES: Option<u32> = Some(3);
+    const TIMEOUT: Option<Duration> = Some(Duration::from_secs(10));
+}
+
+let user = requester.send(&GetUser { user_id: id }).await?;
+// A path that can't wait:
+let user = requester.clone().retries(0).send(&GetUser { user_id: id }).await?;
 ```
 
 The requester uses the password and services of its `Echoes`, also the ones set after taking it,

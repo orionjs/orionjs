@@ -167,7 +167,7 @@ mod tests {
             .migration("third", migration("third"))
             .run_every(Duration::from_millis(50));
         let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
-        let handle = Jobs::new(db.clone()).with_config(config).job(migrations).start(None);
+        let handle = Jobs::new(db.clone()).with_config(config).job(migrations).start();
         wait_until(async || ledger.count_documents(doc! {}).await.unwrap() == 4).await;
         handle.stop().await;
 

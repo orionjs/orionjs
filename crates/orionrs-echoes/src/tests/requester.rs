@@ -95,7 +95,7 @@ struct Server {
 /// `/capture` (records the body and answers `undefined`).
 async fn serve() -> (SocketAddr, Arc<Server>) {
     let server = Arc::new(Server::default());
-    let (echoes, _) = receiver().start(None).await.unwrap();
+    let (echoes, _) = receiver().start().await.unwrap();
     let flaky = server.clone();
     let captured = server.clone();
     let router = echoes
@@ -134,7 +134,7 @@ async fn requester(address: SocketAddr, password: &str) -> Requester {
         .service("users", format!("http://{address}/echoes-services"))
         .service("flaky", format!("http://{address}/flaky"));
     let requester = echoes.requester();
-    let _handle = echoes.start(None).await.unwrap();
+    let _handle = echoes.start().await.unwrap();
     requester
 }
 
@@ -284,6 +284,61 @@ async fn times_out() {
     let error = requester.request("users", &Slow {}).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request network error calling users/slow: Echoes request timed out after 100ms");
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn refuses_to_call_without_a_password() {
+    let (address, server) = serve().await;
+    let requester = requester(address, "").await;
+    let url = format!("http://{address}/capture");
+    let error = requester.call::<Value>(&url, "greet", json!({})).await.unwrap_err();
+    assert!(internal_message(error).starts_with("The echoes password is missing"));
+    assert!(server.captured.lock().unwrap().is_empty());
+}
+
+#[derive(Serialize)]
+struct SlowUsers {}
+
+impl EchoRequest for SlowUsers {
+    const METHOD: &'static str = "slow";
+    type Response = bool;
+    const SERVICE: Option<&'static str> = Some("users");
+    const TIMEOUT: Option<Duration> = Some(Duration::from_millis(100));
+}
+
+#[derive(Serialize)]
+struct FlakyPing {}
+
+impl EchoRequest for FlakyPing {
+    const METHOD: &'static str = "ping";
+    type Response = String;
+    const SERVICE: Option<&'static str> = Some("flaky");
+    const RETRIES: Option<u32> = Some(1);
+}
+
+/// `send` calls `EchoRequest::SERVICE`; the request's retries and timeout apply unless the
+/// requester set its own.
+#[tokio::test]
+async fn sends_with_the_options_of_the_request() {
+    let (address, server) = serve().await;
+    let requester = requester(address, "test-secret").await;
+    let timed_out = |millis: u32| format!("Echoes request network error calling users/slow: Echoes request timed out after {millis}ms");
+    let error = requester.send(&SlowUsers {}).await.unwrap_err();
+    assert_eq!(internal_message(error), timed_out(100));
+    let error = requester.request("users", &SlowUsers {}).await.unwrap_err();
+    assert_eq!(internal_message(error), timed_out(100));
+    let error = requester.clone().timeout(Duration::from_millis(50)).send(&SlowUsers {}).await.unwrap_err();
+    assert_eq!(internal_message(error), timed_out(50));
+
+    assert_eq!(requester.send(&FlakyPing {}).await.unwrap(), "ok");
+    assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
+    server.attempts.store(0, Ordering::SeqCst);
+    let error = requester.clone().retries(0).send(&FlakyPing {}).await.unwrap_err();
+    assert!(internal_message(error).ends_with("Request failed with status code 503"));
+
+    let at = DateTime::from_millis(0);
+    let error = requester.send(&Greet { name: "Ada".to_string(), at }).await.unwrap_err();
+    assert_eq!(internal_message(error), "Echo request greet has no service (EchoRequest::SERVICE)");
 }
 
 #[tokio::test]

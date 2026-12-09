@@ -148,7 +148,11 @@ impl Inner {
             let local = self.state().locals.get(&claimed.topic).cloned();
             let attempt = claimed.attempt_context();
             match (local, attempt) {
-                (Some(local), Some(attempt)) if !local.is_unsubscribed() => {
+                // A handler of the topic may have failed to start while this claim was on its
+                // way: the topic is paused again, so the delivery waits.
+                (Some(local), Some(attempt))
+                    if !local.is_unsubscribed() && local.paused_until.load(Ordering::SeqCst) <= now_ms() =>
+                {
                     local.running.fetch_add(1, Ordering::SeqCst);
                     executions.push(ClaimedExecution { local, delivery: claimed, attempt, events: None });
                 }

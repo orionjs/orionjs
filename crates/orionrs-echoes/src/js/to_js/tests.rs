@@ -1,4 +1,5 @@
-//! The text is what `serialize(&bson::to_bson(value))` writes, for every kind of value.
+//! The text is what `serialize(&to_js_bson(value))` writes, for every kind of value, and
+//! `to_js_bson` is `bson::to_bson` but for the dates of `orionrs_mongo::date`.
 
 use std::collections::BTreeMap;
 
@@ -8,21 +9,37 @@ use orionrs_pulse::bson::{self, Binary, Bson, DateTime, Decimal128, RawDocumentB
 use serde::Serialize;
 
 use super::to_js_string;
+use orionrs_mongo::date::to_bson_with_dates as to_js_bson;
+
 use crate::js::serialize;
 
-/// Like `orionrs_mongo::date`: an ISO string for a human readable serializer.
+/// Like `orionrs_mongo::date`: an ISO string in its newtype for a human readable serializer.
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's serialize_with passes a reference")]
 fn iso_when_human_readable<S: serde::Serializer>(date: &DateTime, serializer: S) -> Result<S::Ok, S::Error> {
     if serializer.is_human_readable() {
-        return serializer.serialize_str(&crate::js::to_iso_string(date.timestamp_millis()));
+        let iso = crate::js::to_iso_string(date.timestamp_millis());
+        return serializer.serialize_newtype_struct("$__orionrs_date", &iso);
     }
     date.serialize(serializer)
 }
 
+/// The text is `serialize` of the `Bson`, which it returns.
+#[track_caller]
+fn assert_writes<T: Serialize>(value: &T) -> Bson {
+    let bson = to_js_bson(value).unwrap();
+    assert_eq!(to_js_string(value).unwrap(), serialize(&bson));
+    bson
+}
+
+/// Equal, with `NaN` equal to itself.
+#[track_caller]
+fn assert_same_bson(actual: &Bson, expected: &Bson) {
+    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+}
+
 #[track_caller]
 fn assert_same<T: Serialize>(value: &T) {
-    let expected = serialize(&bson::to_bson(value).unwrap());
-    assert_eq!(to_js_string(value).unwrap(), expected);
+    assert_same_bson(&assert_writes(value), &bson::to_bson(value).unwrap());
 }
 
 #[derive(Serialize)]
@@ -103,7 +120,10 @@ fn writes_what_serialize_of_to_bson_writes() {
         unit: (),
         nothing: None,
     };
-    assert_same(&website);
+    let mut expected = bson::to_bson(&website).unwrap();
+    assert_eq!(expected.as_document().unwrap().get_str("updatedAt"), Ok("2026-08-04T12:00:00.123Z"));
+    expected.as_document_mut().unwrap().insert("updatedAt", date);
+    assert_same_bson(&assert_writes(&website), &expected);
     assert_same(&vec![Some(1.0), None, Some(-0.0)]);
     assert_same(&Wrapper("w".into()));
     assert_same(&[Event::Named("n".into()), Event::Point(1, 2)]);
@@ -117,6 +137,35 @@ fn writes_what_serialize_of_to_bson_writes() {
     assert_same(&raw);
 }
 
+#[derive(Serialize)]
+struct Dated(#[serde(serialize_with = "iso_when_human_readable")] DateTime);
+
+#[derive(Serialize)]
+enum Change {
+    At(Dated),
+    Set {
+        #[serde(rename = "$set")]
+        set: BTreeMap<String, Dated>,
+    },
+}
+
+/// The ISO string of an `orionrs_mongo::date` is a date wherever it is; JSON keeps the string.
+#[test]
+fn writes_mongo_dates_as_dates() {
+    let date = DateTime::from_millis(1_785_844_800_123);
+    let dated = || Dated(date);
+    assert_eq!(assert_writes(&dated()), Bson::DateTime(date));
+    assert_eq!(to_js_string(&dated()).unwrap(), r#"new Date("2026-08-04T12:00:00.123Z")"#);
+    assert_eq!(serde_json::to_string(&dated()).unwrap(), r#""2026-08-04T12:00:00.123Z""#);
+    assert_eq!(assert_writes(&vec![Some(dated()), None]), Bson::Array(vec![Bson::DateTime(date), Bson::Null]));
+    assert_eq!(assert_writes(&Change::At(dated())), Bson::Document(doc! {"At": date}));
+    // A document `bson` reads as Extended JSON, written from its `Bson`.
+    let set = Change::Set { set: BTreeMap::from([("startsAt".into(), dated())]) };
+    assert_eq!(assert_writes(&set), Bson::Document(doc! {"Set": {"$set": {"startsAt": date}}}));
+    let map = BTreeMap::from([("$date".to_string(), dated())]);
+    assert_eq!(assert_writes(&map), Bson::Document(doc! {"$date": date}));
+}
+
 #[test]
 fn refuses_what_to_bson_refuses() {
     assert!(bson::to_bson(&u64::MAX).is_err());
@@ -124,4 +173,6 @@ fn refuses_what_to_bson_refuses() {
     let map = BTreeMap::from([(1, "a")]);
     assert!(bson::to_bson(&map).is_err());
     assert!(to_js_string(&map).is_err());
+    assert!(to_js_bson(&map).is_err());
+    assert!(to_js_bson(&u64::MAX).is_err());
 }

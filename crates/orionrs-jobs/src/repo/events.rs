@@ -71,8 +71,11 @@ impl JobsRepo {
 
     /// `false` if an event with the same `uniqueIdentifier` already exists.
     pub(crate) async fn insert_event(&self, record: EventRecord) -> Result<bool> {
-        // The unique index on uniqueIdentifier must exist before the first insert.
         self.ensure_indexes().await;
+        // Skipping duplicates relies on the unique index on uniqueIdentifier.
+        if record.unique_identifier.is_some() {
+            self.ensure_unique_identifier_index().await?;
+        }
         let name = record.name.clone();
         let unique_identifier = record.unique_identifier.clone();
         match self.records.insert_one(record.into_document()).await {
@@ -94,11 +97,19 @@ impl JobsRepo {
         self.ensure_indexes().await;
         let mut counts = InsertCounts::default();
         let mut inserts = Vec::new();
+        let mut index_error = None;
+        if records.iter().any(|record| record.unique_identifier.is_some()) {
+            index_error = self.ensure_unique_identifier_index().await.err().map(|error| error.to_string());
+        }
         for (index, record) in records.into_iter().enumerate() {
             let Some(unique_identifier) = record.unique_identifier.clone() else {
                 inserts.push((index, record.into_document()));
                 continue;
             };
+            if let Some(error) = &index_error {
+                counts.errors.push((index, error.clone()));
+                continue;
+            }
             let upsert = self
                 .records
                 .update_one(
@@ -135,6 +146,39 @@ impl JobsRepo {
             },
         }
         counts
+    }
+
+    /// Moves an event that is waiting (not locked and not `maxTriesReached`) to `at`, only if
+    /// that is earlier than its `nextRunAt`. The filter is the whole check, so it can't race a
+    /// claim. The not-locked condition is the one of `acquisition_selector`.
+    pub(crate) async fn advance_pending(
+        &self,
+        name: &str,
+        unique_identifier: &str,
+        at: DateTime,
+    ) -> Result<bool> {
+        let filter = doc! {
+            "jobName": name,
+            "uniqueIdentifier": unique_identifier,
+            "type": "event",
+            "status": {"$ne": "maxTriesReached"},
+            "nextRunAt": {"$gt": at},
+            "$or": [{"lockedUntil": {"$exists": false}}, {"lockedUntil": {"$lte": DateTime::now()}}],
+        };
+        let result = self.records.update_one(filter, doc! {"$set": {"nextRunAt": at}}).await.internal()?;
+        Ok(result.matched_count > 0)
+    }
+
+    /// Deletes an event that reached its max tries, so its `uniqueIdentifier` can be scheduled
+    /// again.
+    pub(crate) async fn remove_exhausted(&self, name: &str, unique_identifier: &str) -> Result<bool> {
+        let filter = doc! {
+            "jobName": name,
+            "uniqueIdentifier": unique_identifier,
+            "type": "event",
+            "status": "maxTriesReached",
+        };
+        Ok(self.records.delete_one(filter).await.internal()?.deleted_count > 0)
     }
 }
 

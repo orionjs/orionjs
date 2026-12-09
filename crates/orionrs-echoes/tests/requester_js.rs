@@ -41,7 +41,7 @@ fn internal_message(error: Error) -> String {
 async fn requester(port: &str, password: &str) -> Requester {
     let echoes = Echoes::new().password(password).service("app", format!("http://127.0.0.1:{port}/echoes-services"));
     let requester = echoes.requester();
-    let _handle = echoes.start(None).await.unwrap();
+    let _handle = echoes.start().await.unwrap();
     requester
 }
 

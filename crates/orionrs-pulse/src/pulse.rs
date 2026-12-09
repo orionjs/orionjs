@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
-use mongodb::bson::{self, Bson, DateTime, Document, doc};
+use mongodb::bson::{Bson, DateTime, Document, doc};
 use mongodb::options::{ClientOptions, ReturnDocument, Tls};
 use mongodb::{Client, Database};
 use serde::Serialize;
@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use crate::documents::{ResolvedLocal, new_id, options_from_document};
 use crate::error::{HandlerError, PulseError, Result, configuration};
-use crate::event::{PublishedEvent, ReceivedEvent, SubscriptionInfo};
+use crate::event::{PublishedEvent, ReceivedEvent, SubscriptionInfo, data_to_bson};
 use crate::indexes::{Collections, create_collections_and_indexes};
 use crate::options::{ConnectOptions, ResolvedConnectOptions, Source, SubscribeOptions};
 pub(crate) use crate::state::{
@@ -26,6 +26,8 @@ pub(crate) use crate::state::{
 pub(crate) struct Inner {
     pub options: ResolvedConnectOptions,
     pub client: Client,
+    /// Pulse made the client from a URL: closing shuts it down.
+    owns_client: bool,
     pub database: Database,
     pub collections: Collections,
     pub coordinator_id: String,
@@ -86,6 +88,9 @@ impl Inner {
                 break;
             }
             drained.await;
+        }
+        if self.owns_client {
+            self.client.clone().shutdown().await;
         }
     }
 
@@ -163,11 +168,13 @@ impl Pulse {
     /// Connects, creates the collections and indexes, and starts the coordinator.
     pub async fn connect(options: ConnectOptions) -> Result<Self> {
         let resolved = options.resolve()?;
+        let owns_client = matches!(options.source, Source::Url { .. });
         let (client, database) = open(options.source).await?;
         let collections = create_collections_and_indexes(&database, &resolved.collection_prefix).await?;
         let inner = Arc::new(Inner {
             options: resolved,
             client,
+            owns_client,
             database,
             collections,
             coordinator_id: new_id(),
@@ -214,7 +221,7 @@ impl Pulse {
             .event_retention_ms
             .map(|retention| DateTime::from_millis(created_at.timestamp_millis() + retention));
         let id = new_id();
-        let data = bson::to_bson(&data)?;
+        let data = data_to_bson(&data)?;
         let mut candidate = doc! {
             "_id": &id,
             "topic": topic,
@@ -356,7 +363,9 @@ impl Pulse {
     }
 
     /// Stops discovering and claiming, releases the discovery leases and waits for the running
-    /// handlers. Called from inside a handler it starts closing and returns right away.
+    /// handlers. Called from inside a handler it starts closing and returns right away. A client
+    /// Pulse made from a URL ([`ConnectOptions::from_url`]) is shut down too; the client of a
+    /// database the service passed ([`ConnectOptions::new`]) is left open.
     pub async fn close(&self) {
         if IN_HANDLER.try_with(|()| ()).is_ok() {
             let inner = self.inner.clone();

@@ -69,6 +69,7 @@
 
 mod bigint;
 mod date;
+mod documents;
 mod errors;
 mod extension;
 mod input;

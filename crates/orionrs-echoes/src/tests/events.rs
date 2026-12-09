@@ -97,7 +97,7 @@ async fn consumes_its_event_echoes() {
             async { Ok(()) }
         });
     let publisher = echoes.publisher();
-    let (_, handle) = echoes.start(None).await.unwrap();
+    let (_, handle) = echoes.start().await.unwrap();
     let pulse = handle_pulse(&handle).clone();
     assert!(wait_for(|| pulse.subscriptions().len() == 2).await);
 
@@ -124,14 +124,54 @@ async fn consumes_its_event_echoes() {
     drop_database(database).await;
 }
 
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OrderShipped {
+    #[serde(with = "orionrs_mongo::date")]
+    shipped_at: orionrs_pulse::bson::DateTime,
+    at: orionrs_pulse::bson::DateTime,
+    id: uuid::Uuid,
+}
+
+impl EchoEvent for OrderShipped {
+    const TOPIC: &'static str = "order.shipped";
+}
+
+/// Params are stored as JS publishes them: both dates are dates (a JS `Date`) and a `Uuid` is
+/// a string.
+#[tokio::test]
+async fn publishes_dates_as_dates() {
+    let database = test_database("dates").await;
+    let received: Arc<Mutex<Vec<OrderShipped>>> = Arc::default();
+    let sink = received.clone();
+    let echoes = Echoes::new().pulse(pulse(&database)).subscription_defaults(earliest()).event(move |shipped: OrderShipped, _| {
+        sink.lock().unwrap().push(shipped);
+        async { Ok(()) }
+    });
+    let publisher = echoes.publisher();
+    let (_, handle) = echoes.start().await.unwrap();
+    let at = orionrs_pulse::bson::DateTime::from_millis(1_785_844_800_123);
+    let id = uuid::Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap();
+    let shipped = OrderShipped { shipped_at: at, at, id };
+    publisher.publish(&shipped).await.unwrap();
+
+    assert!(wait_for(|| received.lock().unwrap().len() == 1).await);
+    assert_eq!(received.lock().unwrap()[0], shipped);
+    let event = database.collection::<Document>("orionjs.pulse.events").find_one(doc! {}).await.unwrap().unwrap();
+    let expected = doc! {"shippedAt": at, "at": at, "id": "00112233-4455-6677-8899-aabbccddeeff"};
+    assert_eq!(event.get_document("data").unwrap(), &doc! {"params": expected});
+    handle.stop().await;
+    drop_database(database).await;
+}
+
 #[tokio::test]
 async fn requires_pulse_for_events_and_publishing() {
     let echoes = Echoes::new().event(|_: Ping, _| async { Ok(()) });
-    assert!(echoes.start(None).await.is_err());
+    assert!(echoes.start().await.is_err());
 
     let echoes = Echoes::new();
     let publisher = echoes.publisher();
-    let (_, handle) = echoes.start(None).await.unwrap();
+    let (_, handle) = echoes.start().await.unwrap();
     assert!(publisher.publish(&Ping {}).await.is_err());
     handle.stop().await;
 }

@@ -174,6 +174,8 @@ impl<'de> Deserializer<'de> for JsValue<'_> {
         }
     }
 
+    /// Human readable like the text JS writes: a `uuid::Uuid` reads its string. An
+    /// `orionrs_mongo::date` reads a JS `Date` (or an ISO string) in either mode.
     fn is_human_readable(&self) -> bool {
         bson::Deserializer::new(Bson::Null).is_human_readable()
     }

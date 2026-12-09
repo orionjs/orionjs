@@ -7,6 +7,7 @@ use std::time::Duration;
 use orionrs_core::{Error, Result};
 use orionrs_mongo::bson::{Bson, DateTime};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::context::JobContext;
 use crate::definition::{JobDefinition, Kind, OnError, add};
@@ -53,6 +54,8 @@ pub(crate) async fn execute(
     }
 
     let lock_time = job.lock_time.unwrap_or(record.lock_time);
+    // Taken before the write, so the execution's deadline is never after the stored lock.
+    let deadline = Instant::now() + lock_time;
     if lock_time != record.lock_time {
         match shared.repo.update_lock_time(&record.job_id, &record.lock_id, lock_time).await {
             Ok(true) => {}
@@ -70,23 +73,42 @@ pub(crate) async fn execute(
         }
     }
 
-    let context = JobContext::new(record.clone(), shared.repo.clone(), lock_time, shared.subscribe_stop());
+    let context = JobContext::new(record.clone(), shared.repo.clone(), deadline, shared.subscribe_stop());
     let execution = Execution { shared: &shared, job: &job, record, started_at: DateTime::now() };
     let task = tokio::spawn((job.handler)(
         execution.record.params.clone().unwrap_or(Bson::Null),
         context.clone(),
     ));
-    match watch_task(&context, task).await {
-        // The handler keeps running detached; its result is ignored.
-        Outcome::Stale => execution.mark_stale(Some(guard)).await,
+    let handler = task.abort_handle();
+    let renew_lock_time = job.renew_lock.then_some(lock_time);
+    match watch_task(&context, task, renew_lock_time).await {
+        Outcome::Stale => {
+            // A job that renews its lock is cancelled once it loses it. Others keep running
+            // detached; their result is ignored.
+            if job.renew_lock {
+                handler.abort();
+            }
+            execution.mark_stale(Some(guard)).await;
+        }
         Outcome::Finished(Ok(result)) => execution.after_success(result).await,
         Outcome::Finished(Err(error)) => execution.after_error(error, &context).await,
     }
 }
 
-/// Waits for the handler while the lock lasts.
-async fn watch_task(context: &JobContext, mut task: JoinHandle<Result<Bson>>) -> Outcome {
+/// Waits for the handler while the lock lasts, renewing it for `renew_lock_time` if given.
+async fn watch_task(
+    context: &JobContext,
+    mut task: JoinHandle<Result<Bson>>,
+    renew_lock_time: Option<Duration>,
+) -> Outcome {
     let mut lock = context.subscribe_lock();
+    let renewals = async {
+        match renew_lock_time {
+            Some(lock_time) => context.keep_lock(lock_time).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(renewals);
     loop {
         let current = *lock.borrow_and_update();
         if current.lost {
@@ -109,6 +131,8 @@ async fn watch_task(context: &JobContext, mut task: JoinHandle<Result<Bson>>) ->
                 return Outcome::Stale;
             }
             _ = lock.changed() => {}
+            // Renewals only end once the lock is lost.
+            () = &mut renewals => return Outcome::Stale,
         }
     }
 }
@@ -264,7 +288,7 @@ mod tests {
         let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
         let jobs = Jobs::new(db.clone()).with_config(config).job(job);
         let scheduler = jobs.scheduler();
-        let handle = jobs.start(None);
+        let handle = jobs.start();
         scheduler.schedule(&LosesItsLock {}, ScheduleOptions::new()).await.unwrap();
         let history = db.collection::<Document>(crate::repo::HISTORY_COLLECTION);
         wait_until(async || history.count_documents(doc! {"jobName": "losesItsLock"}).await.unwrap() > 0).await;
@@ -302,7 +326,7 @@ mod tests {
         let config = JobsConfig { poll_interval: Duration::from_millis(20), ..Default::default() };
         let jobs = Jobs::new(db.clone()).with_config(config).job(job);
         let scheduler = jobs.scheduler();
-        let handle = jobs.start(None);
+        let handle = jobs.start();
         scheduler.schedule(&RunsForever {}, ScheduleOptions::new()).await.unwrap();
         started.notified().await;
         tokio::time::timeout(Duration::from_secs(5), handle.stop()).await.unwrap();
