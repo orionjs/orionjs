@@ -10,7 +10,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/orionjs/orionjs"
-homepage = "https://orionjs.com"
+homepage = "https://orionrs.dev"
 
 [workspace.dependencies]
 orionrs-core = { path = "crates/orionrs-core", version = "5.3.0" }

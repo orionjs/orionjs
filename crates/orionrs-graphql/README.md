@@ -17,4 +17,4 @@ async fn graphql(State(schema): State<AppSchema>, request: orionrs_graphql::Grap
 }
 ```
 
-See the [Orion v5 guide](https://www.orionjs.com/guides/v5).
+See the [Orion v5 guide](https://orionrs.dev/guides/v5).

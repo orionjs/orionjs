@@ -1,6 +1,6 @@
 # orionrs
 
-[Orionjs](https://www.orionjs.com) v5 in Rust: an axum server with the jobs, echoes, JWT, errors and logs of Orionjs. It answers clients like an Orionjs app and shares data and services with them: the same MongoDB records, Pulse events and echoes protocol.
+[Orionjs](https://orionrs.dev) v5 in Rust: an axum server with the jobs, echoes, JWT, errors and logs of Orionjs. It answers clients like an Orionjs app and shares data and services with them: the same MongoDB records, Pulse events and echoes protocol.
 
 ```rust
 use orionrs::prelude::*;
@@ -14,4 +14,4 @@ async fn main() -> Result<(), orionrs::StartError> {
 }
 ```
 
-See the [Orion v5 guide](https://www.orionjs.com/guides/v5).
+See the [Orion v5 guide](https://orionrs.dev/guides/v5).

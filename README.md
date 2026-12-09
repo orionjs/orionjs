@@ -2,7 +2,7 @@
 
 A Node framework to build GraphQL server apps.
 
-[orionjs.com](https://orionjs.com)
+[orionrs.dev](https://orionrs.dev)
 
 ## Development
 In order to deploy orionjs in your local you have to do the following:

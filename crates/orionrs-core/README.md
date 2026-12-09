@@ -4,4 +4,4 @@ The base of [orionrs](https://crates.io/crates/orionrs): the error type, which a
 
 You'll usually depend on `orionrs` instead, which re-exports all of this.
 
-See the [Orion v5 guide](https://www.orionjs.com/guides/v5).
+See the [Orion v5 guide](https://orionrs.dev/guides/v5).
