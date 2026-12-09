@@ -22,9 +22,9 @@ pub(crate) fn format_resolver_error(error: &mut ServerError) {
 }
 
 /// Logs a resolver's error like `errorHandler` of `@orion-js/graphql`:
-/// `Error in resolver "name" ` (`of model "Model"` for a field of a type), with the error's
-/// `code` and `message` (or `hash` and `message` for an internal error), so log alarms that
-/// look for a resolver keep working. Errors built with `async_graphql::Error::new` aren't
+/// `Error in resolver "name" ` (`of model "Model"` for a field of a type) as the message, and the
+/// error's `code` (or `hash`), text (`error`) and `resolver` as fields, so log alarms that look
+/// for a resolver keep working. Not `message`: the JSON logs take it as the message. Errors built with `async_graphql::Error::new` aren't
 /// logged, as before.
 pub(crate) fn log_resolver_error(error: &ServerError, resolver: &str, model: Option<&str>) {
     let of_model = model.map(|model| format!("of model \"{model}\"")).unwrap_or_default();
@@ -32,14 +32,14 @@ pub(crate) fn log_resolver_error(error: &ServerError, resolver: &str, model: Opt
         && let (Some(code), Some(_)) = (orion.code(), orion.info())
     {
         let message = orion.message();
-        tracing::warn!(code, message, resolver, "Error in resolver \"{resolver}\" {of_model}");
+        tracing::warn!(code, error = message, resolver, "Error in resolver \"{resolver}\" {of_model}");
     } else if let Some(orion) = error.source::<Error>() {
         let message = orion.message();
         let hash = get_error_hash(&message);
-        tracing::error!(hash, message, resolver, "Error in resolver \"{resolver}\" {of_model}");
+        tracing::error!(hash, error = message, resolver, "Error in resolver \"{resolver}\" {of_model}");
     } else if error.source.is_some() {
         let hash = get_error_hash(&error.message);
-        tracing::error!(hash, message = error.message, resolver, "Error in resolver \"{resolver}\" {of_model}");
+        tracing::error!(hash, error = error.message, resolver, "Error in resolver \"{resolver}\" {of_model}");
     }
 }
 

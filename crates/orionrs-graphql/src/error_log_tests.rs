@@ -59,6 +59,8 @@ async fn logs_the_resolver_like_orionjs() {
     let root = logs.lines().find(|line| line.contains("requestLoginCode")).unwrap();
     assert!(root.contains("Error in resolver \"requestLoginCode\""), "{root}");
     assert!(root.contains("userNotFound") && root.contains("resolver=\"requestLoginCode\""), "{root}");
+    // Not a `message` field: the JSON logs would take it as the message instead of the text.
+    assert!(root.contains("error=\"User not found\"") && !root.contains("message="), "{root}");
     let model = logs.lines().find(|line| line.contains("\"roles\"")).unwrap();
     assert!(model.contains("Error in resolver \"roles\" of model \"User\""), "{model}");
     assert!(model.contains("roles are broken"), "{model}");
