@@ -1,0 +1,66 @@
+---
+title: 'Deploying'
+description: 'Build, containerize, configure, and operate Orionrs services in production'
+---
+
+An Orionrs service compiles into a single native static/dynamic binary with low memory overhead (typically tens of megabytes of RSS) and millisecond startup times.
+
+## Building for production
+
+```bash
+cargo build --release
+```
+
+## Multi-stage Dockerfile
+
+```dockerfile Dockerfile
+FROM rust:1.89-bookworm AS builder
+WORKDIR /app
+
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+
+COPY --from=builder /app/target/release/my-service /usr/local/bin/my-service
+COPY config ./config
+
+ENV NODE_ENV=production
+ENV PORT=3000
+EXPOSE 3000
+
+CMD ["my-service"]
+```
+
+<Tip>
+  If you use `orionrs-graphql`, use Rust **`1.89+`** in your builder image. Without `orionrs-graphql`, Rust **`1.88+`** is sufficient.
+</Tip>
+
+## Environment variables reference
+
+Orionrs checks the encrypted env file (`ORION_ENV_FILE_PATH`) first and falls back to standard process environment variables:
+
+| Env file key | Process env var | Default | Used by |
+| --- | --- | --- | --- |
+| — | `ORION_ENV_FILE_PATH` | unset (empty env) | `orionrs-env` |
+| — | `ORION_ENV_SECRET_KEY` | unset (or from `readFromSecret`) | `orionrs-env` |
+| `http_port` | `PORT` | `3000` (binds `0.0.0.0`) | `App::run` |
+| `mongo_url` | `MONGO_URL` | required by `mongo::connect` | `orionrs-mongo` |
+| `mongo_url_<name>` | `MONGO_URL_<NAME>` | required by `mongo::connect_named` | `orionrs-mongo` |
+| `mongo_tls_ca_file` | `MONGO_TLS_CA_FILE` | unset | `orionrs-mongo`, `orionrs-pulse` |
+| `jwt_secret` | `JWT_SECRET` | unset | `JwtConfig::from_env` |
+| `echoes_password` | `ECHOES_PASSWORD` | required for Echoes requests | `orionrs-echoes` |
+| — | `RUST_LOG` | `"info"` | `orionrs::logging` |
+| — | `NODE_ENV` | unset (`"production"` enables JSON logs) | `orionrs::logging` |
+| — | `ORION_DEV` | unset (non-empty disables JSON logs) | `orionrs::logging` |
+
+## Production operations checklist
+
+- **Graceful shutdown (`SIGTERM`):** `App::run()` stops accepting new HTTP connections, sends WebSocket `1001` close frames to GraphQL subscriptions, drains in-flight HTTP and `complete_requests()` tasks, and waits for running Jobs and Pulse event handlers to finish before exiting. Configure your orchestrator's `terminationGracePeriodSeconds` (Kubernetes) or stop timeout to exceed your longest expected request/job duration.
+- **Disable GraphQL introspection:** Call `.disable_introspection()` on `orionrs_graphql::schema(...)` when `NODE_ENV=production`.
+- **Separate job pools:** Register slow or CPU-heavy jobs in their own `App::jobs(...)` pool so they cannot starve latency-sensitive event jobs.
+- **MongoDB connection pools:** `orionrs-mongo` defaults to `maxPoolSize = 100` (override via URI `?maxPoolSize=N`). `orionrs-pulse` with `ConnectOptions::from_url` defaults to `max_pool_size = 1` and `max_idle_time = 30s`; share your main `mongodb::Database` via `ConnectOptions::new(db, group)` when appropriate.
+- **Structured JSON logs & Sentry:** Set `NODE_ENV=production` for JSON lines on `stdout` and attach `sentry_tracing::layer()` via `orionrs::logging::init_with(...)` at the very start of `main`.

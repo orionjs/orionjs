@@ -1,0 +1,108 @@
+---
+title: 'Error Handling'
+description: 'Explicit domain errors, HTTP/GraphQL wire formats, and SHA-1 internal error hashes'
+---
+
+`orionrs::Error` (defined in `orionrs-core`) represents every error a handler can return to a client. It implements `axum::response::IntoResponse`, `Clone`, `PartialEq`, and `std::error::Error`.
+
+By design, **there is no blanket `From<E> for Error`**. External errors (MongoDB, HTTP clients, serialization, I/O) never convert into `orionrs::Error` implicitly. This forces every boundary to decide whether a failure is a typed domain error or an internal `500` error.
+
+## Domain error pattern
+
+Define a small enum per domain, map it into `orionrs::Error` with an exhaustive `match`, and convert unexpected infrastructure failures explicitly with `.internal()` (from `ResultExt`) or `.mongo()` (from `MongoResultExt`):
+
+```rust
+use orionrs::mongo::{bson::doc, mongodb::Collection};
+use orionrs::prelude::*;
+
+enum OrderError {
+    NotFound,
+    AlreadyPaid { order_id: String },
+}
+
+impl From<OrderError> for Error {
+    fn from(error: OrderError) -> Self {
+        match error {
+            OrderError::NotFound => Error::user("orderNotFound", "Order not found"),
+            OrderError::AlreadyPaid { order_id } => Error::user_with_extra(
+                "orderAlreadyPaid",
+                "Order was already paid",
+                serde_json::json!({ "orderId": order_id }),
+            ),
+        }
+    }
+}
+
+async fn pay_order(
+    State(orders): State<Collection<Order>>,
+    Path(id): Path<Id<Order>>,
+) -> Result<Json<Order>> {
+    let order = orders
+        .find_one(doc! { "_id": &id })
+        .await
+        .internal()?
+        .ok_or(OrderError::NotFound)?;
+
+    if order.paid {
+        return Err(OrderError::AlreadyPaid { order_id: id.into_string() }.into());
+    }
+
+    Ok(Json(order))
+}
+```
+
+## Error variants & HTTP responses
+
+Every variant serializes with `Content-Type: application/json; charset=utf-8` matching the wire format of Orionjs HTTP and GraphQL clients:
+
+| Constructor | HTTP Status | JSON response body | Logged? |
+| --- | --- | --- | --- |
+| `Error::user(code, message)` | `400` | `{"error": code, "message": message}` | `ERROR` (`code`, `message`) |
+| `Error::user_with_extra(code, message, extra)` | `400` | `{"error": code, "message": message, "extra": extra}` | `ERROR` (`code`, `message`; `extra` omitted) |
+| `Error::validation(errors)` | `400` | `{"error": "validationError", "message": "Validation Error", "validationErrors": {...}, "labels": {}}` | No |
+| `Error::validation_with_labels(errors, labels)` | `400` | Same as above, with populated `labels` | No |
+| `Error::permissions(kind)` | `400` | `{"error": "PermissionsError", "message": "Client is not allowed to perform this action [kind]", "type": kind}` | No |
+| `Error::auth(message)` | `401` | `{"error": "AuthError", "message": message}` | No |
+| `Error::internal(message)` / `.internal()` | `500` | `{"error": 500, "message": "Internal server error", "hash": "<10-char sha1>"}` | `ERROR` (`hash`, `message`) |
+
+### `Error::internal` and `ResultExt::internal()`
+
+Internal errors never expose their underlying message to clients. Instead, Orionrs computes the first 10 lowercase hex characters of `SHA-1(message)`, logs the full `message` and `hash` at `ERROR`, and returns only `"Internal server error"` plus the `hash` so operators can correlate client bug reports with server logs.
+
+`ResultExt::internal()` is implemented for any `Result<T, E>` where `E: std::error::Error + 'static`:
+
+```rust
+let parsed: MyConfig = serde_json::from_str(&raw).internal()?;
+```
+
+If the underlying error is already an `orionrs::Error`, `.internal()` passes it through unchanged instead of wrapping it as a `500`.
+
+### `Error::validation` and `ValidationCode`
+
+`Error::validation` preserves the insertion order of keys (matching JavaScript objects):
+
+```rust
+let err = Error::validation([("name", "required"), ("email", "notAnEmail")]);
+```
+
+Use `Error::validation_with_labels(errors, labels)` to attach human-readable field labels for forms. Only non-empty labels matching keys present in `errors` are included, ordered to match `errors`.
+
+When composing nested input validators, `error.prepend_key("shipping")` prefixes every error key and label key with `"shipping."` (for example, `street` becomes `shipping.street`). Calling `prepend_key` on non-validation errors returns them unchanged.
+
+Values in `validationErrors` are `ValidationCode`:
+- `ValidationCode::new("notUnique")` (or `&str` / `String` via `Into`) serializes as a JSON string.
+- `ValidationCode::with_value(text, json_value)` attaches an arbitrary JSON value.
+- `ValidationCode::error(msg)` mirrors a JS validator returning `new Error(msg)`: its display text is `"Error: {msg}"` and its JSON value in `validationErrors` is `{}`.
+
+<Tip>
+  For multi-field validation with built-in rules, nested structs, and lists, use [`Validator`](/http/validation).
+</Tip>
+
+### Inspecting errors programmatically
+
+`Error` provides helper methods used by `orionrs-graphql`, `orionrs-echoes`, and custom middleware:
+
+- `error.message() -> String` — human-readable message (for `Validation`, formats as `"Validation Error: {k1: c1, k2: c2}"`).
+- `error.code() -> Option<&str>` — returns `Some(code)` for `User`, `Some("validationError")` for `Validation`, `Some("PermissionsError")` for `Permissions`, `Some("AuthError")` for `Auth`, and `None` for `Internal`.
+- `error.info() -> Option<serde_json::Value>` — returns the client-facing info object (equivalent to JS `error.getInfo()`), or `None` for `Internal`.
+- `error.into_status_and_body() -> (StatusCode, serde_json::Value)` — converts directly into HTTP status and JSON body (triggering the same logging as `IntoResponse`).

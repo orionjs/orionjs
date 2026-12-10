@@ -1,0 +1,170 @@
+---
+title: 'Echoes (Inter-Service RPC & Events)'
+description: 'Publish/consume typed async events over Pulse and make signed inter-service HTTP RPC calls'
+---
+
+`orionrs::echoes` (crate `orionrs-echoes`) connects microservices in two ways:
+
+1. **Async events (`EchoEvent`):** Typed pub/sub topics running over [`orionrs-pulse`](/async/pulse) with single and batch handlers.
+2. **Sync RPC requests (`EchoRequest`):** Signed HTTP calls over `POST /echoes-services` with automatic retries, timeouts, DNS caching, and connection pooling.
+
+Both protocols are 100% wire-compatible with `@orion-js/echoes` (including JavaScript `serialize-javascript` encoding for `Date`, `undefined`, `RegExp`, and `BigInt`), so Rust and legacy Node services call and publish to each other seamlessly.
+
+## Defining events and requests
+
+Like jobs, events and requests are defined by their parameter types (`impl EchoEvent` and `impl EchoRequest`), keeping publishers, callers, and handlers strictly aligned:
+
+```rust
+use std::time::Duration;
+use orionrs::prelude::*;
+use orionrs::pulse::ConnectOptions;
+use serde::{Deserialize, Serialize};
+
+// 1. Async event
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrderPaid {
+    order_id: Id<Order>,
+}
+
+impl EchoEvent for OrderPaid {
+    const TOPIC: &'static str = "order.paid";
+}
+
+// 2. Sync RPC request
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetUser {
+    user_id: Id<User>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct UserDto {
+    name: String,
+}
+
+impl EchoRequest for GetUser {
+    const METHOD: &'static str = "getUser";
+    type Response = UserDto;
+    // Optional defaults for `requester.send(&params)` and `requester.request(...)`:
+    const SERVICE: Option<&'static str> = Some("users");
+    const RETRIES: Option<u32> = Some(2);
+    const TIMEOUT: Option<Duration> = Some(Duration::from_secs(5));
+}
+```
+
+## Wiring `Echoes` into `App`
+
+```rust
+let echoes = Echoes::new()
+    .pulse(ConnectOptions::new(db.clone(), "billing-service"))
+    .service("users", "http://users:3000/echoes-services")
+    .event(|params: OrderPaid, ctx: EventContext| async move {
+        tracing::info!(order_id = %params.order_id, attempt = ctx.attempt, "Order paid");
+        Ok(())
+    })
+    .request(|params: GetUser| async move {
+        Ok(UserDto { name: format!("User {}", params.user_id) })
+    });
+
+let publisher = echoes.publisher();
+let requester = echoes.requester();
+
+App::new()
+    .echoes(echoes)
+    .routes(routes) // Share `publisher` and `requester` via Axum State
+    .run()
+    .await?;
+```
+
+### Publishing events
+
+`Publisher` is cheaply `Clone`. Once `App` (or `echoes.start()`) has started with `.pulse(...)`:
+
+```rust
+publisher.publish(&OrderPaid { order_id }).await?;
+```
+
+### Event options & batch consumers
+
+Configure per-topic concurrency, dead-letter retry limits, and `config_version` with `.event_with(...)` or `.batch_event(...)`:
+
+```rust
+let opts = EventOptions {
+    config_version: Some(1),
+    max_concurrency: Some(8),
+    attempts_before_dead_letter: Some(5), // Maps to Pulse SubscribeOptions::max_retries
+};
+
+let echoes = Echoes::new()
+    .pulse(ConnectOptions::new(db.clone(), "billing-service"))
+    .subscription_defaults(orionrs::pulse::SubscribeOptions::default())
+    .event_with(opts.clone(), |params: OrderPaid, _ctx: EventContext| async move {
+        Ok(())
+    })
+    .batch_event(50, opts, |items: Vec<BatchItem<OrderPaid>>| async move {
+        for item in items {
+            tracing::info!(order_id = %item.params.order_id, id = item.context.event_id, "Batch item");
+        }
+        Ok(())
+    });
+```
+
+## Calling remote services (`Requester`)
+
+`Requester` is `Clone` and works immediately—even **before** `App::run()`—so you can make RPC calls during boot or from services that never start an Echoes server:
+
+```rust
+let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
+let requester = echoes.requester();
+
+// Uses EchoRequest::SERVICE, RETRIES, and TIMEOUT:
+let user = requester.send(&GetUser { user_id }).await?;
+
+// Explicit service name (or direct URL starting with "http"):
+let user = requester.request("users", &GetUser { user_id }).await?;
+
+// Override retries or timeout for a latency-sensitive path:
+let user = requester
+    .clone()
+    .retries(0)
+    .timeout(Duration::from_millis(800))
+    .send(&GetUser { user_id })
+    .await?;
+
+// Untyped call without an EchoRequest struct:
+let count: u64 = requester
+    .call("users", "countUsers", serde_json::json!({ "active": true }))
+    .await?;
+
+// Raw BSON pass-through (skips typed deserialization):
+let raw = requester.call_bson("users", "getRawData", serde_json::json!({})).await?;
+```
+
+### Retry, timeout & error semantics
+
+- **Defaults:** `0` retries and no timeout unless set on `EchoRequest` (`RETRIES` / `TIMEOUT`) or `Requester` (`.retries(...)` / `.timeout(...)`). Network, connection, non-2xx status, and timeout errors retry with a `200ms` delay; remote application errors are **not** retried.
+- **Error propagation:**
+  - Remote `UserError` → `Error::User` (returning it with `?` passes the same `UserError` to your caller).
+  - Remote `ValidationError` → `Error::Validation` (preserving keys, `ValidationCode`, and `labels`).
+  - Other remote errors (including `PermissionsError`) → `Error::Internal("Echoes request error calling {service}/{method}: ...")`.
+  - Network/HTTP/timeout failures → `Error::Internal("Echoes request network error calling {service}/{method}: ...")`.
+- **HTTP transport:** Uses HTTP/1.1 with Rustls (`webpki` roots), `10s` connect timeout, `60s` TCP keepalive, up to `32` idle connections per host (`30s` idle timeout), up to `5` POST redirects, and an internal **`30s` DNS cache**.
+
+## Authentication, path, and middleware
+
+- **Signing password:** Resolved in order from `Echoes::password(...)`, process env `echoes_password`, or `orionrs::env()` (`echoes_password` / `ECHOES_PASSWORD`). Requests are signed with `HMAC-SHA1(password, "")` and verified in constant time. Starting request echoes or making outgoing requests without a non-empty password fails with `Error::Internal`.
+- **Handler path & body limit:** Defaults to `POST /echoes-services` (override with `.handler_path("/custom-path")`) with a **`10 MiB`** body limit (`413` if exceeded). If no `.request(...)` handlers are registered, no HTTP route is mounted.
+- **Middleware (`Echoes::layer`):** Attaches a Tower layer exclusively to the Echoes RPC route (for example, to reject requests originating outside your private VPC):
+
+```rust
+let echoes = Echoes::new()
+    .layer(axum::middleware::from_fn(require_private_network))
+    .request(get_user_handler);
+```
+
+## JavaScript `undefined` & wire helpers
+
+- **Returning `undefined`:** By default, `Option::None` serializes as `null`. To answer `undefined` (matching a JS handler that returns nothing), set `type Response = orionrs::echoes::OrUndefined<T>` (`OrUndefined(None)` serializes as `undefined`).
+- **Receiving `undefined`:** When a JS caller sends `{ experimentId: undefined }`, `Option<T>` fields decode as `None` and `#[serde(default)]` fields use their default. Raw `bson::Document` / `Bson` targets preserve `Bson::Undefined`; call `orionrs::mongo::remove_undefined(&mut doc)` before storing raw documents in MongoDB.
+- **`orionrs::echoes::js` helpers:** Exposes `from_js_bson::<T>(value)`, `parse(str)`, `serialize(&bson)`, `to_js_string(&val)`, `to_iso_string(ms)`, and `parse_iso_string(str)` for custom wire interoperability.

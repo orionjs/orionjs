@@ -1,0 +1,231 @@
+---
+title: 'Background Jobs & Migrations'
+description: 'Schedule and execute distributed recurrent jobs, event jobs, and migrations backed by MongoDB'
+---
+
+`orionrs::jobs` (crate `orionrs-jobs`) is a MongoDB-backed distributed job scheduler and worker runtime compatible with `@orion-js/dogs`. It supports recurrent jobs (`every`, `cron`, custom `next_run`), typed event jobs, partitioned claims, fenced execution locks, automatic lock renewal, graceful shutdown, and database migrations.
+
+## Defining and running jobs
+
+Event jobs are typed by their parameter struct implementing `Job`: the producer and worker share the exact same job name and parameter schema at compile time.
+
+```rust
+use std::time::Duration;
+use orionrs::jobs::{JobsConfig, OnError};
+use orionrs::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendEmail {
+    to: String,
+    template: String,
+}
+
+impl Job for SendEmail {
+    const NAME: &'static str = "sendEmail";
+}
+
+// Job owned by another service: only implement `Job` + `Serialize` to schedule it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessInvoice {
+    invoice_id: Id<Invoice>,
+}
+
+impl Job for ProcessInvoice {
+    const NAME: &'static str = "processInvoice";
+}
+
+let jobs = Jobs::new(db.clone())
+    .with_config(JobsConfig {
+        workers_count: 4,
+        n_partitions: 1, // Must match every worker sharing these jobs.
+        ..Default::default()
+    })
+    .job(RecurrentJob::every("cleanupSessions", Duration::from_secs(60), |_ctx| async {
+        Ok(())
+    }))
+    .job(
+        RecurrentJob::cron("dailyReport", "0 9 * * *", "America/Santiago", |ctx| async move {
+            let scheduled_for = ctx.record().next_run_at;
+            tracing::info!(?scheduled_for, "Running daily report");
+            Ok(())
+        })?,
+    )
+    .job(
+        EventJob::new(|params: SendEmail, _ctx: JobContext| async move {
+            tracing::info!(to = params.to, template = params.template, "Sending email");
+            Ok(())
+        })
+        .max_tries(5)
+        .max_parallel_executions(2)
+        .on_error(|_err, ctx| {
+            let backoff = Duration::from_secs(10 * u64::from(ctx.tries()));
+            OnError::Retry(backoff)
+        }),
+    )
+    .on_max_tries_reached(|job| async move {
+        tracing::error!(job = job.name, tries = job.tries, "Event job exhausted max tries");
+        Ok(())
+    });
+
+let scheduler = jobs.scheduler();
+
+App::new().jobs(jobs).routes(routes).run().await?;
+```
+
+<Tip>
+  To run an event job that takes no parameters, use an empty struct (`#[derive(Serialize, Deserialize)] struct Cleanup {}`)—it also decodes parameterless events scheduled from JavaScript.
+</Tip>
+
+## Configuration (`JobsConfig`) & worker pools
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `workers_count` | `4` | Maximum concurrent job executions in this pool |
+| `poll_interval` | `3s` | How often the claim loop polls when idle |
+| `n_partitions` | `1` | Number of claim partitions (`>= 1`, panics if `0`). Must be identical across all workers handling the same jobs. |
+| `default_lock_time` | `30s` | Default execution lock TTL when a job does not set `.lock_time(...)` |
+| `max_tries` | `None` | Pool-wide default max tries for event jobs (overridden by `EventJob::max_tries`) |
+| `max_tries_reached_retention` | `Some(7 days)` | TTL before MongoDB deletes `maxTriesReached` records (`None` keeps them indefinitely) |
+
+Call `App::jobs(...)` **multiple times** to create isolated worker pools (for example, one pool for fast transactional jobs and another for long-running report exports). Each `Jobs` pool has its own `JobsConfig` and only claims the job names registered on it.
+
+## Recurrent jobs (`RecurrentJob`)
+
+Three scheduling constructors are available:
+
+- `RecurrentJob::every(name, interval, handler)` — runs every `interval` after completion.
+- `RecurrentJob::cron(name, expression, timezone, handler)` — parses standard cron expressions with an IANA timezone (e.g. `"America/Santiago"`, `"UTC"`).
+- `RecurrentJob::with_next_run(name, next_run_fn, handler)` — calls `next_run_fn() -> DateTime` after each run for custom schedules.
+
+Builder options on `RecurrentJob`: `.priority(i32)` (default `100`), `.lock_time(Duration)`, `.renew_lock()`, `.save_executions_for(Duration)` (default `7 days`, `Duration::ZERO` disables history), and `.on_error(...)`.
+
+## Event jobs (`EventJob`) & scheduling (`Scheduler`)
+
+Builder options on `EventJob`: `.max_tries(u32)`, `.max_parallel_executions(usize)`, `.lock_time(Duration)`, `.renew_lock()`, `.save_executions_for(Duration)`, and `.on_error(...)`.
+
+Obtain a cloneable `Scheduler` via `jobs.scheduler()`, `JobsHandle::scheduler()`, or `Scheduler::new(db, n_partitions)` (when a service only enqueues jobs without running workers):
+
+```rust
+use orionrs::mongo::bson::DateTime;
+use std::time::Duration;
+
+// Schedule immediately or delayed, with optional deduplication key:
+let inserted: bool = scheduler
+    .schedule(
+        &SendEmail { to: "user@example.com".into(), template: "welcome".into() },
+        ScheduleOptions::new()
+            .run_in(Duration::from_secs(60))
+            .priority(200)
+            .unique_identifier("welcome-user-123"),
+    )
+    .await?;
+
+// Bulk schedule (returns ScheduleManyResult { scheduled_count, skipped_count, errors }):
+let summary = scheduler.schedule_many(batch_of_events).await;
+```
+
+- `ScheduleOptions::run_in(delay)` takes precedence over `run_at(date)` when `delay` is non-zero.
+- `schedule(...)` returns `Ok(false)` when a record with the same `unique_identifier` already exists.
+
+### Mutating queued events atomically
+
+Never write directly to `orionjs.jobs_dogs_records` to reschedule or cancel events—it races with workers. Use `Scheduler`'s atomic methods (each scoped to the job `J::NAME` and `unique_identifier`, returning `Ok(true)` if a record was modified/deleted):
+
+```rust
+// Move a pending event's `nextRunAt` earlier (never pushes later; skips running or exhausted):
+scheduler.advance_pending::<SendEmail>("welcome-user-123", DateTime::now()).await?;
+
+// Cancel a pending event if it is not currently running or exhausted:
+scheduler.cancel_pending::<SendEmail>("welcome-user-123").await?;
+
+// Remove a `maxTriesReached` record so the same `unique_identifier` can be scheduled again:
+scheduler.remove_exhausted::<SendEmail>("welcome-user-123").await?;
+```
+
+## `JobContext`, locks, staleness & shutdown
+
+Every handler receives a cloneable `JobContext`:
+
+| Method | Description |
+| --- | --- |
+| `ctx.record() -> &JobToRun` | Metadata for the current execution (`job_id`, `execution_id`, `lock_id`, `name`, `job_type`, `params`, `next_run_at`, `tries`, `lock_time`, `priority`, `unique_identifier`, `was_stale`). |
+| `ctx.tries() -> u32` | Attempt counter for this execution. |
+| `ctx.params() -> Option<&Bson>` | Raw BSON parameters. |
+| `ctx.extend_lock_time(duration).await` | Extends `lockedUntil = now + duration` fenced by `{ _id, lockId }`. |
+| `ctx.is_stale()` / `ctx.stale().await` | Signals when the execution has lost its lock (expiry or ownership lost). |
+| `ctx.is_stopping()` / `ctx.stopping().await` | Signals when `App` or `JobsHandle::stop()` is shutting down. |
+
+### Reading the scheduled timestamp (`next_run_at`)
+
+`ctx.record().next_run_at` holds the `nextRunAt` timestamp that this execution was claimed for—useful for jobs that calculate their next run window or retry schedule relative to the scheduled slot rather than wall-clock `now`.
+
+### Manual lock renewal & cooperative shutdown
+
+Because `App` waits for running jobs on `SIGTERM`, long-running loops should select on `ctx.stopping()` and `ctx.stale()`:
+
+```rust
+RecurrentJob::every("watchFeed", Duration::from_secs(60), |ctx| async move {
+    loop {
+        tokio::select! {
+            () = ctx.stopping() => return Ok(()),
+            () = ctx.stale() => return Ok(()),
+            () = tokio::time::sleep(Duration::from_secs(10)) => {
+                ctx.extend_lock_time(Duration::from_secs(60)).await?;
+            }
+        }
+    }
+})
+```
+
+### Automatic lock renewal (`.renew_lock()`)
+
+Add `.renew_lock()` to any `RecurrentJob` or `EventJob` to renew its lock automatically every `lock_time / 3`:
+
+```rust
+EventJob::new(|params: ImportFile, _ctx| async move { import_file(params).await })
+    .lock_time(Duration::from_secs(60))
+    .renew_lock()
+```
+
+- Transient renewal failures (e.g. a brief MongoDB hiccup) are logged and retried on the next tick.
+- If the lock actually expires or is taken by another worker, the handler task is **aborted** (dropped at its next `.await`) so two workers never execute the same fenced job concurrently.
+
+## Error handling & `on_max_tries_reached`
+
+When a handler returns `Err(error)`:
+- If `.on_error(|err, ctx| ...)` returns `OnError::Retry(delay)` or `OnError::RetryAt(date)`, the record is rescheduled without resetting `tries`.
+- If `.on_error(...)` returns `OnError::Dismiss` (or is not configured): recurrent jobs reschedule to their normal next run with `tries` reset; event jobs remain locked until their lock expires and retry then.
+- When an event job exceeds `max_tries`, it is marked `status = "maxTriesReached"` (with TTL `max_tries_reached_retention`), unlocked, and `Jobs::on_max_tries_reached` runs if configured.
+
+## Database migrations (`Migrations`)
+
+`orionrs::jobs::Migrations` runs sequential, idempotent migrations using the `orionjsRunMigrations` recurrent job (every `30s` by default, `20m` lock) and the `orionjs.migrations` ledger collection:
+
+```rust
+use orionrs::jobs::Migrations;
+use orionrs::mongo::bson::{Document, doc};
+use orionrs::prelude::*;
+
+let users = db.collection::<Document>("users");
+let migrations = Migrations::new(&db)
+    .migration("addUserRoles", move |_ctx| {
+        let users = users.clone();
+        async move {
+            users.update_many(doc! {}, doc! { "$set": { "roles": [] } }).await.mongo()?;
+            Ok(())
+        }
+    });
+
+let jobs = Jobs::new(db.clone()).job(migrations);
+```
+
+Each run checks `orionjs.migrations` for completed names, runs pending migrations in registration order, records each on success, and halts on the first error (retrying on the next run). Override the check interval with `.run_every(duration)`.
+
+## MongoDB collections & runtime internals
+
+- **`orionrs::jobs::RECORDS_COLLECTION`** (`"orionjs.jobs_dogs_records"`): active recurrent and event job records.
+- **`orionrs::jobs::HISTORY_COLLECTION`** (`"orionjs.jobs_dogs_history"`): execution history (`"success"`, `"error"`, `"stale"`), TTL-expired via `save_executions_for`.
+- **Automatic indexes & optimizations:** `Jobs::start()` creates all required indexes, runs a background partition reconciler, uses MongoDB 8.0+ sorted `updateOne` claims when available, and runs an adaptive index hint probe every 30 minutes to select the fastest acquisition index for your workload.

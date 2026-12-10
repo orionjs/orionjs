@@ -1,0 +1,143 @@
+---
+title: 'App Lifecycle & Architecture'
+description: 'How App wires routes, middleware, jobs, echoes, and graceful shutdown'
+---
+
+`orionrs::App` is the top-level entry point of an Orionrs service. It composes your Axum routes, Tower middleware, JWT configuration, Echoes service, and background job pools into a single process with coordinated startup and shutdown.
+
+## Building an `App`
+
+```rust
+use orionrs::prelude::*;
+
+App::new()
+    .routes(http_routes)
+    .routes(graphql_routes)
+    .jwt(jwt_config)
+    .jobs(fast_jobs)
+    .jobs(slow_jobs)
+    .echoes(echoes)
+    .layer(cors_layer)
+    .complete_requests()
+    .fallback(not_found_handler)
+    .run()
+    .await?;
+```
+
+| Method | Purpose |
+| --- | --- |
+| `.routes(router)` | Merges an `axum::Router` into the app. Can be called multiple times. |
+| `.jwt(config)` | Sets an explicit [`JwtConfig`](/http/auth). If omitted, `App` tries `JwtConfig::from_env(env())` (`jwt_secret` / `JWT_SECRET`). |
+| `.jobs(jobs)` | Registers a [`Jobs`](/async/jobs) worker pool. Call once per pool to isolate long-running jobs from fast ones. |
+| `.echoes(echoes)` | Starts [`Echoes`](/async/echoes) (Pulse event consumers + `POST /echoes-services` RPC route). |
+| `.layer(layer)` | Adds a Tower middleware layer wrapping all routes, Echoes requests, and the fallback. |
+| `.complete_requests()` | Runs every HTTP request handler in a tracked task so client disconnects do not cancel handlers mid-flight. |
+| `.fallback(handler)` | Handles both unmatched paths and unmatched HTTP methods on existing paths. |
+| `.run()` | Initializes logging, binds `0.0.0.0:{PORT}` (default `3000`), and runs until `SIGTERM` or `SIGINT`. |
+| `.serve(listener, shutdown)` | Runs on a caller-provided `TcpListener` and stops when `shutdown` resolves. Does **not** initialize logging. |
+
+## `run()` vs `serve()`
+
+- **`App::run()`** is for production binaries. It calls `orionrs::logging::init()`, resolves the port from `env().get("http_port", "PORT")` (default `3000`), binds `0.0.0.0`, and installs `SIGINT` (`Ctrl+C`) and `SIGTERM` handlers.
+- **`App::serve(listener, shutdown)`** is ideal for integration tests or custom listeners (such as binding `127.0.0.1:0` to pick a free ephemeral port) and custom shutdown signals:
+
+```rust
+let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+let addr = listener.local_addr()?;
+let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+let server = tokio::spawn(async move {
+    App::new()
+        .routes(routes)
+        .serve(listener, async {
+            let _ = stop_rx.await;
+        })
+        .await
+});
+
+// ... send requests to `addr`, then trigger graceful shutdown:
+let _ = stop_tx.send(());
+server.await??;
+```
+
+## Middleware execution order
+
+Inside `App::serve`, layers are assembled from innermost to outermost in this exact order:
+
+1. **Application routes + Echoes router + fallback** (innermost)
+2. **User layers** registered via `App::layer(...)` (last added runs first, matching `Router::layer`)
+3. **`complete_requests` task spawner** (if `.complete_requests()` was enabled)
+4. **HTTP trace layer** (`tower_http::trace::TraceLayer`, logging failures at `DEBUG` so `5xx` errors are not double-logged)
+5. **`Extension(orionrs_core::Shutdown)`** (used by long-lived connections such as GraphQL WebSocket subscriptions)
+6. **`Extension(JwtConfig)`** (outermost, when configured or loaded from env)
+
+Because `JwtConfig` and `Shutdown` sit outside user layers, any middleware added with `App::layer(...)` can read them from `request.extensions()`.
+
+## Finishing disconnected requests (`complete_requests`)
+
+In Axum, dropping a client connection (a closed browser tab, load balancer timeout, or timed-out Echoes caller) drops the handler future at its next `.await`, which can leave multi-step database writes partially applied.
+
+Calling `.complete_requests()` spawns each request handler inside a `tokio_util::task::TaskTracker` task so the handler runs to completion even if the client disconnects:
+
+- During shutdown, `App` waits for all in-flight spawned request tasks to finish before stopping jobs and exiting.
+- If a spawned handler panics, the panic is caught, logged at `ERROR`, and converted into a `500` Orion internal error response with a SHA-1 hash.
+
+## Graceful shutdown sequence
+
+When `SIGTERM`, `SIGINT`, or the `shutdown` future resolves, `App` shuts down in a deterministic order so no work is dropped mid-flight:
+
+1. **Signal long-lived connections:** Calls `orionrs_core::Shutdown::stop()` immediately. WebSocket subscriptions (such as `/subscriptions`) receive this signal while HTTP requests are draining and close clients with WebSocket code `1001` ("Server shutting down") so clients reconnect to another replica.
+2. **Stop accepting and drain HTTP:** `axum::serve(...).with_graceful_shutdown(...)` stops accepting new TCP connections and waits for active HTTP responses to finish.
+3. **Wait for tracked connections:** Waits for `Shutdown::closed()` until every `orionrs_core::Connection` guard is dropped.
+4. **Wait for background request tasks:** If `.complete_requests()` is enabled, waits for every spawned request task to finish.
+5. **Stop Jobs and Echoes concurrently:** Stops every registered `Jobs` worker pool (triggering `context.stopping()` and waiting for running job executions to finish) and `Echoes` (closing Pulse and waiting for active event handlers to finish) in parallel.
+
+### Using `Shutdown` in custom long-lived handlers
+
+If you write your own WebSocket or Server-Sent Events (SSE) handler, extract `Extension<orionrs_core::Shutdown>` to participate in graceful shutdown:
+
+```rust
+use axum::Extension;
+use orionrs_core::Shutdown;
+
+async fn sse_handler(Extension(shutdown): Extension<Shutdown>) {
+    // Holds the app open until this guard is dropped.
+    let _conn = shutdown.connection();
+
+    loop {
+        tokio::select! {
+            () = shutdown.stopping() => break,
+            () = send_next_event() => {}
+        }
+    }
+}
+```
+
+## The prelude
+
+`use orionrs::prelude::*;` imports the most commonly used symbols across a service:
+
+- **App & core:** `App`, `Error`, `Result`, `ResultExt`, `Validator`, `Jwt`, `JwtConfig`, `env`
+- **Extractors:** `Json`, `Path`, `Query`, `QsQuery`
+- **Axum routing:** `Router`, `State`, `IntoResponse`, `get`, `post`, `put`, `patch`, `delete`
+- **MongoDB:** `Id`, `IdPrefix`, `InsertExt`
+- **Jobs:** `Jobs`, `Job`, `EventJob`, `RecurrentJob`, `JobContext`, `ScheduleOptions`
+- **Echoes:** `Echoes`, `EchoEvent`, `EchoRequest`, `EventContext`, `EventOptions`, `BatchItem`
+
+## Crate re-exports
+
+You can access every sub-crate directly through `orionrs`:
+
+| Path | Underlying crate |
+| --- | --- |
+| `orionrs::extract`, `orionrs::validation`, `orionrs::js` | `orionrs-core` |
+| `orionrs::env` (module) / `orionrs::env()` (function) | `orionrs-env` |
+| `orionrs::mongo` | `orionrs-mongo` |
+| `orionrs::jobs` | `orionrs-jobs` |
+| `orionrs::pulse` | `orionrs-pulse` |
+| `orionrs::echoes` | `orionrs-echoes` |
+| `orionrs::axum`, `orionrs::tokio`, `orionrs::jsonwebtoken` | Direct dependency re-exports |
+
+## Recommended workspace lints
+
+All `orionrs` crates deny `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::panic` in non-test code. Adopting the same lints in your service ensures unexpected states surface as explicit `Error` values instead of crashing worker threads.

@@ -1,0 +1,73 @@
+---
+title: 'Migrating from Orionjs'
+description: 'Move Orionjs v4, v3, and v2 services to Orionrs v5 incrementally without breaking clients or data'
+---
+
+Orionrs v5 is designed so you can migrate existing Orionjs services to Rust **one service at a time**—or cut over an entire service in place—while keeping every existing client, database collection, job queue, and inter-service integration intact.
+
+<Note>
+  Need the legacy TypeScript documentation while migrating? Switch to **v4** in the version dropdown at the top of the page.
+</Note>
+
+## Wire & storage compatibility matrix
+
+Rust (`orionrs`) and Node/Bun (`@orion-js/*`) services can run side by side against the same MongoDB and Redis instances:
+
+| Subsystem | Compatibility with Orionjs | Notes |
+| --- | --- | --- |
+| **HTTP errors & extractors** | Identical JSON (`UserError`, `ValidationError`, `PermissionsError`, `AuthError`, `500` SHA-1 hash) | `QsQuery` matches Express's `qs` query parser. |
+| **JWT authentication** | Same HS256/RS256 verification and Node `jsonwebtoken` error messages (`jwt expired`, etc.) | Supports custom headers, multi-issuer keys, `.error_prefix(...)`, and `<2048`-bit RSA keys. |
+| **GraphQL (Apollo v4)** | Identical `extensions` (`isOrionError`, `isValidationError`, `code`, `hash`, `info`), `Date`/`BigInt` scalars, `Paginated`, AutoForm `params` | Default `ErrorFormat::OrionV4`. |
+| **GraphQL (Orion v2/v3 & Apollo 3)** | Top-level error JSON without `extensions`, optional batching with `max_batch_size`, optional CSRF disable | Configure `GraphQLOptions::new().error_format(ErrorFormat::OrionV2).csrf_prevention(false).max_batch_size(25)`. |
+| **GraphQL Subscriptions** | Both `graphql-transport-ws` and `graphql-ws` (`subscriptions-transport-ws`); Redis format matches `graphql-redis-subscriptions` | Use `publish_to_channel` / `subscribe_to_channel` for v3 `object-hash` channel names. |
+| **MongoDB** | Same string `_id` (`typedId`, `generateId`, `ObjectId` hex), BSON `Date`, JS numbers, duplicate-key `notUnique` errors | Default pool size `100` and `MONGO_TLS_CA_FILE` (like `NODE_EXTRA_CA_CERTS`). |
+| **Env files** | Reads the exact same `orion-env` YAML (`version: '2.0'` post-quantum and `version: '1.0'` legacy, `readFromSecret`) | Uses `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. |
+| **Background jobs** | Same collections (`orionjs.jobs_dogs_records`, `orionjs.jobs_dogs_history`), claim protocol, and `nPartitions` | Rust and Node workers can share the same job collections during rolling deploys. |
+| **Migrations** | Same job (`orionjsRunMigrations`) and ledger (`orionjs.migrations`) | Already-completed JS migrations are skipped automatically. |
+| **Pulse** | Same collections (`orionjs.pulse.*`), indexes, leases, and delivery states | Rust and Node replicas can share the same `consumerGroup`. |
+| **Echoes** | Same `POST /echoes-services` HMAC-SHA1 signature, `serialize-javascript` wire format, and Pulse event envelope | Kafka transport was removed in v5; Pulse is the only event transport. |
+| **Production logs** | Same JSON line format (`level`, `message`, `fileName`, `metadata.value`, `timestamp`) | Active when `NODE_ENV=production` and `ORION_DEV` is unset/empty. |
+
+## Concept mapping (Orionjs → Orionrs)
+
+| Orionjs (TypeScript) | Orionrs (Rust v5) |
+| --- | --- |
+| `@Inject()` services & repositories | Plain Rust structs passed via Axum `State<T>` and `async_graphql::SchemaBuilder::data(...)` |
+| `@orion-js/schema` (`clean`, `validate`) | Serde types + `#[graphql(process_with = "orionrs_graphql::trim")]` + [`Validator`](/http/validation) |
+| `createCollection` + `insertOne` | `db.collection::<Model>("name")` + [`InsertExt::insert`](/data/mongodb#safe-inserts-insertext) + `mongo::ensure_indexes` |
+| `createRoute` / Express | Axum `Router` + `App::routes(...)` + `App::complete_requests()` |
+| `createQuery` / `createMutation` / `createModelResolver` | `async-graphql` `#[Object]` + `orionrs_graphql::schema(...)` |
+| `createPaginatedResolver` | [`Pagination` & `Paginated<T>`](/graphql/inputs-and-pagination#paginated-queries) |
+| `createSubscription` + `RedisPubSub` | [`Subscriptions` & `PubSub::redis`](/graphql/subscriptions) |
+| `@orion-js/dogs` (`createEventJob`, `createRecurrentJob`) | [`EventJob`, `RecurrentJob`, `Jobs`, `Scheduler`](/async/jobs) |
+| `@orion-js/migrations` | [`orionrs::jobs::Migrations`](/async/jobs#database-migrations-migrations) |
+| `@orion-js/pulse` | [`orionrs::pulse`](/async/pulse) |
+| `@orion-js/echoes` | [`orionrs::echoes`](/async/echoes) |
+
+## Porting checklist & common pitfalls
+
+### 1. Enable `complete_requests()` for Node-like cancellation semantics
+
+In Node, an HTTP or GraphQL handler continues running after a client disconnects. In Axum, client disconnects cancel the handler future at its next `.await`. Add `.complete_requests()` to `App::new()` to preserve Node's run-to-completion behavior.
+
+### 2. Use `mongo::to_document` instead of `bson::to_document`
+
+`bson::to_document` serializes in human-readable mode and would write `orionrs::mongo::date` fields as ISO strings instead of BSON `DateTime`. Always use `orionrs::mongo::to_document` and `orionrs::mongo::to_bson` for `$set` updates and filters.
+
+### 3. Preserve `n_partitions` on shared job queues
+
+When Rust workers run alongside existing `@orion-js/dogs` workers, set `JobsConfig::n_partitions` to the exact same `nPartitions` value used by the Node workers.
+
+### 4. Legacy Orion v2/v3 GraphQL clients
+
+Mobile apps and older web apps built against Apollo Server 3 / Orionjs v2 expect:
+- Top-level error JSON (`ErrorFormat::OrionV2`),
+- No Apollo 4 CSRF preflight header requirement (`csrf_prevention(false)`),
+- Batched operations (`GraphQLBatchRequest` + `execute_batch` + `max_batch_size(25)`),
+- HTTP `401` with `AuthError` on invalid JWTs (handled by `Option<Jwt<Claims>>` or returning `Error::auth` from the Axum route handler).
+
+### 5. Breaking changes from Orionjs v4
+
+- **Kafka removed from Echoes:** Pulse is the sole event transport in v5. Migrate Kafka topics to Pulse before moving a service to v5.
+- **`@orion-js/file-manager` removed:** Implement S3 presigned upload URLs and file metadata models directly in your service.
+- **No `@orion-js/trpc`:** Expose HTTP JSON routes (Axum) or GraphQL (`orionrs-graphql`) instead.

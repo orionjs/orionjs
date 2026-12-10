@@ -1,0 +1,115 @@
+---
+title: 'Testing Services'
+description: 'Write fast, isolated integration tests for Orionrs HTTP routes, GraphQL, MongoDB, Jobs, and Pulse'
+---
+
+Because `orionrs` is plain Rust on Tokio and Axum, you can test every layer—from pure domain validators to full HTTP/WebSocket servers and MongoDB-backed jobs—using `cargo test`.
+
+## Testing HTTP and GraphQL endpoints with `App::serve`
+
+Use `App::serve(listener, shutdown)` bound to `127.0.0.1:0` to spin up a real server on an OS-assigned ephemeral port with deterministic shutdown and no global logging side effects:
+
+```rust
+use orionrs::prelude::*;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+#[tokio::test]
+async fn creates_and_fetches_item() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+
+    let routes = Router::new().route("/ping", get(|| async { Json(serde_json::json!({ "ok": true })) }));
+
+    let server = tokio::spawn(async move {
+        App::new()
+            .routes(routes)
+            .serve(listener, async {
+                let _ = stop_rx.await;
+            })
+            .await
+    });
+
+    // Send an HTTP request to `http://{addr}/ping` (with reqwest, hyper, etc.)...
+    let _ = addr;
+
+    let _ = stop_tx.send(());
+    server.await.expect("join").expect("serve");
+}
+```
+
+### In-process router testing with `tower::ServiceExt`
+
+For fast unit tests of routes, extractors, and GraphQL handlers without opening a TCP socket, call `router.oneshot(request)` from `tower::ServiceExt`:
+
+```rust
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use orionrs::prelude::*;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn rejects_invalid_json_with_orion_error() {
+    let app = Router::new().route(
+        "/echo",
+        post(|Json(body): Json<serde_json::Value>| async move { Json(body) }),
+    );
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/echo")
+                .header("content-type", "application/json")
+                .body(Body::from("{invalid"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+```
+
+## Testing with MongoDB, Jobs, and Pulse
+
+Jobs (`orionrs-jobs`), transactions (`and_run2`), and batch Pulse receivers (`subscribe_batch`) use MongoDB replica-set features (transactions and cluster timestamps). Give each integration test its own temporary database name (for example, using a random suffix from `orionrs::mongo::random_id()`) and drop it at the end:
+
+```rust
+use orionrs::mongo;
+
+async fn test_db() -> mongo::mongodb::Database {
+    let name = format!("test_{}", mongo::random_id());
+    let url = format!("mongodb://localhost:27017/{name}?directConnection=true");
+    mongo::connect_url(&url).await.expect("connect test db")
+}
+```
+
+### Fast Jobs & Pulse timings in tests
+
+Both `JobsConfig` and `ConnectOptions` accept short poll intervals and lock timeouts so tests finish in milliseconds rather than waiting for the `3s` production defaults:
+
+```rust
+use std::time::Duration;
+use orionrs::jobs::{Jobs, JobsConfig};
+
+let handle = Jobs::new(db.clone())
+    .with_config(JobsConfig {
+        workers_count: 2,
+        poll_interval: Duration::from_millis(50),
+        default_lock_time: Duration::from_secs(5),
+        ..Default::default()
+    })
+    .job(my_job)
+    .start();
+
+// Schedule and await completion...
+handle.stop().await;
+```
+
+Always call `handle.stop().await` (for `JobsHandle`) and `pulse.close().await` (for `Pulse`) before dropping the test database so background tasks exit cleanly.
+
+## Testing Echoes RPC locally
+
+You can test Echoes requests end-to-end by starting `Echoes::new().password("test-secret").request(...).start().await?`, mounting its returned `Router` on `App::serve(listener, shutdown)`, and pointing a `Requester` at `format!("http://{addr}/echoes-services")`.

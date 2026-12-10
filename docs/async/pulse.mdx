@@ -1,0 +1,160 @@
+---
+title: 'Pulse Event Bus'
+description: 'Distributed, durable pub/sub with consumer groups, batch receivers, retries, and crash recovery on MongoDB'
+---
+
+`orionrs::pulse` (crate `orionrs-pulse`) is a durable, recoverable pub/sub system backed solely by MongoDB—no Kafka, RabbitMQ, or Redis required. It provides durable consumer groups, single and batch receivers, exponential backoff retries, renewable execution leases, and crash recovery, and is wire- and storage-compatible with `@orion-js/pulse`.
+
+## Mental model
+
+Pulse persists three collections (under `collection_prefix`, default `"orionjs.pulse"`):
+
+| Collection | Purpose |
+| --- | --- |
+| `{prefix}.events` | Immutable events (`topic`, `data`, `headers`, `publisher`, primary-assigned `sequence`, `createdAt`, `expiresAt`) |
+| `{prefix}.subscriptions` | Durable cursor, persisted delivery config (`configVersion`), and discovery lease for each `(consumerGroup, topic)` |
+| `{prefix}.deliveries` | Delivery queue state (`v2-pending`, `v2-processing`, `v2-success`, `v2-error`), active execution lease, retry attempts, and outcomes |
+
+Publishing stores one event. Each subscribed consumer group materializes its own deliveries independently:
+
+```text
+order.created
+     ├── billing       → replicas in `billing` share one delivery stream
+     ├── notifications → independent delivery stream
+     └── analytics     → independent delivery stream
+```
+
+Pulse uses polling and fenced leases rather than MongoDB Change Streams, making it resilient across failovers and replica restarts.
+
+## Connecting & quick start
+
+```rust
+use orionrs::pulse::{ConnectOptions, HandlerError, Pulse, SubscribeOptions};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrderCreated {
+    order_id: String,
+    total: i64,
+}
+
+// Reuse an existing Database, or connect with its own pool via ConnectOptions::from_url(url, "billing"):
+let pulse = Pulse::connect(ConnectOptions::new(db.clone(), "billing")).await?;
+
+let sub = pulse
+    .subscribe("order.created", SubscribeOptions::default(), |event| async move {
+        let payload: OrderCreated = event.data_as()?;
+        tracing::info!(id = event.id, order_id = payload.order_id, attempt = event.attempt, "Handled");
+        Ok::<_, HandlerError>(())
+    })
+    .await?;
+
+pulse
+    .publish("order.created", OrderCreated { order_id: "ord-1".into(), total: 2990 })
+    .await?;
+
+// Graceful shutdown:
+sub.unsubscribe().await;
+pulse.close().await;
+```
+
+### `ConnectOptions`
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `ConnectOptions::new(database, consumer_group)` | — | Shares an existing `mongodb::Database` (caller owns the client lifecycle). |
+| `ConnectOptions::from_url(url, consumer_group)` | — | Opens a dedicated client (`max_pool_size = 1`, `max_idle_time = 30s`, `tls_ca_file` from `MONGO_TLS_CA_FILE`). |
+| `.database_name(name)` | From URL | Required with `from_url` if the URI omits a database name. |
+| `.max_pool_size(n)` | `1` (`from_url`) | Increase only if you measure local pool contention. |
+| `.max_idle_time(duration)` | `30s` (`from_url`) | Idle connection timeout for `from_url`. |
+| `.tls_ca_file(path)` | `MONGO_TLS_CA_FILE` | Private TLS CA certificate path (`from_url`). |
+| `.collection_prefix(prefix)` | `"orionjs.pulse"` | Collection name prefix. |
+| `.event_retention(Option<Duration>)` | `Some(7 days)` | TTL on `{prefix}.events` (`None` keeps forever). |
+| `.history_retention(Option<Duration>)` | `Some(7 days)` | TTL on completed `{prefix}.deliveries` (`None` keeps forever). |
+| `.poll_interval(duration)` | `3s` | Coordinator poll interval when idle. |
+| `.worker_count(n)` | `4` | Total concurrent handler slots across this Pulse client. |
+| `.lock_timeout(duration)` | `30s` | Delivery execution lease duration (renewed every `lock_timeout / 3`). |
+| `.discovery_lock_timeout(duration)` | `10s` | Discovery leader lease duration per `(consumerGroup, topic)`. |
+| `.on_error(handler)` | `tracing::error!` | Callback for background coordinator/Mongo errors. |
+
+<Note>
+  Choose a `consumer_group` name that describes the service responsibility (e.g. `"billing"`), **not** a pod name or hostname. Replicas sharing a consumer group load-balance deliveries; changing the group name creates a new independent consumption cursor.
+</Note>
+
+## Publishing events
+
+- `pulse.publish(topic, data).await? -> PublishedEvent`
+- `pulse.publish_with_headers(topic, data, Some(headers)).await? -> PublishedEvent`
+
+`data` is serialized with `orionrs::mongo::date` support so `DateTime` fields are written as BSON dates. Each event receives a UUIDv7 `_id` and a server-assigned MongoDB cluster timestamp (`$currentDate: { sequence: { $type: "timestamp" } }`) for causal ordering.
+
+## Consuming events (`subscribe` & `subscribe_batch`)
+
+### Single-event consumer
+
+Your handler receives a `ReceivedEvent` (`id`, `topic`, `data`, `publisher`, `headers`, `created_at`, `expires_at`, `consumer_group`, `attempt` starting at `1`) and decodes payloads via `event.data_as::<T>()`:
+
+```rust
+let sub = pulse
+    .subscribe("order.created", SubscribeOptions::default(), |event| async move {
+        let data: OrderCreated = event.data_as()?;
+        process_order(data).await?;
+        Ok::<_, HandlerError>(())
+    })
+    .await?;
+```
+
+### Batch consumer (`subscribe_batch`)
+
+For high-throughput workloads where bulk writes or batched API calls amortize I/O, use `subscribe_batch`:
+
+```rust
+let sub = pulse
+    .subscribe_batch("analytics.event", SubscribeOptions::default(), 50, |events| async move {
+        tracing::info!(count = events.len(), "Processing batch");
+        for event in events {
+            let _payload: serde_json::Value = event.data_as()?;
+        }
+        Ok::<_, HandlerError>(())
+    })
+    .await?;
+```
+
+<Note>
+  `subscribe_batch` requires MongoDB transactions (a replica set or sharded cluster) to materialize multi-event deliveries and advance the subscription cursor atomically. `subscribe_batch` verifies transaction support up front and returns `PulseError::Configuration` on standalone servers.
+</Note>
+
+### `SubscribeOptions` & config convergence
+
+```rust
+use orionrs::pulse::{DeliveryMode, OffsetReset, SubscribeOptions};
+
+let options = SubscribeOptions {
+    config_version: Some(1),
+    offset_reset: Some(OffsetReset::Latest),       // Latest (default) or Earliest
+    delivery: Some(DeliveryMode::AtLeastOnce),     // AtLeastOnce (default) or AtMostOnce
+    max_retries: Some(5),                          // Default 3 (must be 0 for AtMostOnce)
+    retry_delay_ms: Some(1000.0),                  // Initial retry delay (default 1000ms)
+    retry_backoff_multiplier: Some(2.0),           // Exponential multiplier (default 2.0)
+    max_concurrency: Some(4),                      // Local per-topic cap (default worker_count; not persisted)
+};
+```
+
+Subscription configuration is persisted per `(consumerGroup, topic)` with `config_version` (default `0`):
+- A **higher** `config_version` updates the persisted subscription document.
+- A **lower** `config_version` adopts the newer persisted settings (safe during rolling deploys).
+- An **equal** `config_version` with different settings fails with `PulseError::Configuration`—always bump `config_version` when changing persisted subscription options.
+
+## Error handling, retries & `HandlerError::not_started`
+
+- Any error implementing `Display` converts into `HandlerError` automatically. Panics inside handlers are caught and converted into a `HandlerError`.
+- In `DeliveryMode::AtLeastOnce`, failed deliveries retry up to `max_retries` times with exponential backoff: `retry_delay_ms * retry_backoff_multiplier^(attempt - 1)`. Once retries are exhausted (or in `AtMostOnce`), the delivery moves to terminal status `"v2-error"`.
+- **Deferring without burning an attempt (`HandlerError::not_started`):** If a downstream dependency is temporarily unavailable before your handler starts work, return `Err(HandlerError::not_started("downstream paused", Duration::from_secs(5)))`. Pulse releases the delivery back to `"v2-pending"` without consuming an attempt and pauses claiming that topic on this process for the specified duration.
+
+## Reliability, leases & graceful shutdown
+
+- **Discovery leases:** One replica per `(consumerGroup, topic)` holds the discovery lease (`discovery_lock_timeout`), materializing deliveries and running background maintenance (reaping expired `"v2-processing"` deliveries whose workers crashed, and periodically cleaning up `"v2-success"` records behind the cursor).
+- **Execution heartbeats:** While a handler runs, Pulse automatically renews its delivery lease (`lock_timeout`) every `lock_timeout / 3` using a UUIDv7 fencing token.
+- **Strict index validation:** On `Pulse::connect`, Pulse creates and validates all required indexes across the three collections, failing with `PulseError::Index` if an existing index has incompatible options.
+- **Graceful shutdown (`pulse.close().await`):** Idempotently stops the coordinator, releases discovery leases immediately so other replicas take over, waits for all running handlers to finish, and closes the MongoDB client if created via `from_url`. Calling `close()` from inside a handler spawns shutdown cleanly to avoid deadlocking.
