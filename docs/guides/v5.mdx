@@ -17,7 +17,7 @@ Node services run side by side, and a service moved to Rust keeps its clients an
 
 ## The orionrs crates
 
-All crates are version 5 (currently `5.5.0`), target Rust edition 2024 (Rust `1.88+`;
+All crates are version 5 (currently `5.6.0`), target Rust edition 2024 (Rust `1.88+`;
 `orionrs-graphql` needs Rust `1.89+`), and live in
 [`crates/`](https://github.com/orionjs/orionjs/tree/master/crates):
 
@@ -152,7 +152,14 @@ async fn get_example(
 - `.mongo()` (from `orionrs::mongo::MongoResultExt`, on a `mongodb` result) answers like an Orionjs
   collection: a duplicate key is a `ValidationError` with `notUnique` for each field of the index
   (`{email: notUnique}`), and any other error an internal error with the server's message, like the
-  Node driver's. `orionrs::mongo::orion_error(&error)` converts one error.
+  Node driver's. `orionrs::mongo::orion_error(&error)` converts one error. The converted error keeps
+  only what clients see, so decide on the driver's error before converting it:
+  `orionrs::mongo::error_code(&error)` is the server's code (`11000`, `112`...),
+  `orionrs::mongo::is_duplicate_key(&error)` checks for `11000`, and `error.contains_label(...)` reads
+  the labels. For `session.withTransaction` of Node, use the driver's
+  `session.start_transaction().and_run2(async move |session| { ... })`: it retries on
+  `TransientTransactionError` and `UnknownTransactionCommitResult` for up to 120 seconds, like Node.
+  Return the driver's error from the closure so it can retry, and call `.mongo()` on the result.
 
 The `Jwt<Claims>` extractor validates `Authorization: Bearer <token>` headers using `jwt_secret` /
 `JWT_SECRET` (HS256) automatically from the env file, or a custom `JwtConfig` passed via
@@ -771,7 +778,8 @@ in `@orion-js/jobs` v2), to compute the next run or a retry from it instead of f
 
 Events scheduled with `scheduler.schedule(...)`, `scheduler.schedule_many(...)`, or JS
 `job.schedule()` run wherever the job is defined. Long-running Rust jobs can renew their lock with
-`context.extend_lock_time(duration).await` and check `context.is_stale()`. On shutdown the app waits
+`context.extend_lock_time(duration).await` and check `context.is_stale()`, or `select!` on
+`context.stale()` to clean up once the execution loses its lock (`onStale` in dogs). On shutdown the app waits
 for running jobs, so a job that runs until its work is done (a loop) should end with
 `context.stopping()` (or check `context.is_stopping()`):
 
