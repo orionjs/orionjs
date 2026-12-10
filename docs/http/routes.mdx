@@ -1,0 +1,170 @@
+---
+title: 'Routes, Extractors & Middleware'
+description: 'Build HTTP endpoints on Axum with Orionrs extractors, Tower middleware, and fallbacks'
+---
+
+HTTP routes in Orionrs are standard [axum](https://docs.rs/axum) routers passed to `App::routes(...)`. Paths match strictly, including case and trailing slashes: `/items/` and `/Items` do not match `/items`.
+
+## Defining routes
+
+Pass one or more `Router` instances to `App::routes(...)`. Each router can carry its own typed `State`:
+
+```rust
+use orionrs::prelude::*;
+
+#[derive(Clone)]
+struct AppState {
+    db: orionrs::mongo::mongodb::Database,
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn get_user(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let _ = state;
+    Ok(Json(serde_json::json!({ "id": id })))
+}
+
+let routes = Router::new()
+    .route("/health", get(health))
+    .route("/users/{id}", get(get_user))
+    .with_state(state);
+
+App::new().routes(routes).run().await?;
+```
+
+`App` serves requests with `into_make_service_with_connect_info::<SocketAddr>()`, so Axum's `ConnectInfo<SocketAddr>` extractor is available in handlers automatically.
+
+## Orionrs extractors
+
+`orionrs::extract` (re-exported in `orionrs::prelude::*`) wraps Axum's standard extractors so rejections return structured `400` Orion `UserError` JSON instead of plain-text errors:
+
+| Extractor | Description | Rejection code (`400`) |
+| --- | --- | --- |
+| `Json<T>` | Deserializes a JSON body; also implements `IntoResponse` with `application/json; charset=utf-8` | `invalidJson` |
+| `Path<T>` | Extracts typed path parameters | `invalidPath` |
+| `Query<T>` | Extracts standard flat URL query strings | `invalidQuery` |
+| `QsQuery<T>` | Extracts nested Express/`qs`-style query strings | `invalidQuery` |
+
+All four reject malformed client input with `Error::user_with_extra(code, message, json!({ "reason": "..." }))` (HTTP `400`). Server-side misconfigurations (such as an extractor mismatch returning a 5xx Axum rejection) map to `Error::Internal`.
+
+`Json<T>` and `Path<T>` also implement `OptionalFromRequest` / `OptionalFromRequestParts`, so `Option<Json<T>>` yields `None` when the request has no `Content-Type` header.
+
+### Express/`qs` query strings with `QsQuery`
+
+When migrating clients that send nested query parameters using the Node `qs` format—such as `filter[status]=active`, `ids[]=1&ids[]=2`, `ids[0]=1&ids[1]=2`, or `ids=1&ids=2`—use `QsQuery<T>`:
+
+```rust
+use orionrs::prelude::*;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Filter {
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListParams {
+    filter: Option<Filter>,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+async fn list_orders(QsQuery(params): QsQuery<ListParams>) -> Result<Json<serde_json::Value>> {
+    Ok(Json(serde_json::json!({
+        "status": params.filter.and_then(|f| f.status),
+        "ids": params.ids,
+    })))
+}
+```
+
+`QsQuery` uses `serde_qs` with form encoding enabled (`+` decoded as space, encoded brackets supported, default max nesting depth `5`).
+
+### JSON responses
+
+Returning `Json(value)` or an `orionrs::Error` always sets `Content-Type: application/json; charset=utf-8` (matching Express's `res.json()`). For custom status codes with the same header, use `orionrs_core::json_response(status, &value)`:
+
+```rust
+use axum::http::StatusCode;
+use axum::response::Response;
+
+async fn create() -> Response {
+    orionrs_core::json_response(StatusCode::CREATED, &serde_json::json!({ "created": true }))
+}
+```
+
+## Middleware
+
+`App::layer(...)` applies a [tower](https://docs.rs/tower) layer to every request handled by the app—your routes, Echoes RPC requests, and the fallback handler. As in Axum's `Router::layer`, the **last** layer added runs **first** on incoming requests.
+
+Because `App` installs `Extension(JwtConfig)` and `Extension(Shutdown)` outside user layers, middleware can inspect `JwtConfig` directly from `request.extensions()`:
+
+```rust
+use axum::extract::Request;
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use orionrs::prelude::*;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Claims {
+    sub: String,
+}
+
+async fn reject_invalid_tokens(request: Request, next: Next) -> Response {
+    let config = request.extensions().get::<JwtConfig>().cloned();
+    match config.map(|c| c.verify::<Claims>(request.headers())) {
+        Some(Err(error)) => error.into_response(),
+        _ => next.run(request).await,
+    }
+}
+
+App::new()
+    .routes(routes)
+    .layer(middleware::from_fn(reject_invalid_tokens))
+    .layer(tower_http::cors::CorsLayer::permissive())
+    .run()
+    .await?;
+```
+
+<Tip>
+  To attach middleware exclusively to Echoes RPC requests (for example, an internal-network guard), use [`Echoes::layer(...)`](/async/echoes#authentication-path-and-middleware) instead of `App::layer(...)`.
+</Tip>
+
+## Fallback handler
+
+By default, unmatched paths return Axum's `404 Not Found` and unmatched methods on existing paths return `405 Method Not Allowed`.
+
+Calling `App::fallback(handler)` installs `handler` as **both** the path fallback and the method-not-allowed fallback. Use this for catch-all handlers (such as short-link redirects or custom JSON 404 responses) instead of registering a `/{*path}` wildcard route:
+
+```rust
+use axum::http::Uri;
+use orionrs::prelude::*;
+
+async fn short_link_fallback(uri: Uri) -> Result<Json<serde_json::Value>> {
+    let code = uri.path().trim_start_matches('/');
+    Ok(Json(serde_json::json!({ "code": code })))
+}
+
+App::new()
+    .routes(Router::new().route("/health-check", get(|| async { "ok" })))
+    .fallback(short_link_fallback)
+    .run()
+    .await?;
+```
+
+## Body limits
+
+Axum applies a default `2 MB` body limit to extractors like `Json<T>` (and `GraphQLRequest`). To raise or lower it on a route or router, apply `axum::extract::DefaultBodyLimit`:
+
+```rust
+use axum::extract::DefaultBodyLimit;
+
+let routes = Router::new()
+    .route("/uploads", post(upload_handler))
+    .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
+```

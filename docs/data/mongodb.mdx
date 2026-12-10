@@ -1,0 +1,174 @@
+---
+title: 'MongoDB'
+description: 'Connect to MongoDB with typed IDs, BSON/JSON dates, safe inserts, index syncing, and transactions'
+---
+
+`orionrs::mongo` (crate `orionrs-mongo`) is an intentionally thin layer over the official [mongodb](https://docs.rs/mongodb) Rust driver (`mongodb` v3). You keep full access to `mongodb::Database`, `Collection<T>`, aggregations, and sessions, while gaining Orion-compatible connections, typed IDs, date serialization, safe inserts, index synchronization, and error mapping.
+
+## Connecting to MongoDB
+
+```rust
+use orionrs::mongo;
+use orionrs::prelude::*;
+
+// Main connection: reads `mongo_url` from env file or `MONGO_URL` from process env.
+let db = mongo::connect(env()).await?;
+
+// Named connection: reads `mongo_url_analytics` or `MONGO_URL_ANALYTICS`.
+let analytics_db = mongo::connect_named(env(), "analytics").await?;
+
+// Direct URL (reads `MONGO_TLS_CA_FILE` from process env if TLS is enabled):
+let other_db = mongo::connect_url("mongodb://localhost:27017/other").await?;
+```
+
+### Connection pool & TLS defaults
+
+- **Pool size:** Defaults `max_pool_size` to **`100`** (matching the Node MongoDB driver; the Rust driver defaults to `10`) unless the URL sets `maxPoolSize`.
+- **Database name:** The connection URI must include a default database name; otherwise `connect*` returns `mongo::Error::MissingDatabase`.
+- **Private TLS CA:** When TLS is enabled in the URL and no CA file is configured in the URI, `mongo::connect` / `connect_named` / `client_options*` automatically read `mongo_tls_ca_file` / `MONGO_TLS_CA_FILE` (equivalent to `NODE_EXTRA_CA_CERTS`).
+
+To customize `ClientOptions` (such as `app_name` or read preference) before connecting:
+
+```rust
+let mut options = mongo::client_options(env(), "main").await?;
+options.app_name = Some("billing-service".into());
+let db = mongo::connect_with(options)?;
+```
+
+Use `mongo::client_options_for_url(env(), url).await?` to build `ClientOptions` from a custom URL while still honoring `mongo_tls_ca_file` from the env file.
+
+## Models, typed IDs (`Id<T>`), and dates
+
+`Id<T>` is a zero-overhead typed wrapper around a `String` ID. An `Id<User>` cannot be passed where an `Id<Order>` is expected, yet it serializes as a plain string in both MongoDB and JSON:
+
+```rust
+use orionrs::mongo::bson::DateTime;
+use orionrs::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Order {
+    #[serde(rename = "_id")]
+    pub id: Id<Order>,
+    pub customer_id: Id<Customer>,
+    pub total: f64,
+    #[serde(with = "orionrs::mongo::date")]
+    pub created_at: DateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "orionrs::mongo::date::option")]
+    pub paid_at: Option<DateTime>,
+}
+
+impl IdPrefix for Order {
+    const PREFIX: &'static str = "ord";
+}
+```
+
+### ID generators
+
+| Function / method | Output |
+| --- | --- |
+| `Id::<Order>::new()` | `"{PREFIX}-{uuidv7}"` (e.g. `"ord-0195..."`), time-sortable |
+| `mongo::typed_id("ord")` | Plain `String` with `"{prefix}-{uuidv7}"` |
+| `mongo::random_id()` | 17-character unmistakable alphanumeric string |
+| `mongo::random_id_with_length(n)` | `n`-character unmistakable alphanumeric string |
+| `mongo::object_id()` | 24-character `ObjectId` hex string |
+
+`Id<T>` implements `Clone`, `Eq`, `Ord`, `Hash`, `Display`, `FromStr`, `AsRef<str>`, `Borrow<str>`, `Serialize`, `Deserialize`, and `Into<bson::Bson>` (`Bson::String`), plus `Id::from_string(...)`, `.as_str()`, and `.into_string()`. Deserializing `Id<T>` does not reject legacy IDs without a prefix.
+
+## Safe inserts (`InsertExt`)
+
+Prefer `.insert(&doc)` and `.insert_all(&docs)` (from `InsertExt`, included in `orionrs::prelude::*`) over the driver's raw `insert_one` / `insert_many`:
+
+```rust
+let orders = db.collection::<Order>("orders");
+
+let id: String = orders.insert(&order).await?;
+let ids: Vec<String> = orders.insert_all(&[first, second]).await?;
+```
+
+Why `InsertExt`:
+1. **Enforces string `_id`:** Rejects documents missing a non-empty string `_id` before touching MongoDB, preventing accidental `ObjectId` writes that break string-ID queries.
+2. **Preserves BSON dates:** Serializes in non-human-readable mode so `orionrs::mongo::date` fields are stored as native BSON `DateTime`.
+3. **Maps duplicate keys automatically:** Uses `.mongo()`, turning MongoDB code `11000` into a `ValidationError` (`{ field: "notUnique" }`).
+4. **Empty batch safe:** `insert_all(&[])` returns `Ok(vec![])` without hitting the database.
+
+## BSON dates & `to_document` / `from_document`
+
+`orionrs::mongo::date` (and `orionrs::mongo::date::option`) inspects Serde's `is_human_readable()` flag:
+- **BSON (driver / MongoDB):** writes a native BSON `DateTime`.
+- **JSON (HTTP / GraphQL):** writes an ISO-8601 UTC millisecond string (`"2026-01-01T00:00:00.000Z"`).
+- **Deserializing:** accepts both BSON `DateTime` and RFC 3339 strings.
+
+<Warning>
+  The upstream `bson::to_document` and `bson::to_bson` functions serialize in human-readable mode, which would turn `orionrs::mongo::date` fields into **strings** inside `$set` updates. Always use `orionrs::mongo::to_document`, `to_bson`, `from_document`, and `from_bson` instead.
+</Warning>
+
+```rust
+let changes = mongo::to_document(&update)?;
+orders.update_one(doc! { "_id": &id }, doc! { "$set": changes }).await.mongo()?;
+```
+
+### JS numbers & `undefined` cleanup
+
+- **`orionrs::mongo::js_number`** (`#[serde(with = "orionrs::mongo::js_number")]` or `js_number::option`, and function `mongo::js_number(f64) -> Bson`): writes whole numbers in `i32` range (excluding `-0.0`) as `Bson::Int32` and all other floats as `Bson::Double`, matching the Node MongoDB driver.
+- **`mongo::remove_undefined(&mut document)`**: recursively strips keys whose value is `Bson::Undefined` and replaces `Bson::Undefined` inside arrays with `Bson::Null`. Useful before saving raw `Document` params received from legacy JS Echoes callers.
+
+## Indexes (`ensure_indexes`)
+
+Synchronize a collection's indexes on startup with `mongo::ensure_indexes`:
+
+```rust
+use orionrs::mongo::{self, IndexConflicts, bson::doc, mongodb::{IndexModel, options::IndexOptions}};
+
+let users = db.collection::<User>("users");
+
+mongo::ensure_indexes(&users, [
+    IndexModel::builder()
+        .keys(doc! { "email": 1 })
+        .options(IndexOptions::builder().unique(true).build())
+        .build(),
+])
+.await;
+```
+
+- By default (`IndexConflicts::Replace`), if an index already exists with conflicting options or name (MongoDB codes `85`/`86`), it drops the old index and creates the new one (attempting to restore the old index if creation fails).
+- Individual failures are logged at `WARN` without crashing startup.
+- Any existing indexes on the collection not present in your list (other than `_id_`) are logged as warnings.
+- On huge collections where dropping and rebuilding an index during deploy would be dangerous, use `IndexConflicts::Log` to keep the existing index intact and only log the conflict:
+
+```rust
+mongo::ensure_indexes_with(&users, indexes, IndexConflicts::Log).await;
+```
+
+## MongoDB errors & transactions
+
+### Converting errors with `.mongo()`
+
+`.mongo()` (from `MongoResultExt`) and `mongo::orion_error(&err)` convert `mongodb::error::Error` into `orionrs::Error`:
+- Duplicate key (`11000`) → `Error::Validation` with `notUnique` for every field parsed from the conflicting index name (including compound indexes).
+- All other errors → `Error::Internal` with the MongoDB server message.
+
+Because `orionrs::Error` only retains client-facing data, inspect the raw driver error **before** calling `.mongo()` when you need error codes or transaction labels:
+
+- `mongo::error_code(&err) -> Option<i32>` — extracts the server error code (`11000`, `112` WriteConflict, etc.), which the official Rust driver keeps private.
+- `mongo::is_duplicate_key(&err) -> bool` — shorthand for `error_code(&err) == Some(11000)`.
+- `err.contains_label("TransientTransactionError")` — reads driver error labels directly.
+
+### Transactions with retries (`and_run2`)
+
+The official `mongodb` 3.x driver provides `session.start_transaction().and_run2(...)`, which implements the same retry loop as Node's `session.withTransaction` (retrying on `TransientTransactionError` and `UnknownTransactionCommitResult` for up to 120 seconds). Return the raw `mongodb::error::Error` inside the closure so the driver can retry, then call `.mongo()` on the outer result:
+
+```rust
+let mut session = db.client().start_session().await.mongo()?;
+
+session
+    .start_transaction()
+    .and_run2(async move |session| {
+        orders.insert_one(&order).session(&mut *session).await?;
+        ledger.insert_one(&entry).session(&mut *session).await?;
+        Ok(())
+    })
+    .await
+    .mongo()?;
+```

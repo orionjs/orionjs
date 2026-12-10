@@ -1,13 +1,51 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
-  "name": "Orionjs",
+  "name": "Orionrs",
   "colors": {
     "primary": "#005bbc",
     "light": "#07C983",
     "dark": "#15803D"
   },
   "favicon": "/logo/light.svg",
+  "redirects": [
+    {
+      "source": "/guides/v5",
+      "destination": "/overview/introduction"
+    },
+    {
+      "source": "/guides/upgrading-to-v5",
+      "destination": "/guides/migrating-from-v4"
+    },
+    {
+      "source": "/overview/controllers/jobs",
+      "destination": "/async/jobs"
+    },
+    {
+      "source": "/overview/other-modules/pulse/introduction",
+      "destination": "/async/pulse"
+    },
+    {
+      "source": "/overview/other-modules/pulse/consuming",
+      "destination": "/async/pulse"
+    },
+    {
+      "source": "/overview/other-modules/pulse/reliability",
+      "destination": "/async/pulse"
+    },
+    {
+      "source": "/overview/other-modules/env",
+      "destination": "/data/env"
+    },
+    {
+      "source": "/guides/repl",
+      "destination": "/v4/guides/repl"
+    },
+    {
+      "source": "/guides/rust",
+      "destination": "/v4/guides/rust"
+    }
+  ],
   "navigation": {
     "versions": [
       {
@@ -15,102 +53,36 @@
         "default": true,
         "tabs": [
           {
-            "tab": "Overview",
+            "tab": "Documentation",
             "groups": [
               {
                 "group": "Get Started",
+                "pages": ["overview/introduction", "overview/quickstart", "overview/architecture"]
+              },
+              {
+                "group": "HTTP & Core",
+                "pages": ["http/routes", "http/errors", "http/validation", "http/auth"]
+              },
+              {
+                "group": "GraphQL",
                 "pages": [
-                  "overview/introduction",
-                  "overview/quickstart",
-                  "overview/project-structure",
-                  "overview/deploying"
+                  "graphql/overview",
+                  "graphql/inputs-and-pagination",
+                  "graphql/subscriptions"
                 ]
               },
               {
-                "group": "Essentials",
-                "pages": [
-                  "overview/essentials/services",
-                  "overview/essentials/repositories",
-                  "overview/essentials/controllers",
-                  {
-                    "group": "Schemas",
-                    "pages": [
-                      "overview/essentials/schema/intro",
-                      "overview/essentials/schema/properties",
-                      "overview/essentials/schema/validation",
-                      "overview/essentials/schema/advanced",
-                      "overview/essentials/schema/serialization",
-                      "overview/essentials/schema/types",
-                      "overview/essentials/schema/graphql",
-                      "overview/essentials/schema/mongodb"
-                    ]
-                  },
-                  {
-                    "group": "Mongodb",
-                    "pages": [
-                      "overview/essentials/mongodb/intro",
-                      "overview/essentials/mongodb/collections",
-                      "overview/essentials/mongodb/operations",
-                      "overview/essentials/mongodb/dataloader",
-                      "overview/essentials/mongodb/indexes",
-                      "overview/essentials/mongodb/transactions",
-                      "overview/essentials/mongodb/connections",
-                      "overview/essentials/mongodb/searchTokens"
-                    ]
-                  }
-                ]
+                "group": "Data & Configuration",
+                "pages": ["data/mongodb", "data/env", "data/logging"]
               },
               {
-                "group": "Controllers",
-                "pages": [
-                  "overview/controllers/routes",
-                  "overview/controllers/resolvers",
-                  "overview/controllers/modelResolvers",
-                  {
-                    "group": "tRPC",
-                    "pages": [
-                      "overview/controllers/trpc/intro",
-                      "overview/controllers/trpc/procedures",
-                      "overview/controllers/trpc/server",
-                      "overview/controllers/trpc/paginated"
-                    ]
-                  },
-                  "overview/controllers/jobs",
-                  "overview/controllers/echoes"
-                ]
+                "group": "Background & Messaging",
+                "pages": ["async/jobs", "async/pulse", "async/echoes"]
               },
               {
-                "group": "Other Modules",
-                "pages": [
-                  "overview/other-modules/cli",
-                  "overview/other-modules/env",
-                  "overview/other-modules/crypto",
-                  "overview/other-modules/helpers",
-                  "overview/other-modules/logger",
-                  "overview/other-modules/migrations",
-                  {
-                    "group": "Pulse",
-                    "pages": [
-                      "overview/other-modules/pulse/introduction",
-                      "overview/other-modules/pulse/publishing",
-                      "overview/other-modules/pulse/consuming",
-                      "overview/other-modules/pulse/reliability",
-                      "overview/other-modules/pulse/api-reference"
-                    ]
-                  },
-                  "overview/other-modules/vectors"
-                ]
+                "group": "Guides",
+                "pages": ["guides/testing", "guides/migrating-from-v4", "guides/deploying"]
               }
-            ]
-          },
-          {
-            "tab": "Guides",
-            "pages": [
-              "guides/v5",
-              "guides/upgrading-to-v5",
-              "guides/bun",
-              "guides/repl",
-              "guides/v4"
             ]
           },
           {
@@ -240,9 +212,14 @@
     "global": {
       "anchors": [
         {
-          "anchor": "Github",
+          "anchor": "GitHub",
           "href": "https://github.com/orionjs/orionjs",
           "icon": "github"
+        },
+        {
+          "anchor": "crates.io",
+          "href": "https://crates.io/crates/orionrs",
+          "icon": "box"
         }
       ]
     }

@@ -1,126 +1,171 @@
 ---
 title: 'Quickstart'
-description: 'Get started quickly with Orionjs by using our example project'
+description: 'Create and run your first Orionrs service in Rust'
 ---
 
-This guide will help you set up a new Orionjs project quickly by using our example repository.
+This guide walks through creating a minimal Rust service with `orionrs`, connecting to MongoDB, adding typed HTTP routes with validation, and running it with graceful shutdown.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) (v1.0 or later) — the default runtime
-- [MongoDB](https://www.mongodb.com/) (local instance or connection string)
-- Basic knowledge of TypeScript
-- [Rust](https://rustup.rs/) (1.88 or later) — optional, only needed for [Orion v5 services in Rust](/guides/v5)
+- **Rust `1.88+`** (or **`1.89+`** if you add `orionrs-graphql`)
+- A **MongoDB** instance (optional if your service does not use MongoDB, Jobs, or Pulse)
 
-<Note>
-  Node.js (v22+) is also supported. See [Using Node.js instead of Bun](#using-nodejs-instead-of-bun) below.
-</Note>
+<Steps>
+  <Step title="Create a new Rust project">
+    ```bash
+    cargo new my-service
+    cd my-service
+    ```
+  </Step>
 
-## Using the Example Project
+  <Step title="Add dependencies">
+    Update `Cargo.toml` to use Rust edition 2024 and add `orionrs`, `serde`, and `tokio`:
 
-The fastest way to get started with Orionjs is to use our example project. It provides a fully functioning application that demonstrates the core features and best practices.
+    ```toml Cargo.toml
+    [package]
+    name = "my-service"
+    version = "0.1.0"
+    edition = "2024"
+    rust-version = "1.88"
 
-```bash
-# Clone the starter repository
-git clone https://github.com/orionjs/orionjs-services-starter
+    [dependencies]
+    orionrs = "5"
+    serde = { version = "1", features = ["derive"] }
+    tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+    ```
 
-# Navigate to the project directory
-cd orionjs-services-starter
+    If you also plan to serve GraphQL, add:
 
-# Install dependencies
-bun install
-```
+    ```toml
+    async-graphql = "7.2"
+    orionrs-graphql = "5"
+    ```
+  </Step>
 
-## Project Structure
+  <Step title="Write a minimal service">
+    Replace `src/main.rs` with an `App` that serves a health check and a MongoDB-backed item endpoint:
 
-The example project follows the standard Orionjs structure:
+    ```rust src/main.rs
+    use orionrs::mongo::{self, bson::{DateTime, doc}, mongodb::Collection};
+    use orionrs::prelude::*;
+    use serde::{Deserialize, Serialize};
 
-```
-example/
-├── app/                # Main application code
-│   ├── config/         # Application configuration
-│   ├── exampleComponent/ # Example component implementation
-│   ├── env.d.ts        # Environment type definitions
-│   └── index.ts        # Application entry point
-├── .env.local.yml      # Environment variables
-├── package.json        # Project dependencies
-├── start.sh            # Start script for local development
-└── tsconfig.json       # TypeScript configuration
-```
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Item {
+        #[serde(rename = "_id")]
+        id: Id<Item>,
+        name: String,
+        #[serde(with = "orionrs::mongo::date")]
+        created_at: DateTime,
+    }
 
-For a more detailed explanation of the project structure, check out our [Project Structure](/overview/project-structure) guide.
+    impl IdPrefix for Item {
+        const PREFIX: &'static str = "itm";
+    }
 
-## Running the Application
+    #[derive(Deserialize)]
+    struct CreateItem {
+        name: Option<String>,
+    }
 
-Before running the application, make sure you have MongoDB running. The example project is configured to connect to `mongodb://localhost:3003/example` by default.
+    enum ItemError {
+        NotFound,
+    }
 
-You can start the application in development mode using:
+    impl From<ItemError> for Error {
+        fn from(error: ItemError) -> Self {
+            match error {
+                ItemError::NotFound => Error::user("notFound", "Item not found"),
+            }
+        }
+    }
 
-```bash
-# Using the provided start script
-./start.sh
+    async fn create_item(
+        State(items): State<Collection<Item>>,
+        Json(input): Json<CreateItem>,
+    ) -> Result<Json<Item>> {
+        let name = input.name.as_deref().map(orionrs::js::trim);
+        let mut validator = Validator::new();
+        validator.string("name", name).required().max_len(100);
+        validator.finish()?;
 
-# Or manually
-export ORION_ENV_SECRET_KEY=pk+uJ3wTEZxuDWKF6zdeypUzQQNkKE3i+bnfHe6g+RU=
-export ORION_ENV_FILE_PATH=.env.local.yml
-export PORT=3010
-bunx orion dev
-```
+        let item = Item {
+            id: Id::new(),
+            name: name.unwrap_or_default().to_string(),
+            created_at: DateTime::now(),
+        };
+        items.insert(&item).await?;
+        Ok(Json(item))
+    }
 
-The application will start with Bun's built-in watch mode. Any file changes will automatically restart the server. You can access it at `http://localhost:3010`.
+    async fn get_item(
+        State(items): State<Collection<Item>>,
+        Path(id): Path<Id<Item>>,
+    ) -> Result<Json<Item>> {
+        let item = items
+            .find_one(doc! { "_id": id })
+            .await
+            .mongo()?
+            .ok_or(ItemError::NotFound)?;
+        Ok(Json(item))
+    }
 
-## Using Node.js Instead of Bun
+    #[tokio::main]
+    async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        orionrs::logging::init();
 
-If you prefer to use Node.js, pass the `--node` flag to any CLI command:
+        let db = mongo::connect(env()).await?;
+        let items = db.collection::<Item>("items");
 
-```bash
-# Dev mode with Node.js (uses tsx watch)
-bunx orion dev --node
+        let routes = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route("/items", post(create_item))
+            .route("/items/{id}", get(get_item))
+            .with_state(items);
 
-# Production mode with Node.js
-bunx orion prod --node
-```
+        App::new()
+            .routes(routes)
+            .complete_requests()
+            .run()
+            .await?;
 
-When using Node.js you'll also need [tsx](https://tsx.is/) installed in your project.
+        Ok(())
+    }
+    ```
+  </Step>
 
-## Key Features of the Example
+  <Step title="Run the service">
+    Pass `MONGO_URL` directly (or point `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY` to an encrypted `orion-env` YAML file):
 
-The example project demonstrates several key features of Orionjs:
+    ```bash
+    MONGO_URL="mongodb://localhost:27017/my_service" cargo run
+    ```
 
-- Component-based architecture
-- Configuration management
-- Environment variable handling
-- TypeScript integration
-- Project structure best practices
+    The server binds to `0.0.0.0:3000` by default (override via `http_port` in the env file or `PORT` in the process environment).
 
-## Learning from the Example
+    Test it with `curl`:
 
-We recommend exploring the example code to understand:
+    ```bash
+    curl -X POST http://localhost:3000/items \
+      -H "Content-Type: application/json" \
+      -d '{"name": "First item"}'
+    ```
 
-1. How components are organized and structured
-2. Configuration patterns for different environments
-3. The integration between different Orionjs modules
-4. How to set up and manage environment variables securely
+    Sending an empty name returns a `400` Orion `ValidationError`:
 
-## Customizing the Example
+    ```bash
+    curl -X POST http://localhost:3000/items \
+      -H "Content-Type: application/json" \
+      -d '{"name": "   "}'
+    # {"error":"validationError","message":"Validation Error","validationErrors":{"name":"required"},"labels":{}}
+    ```
+  </Step>
+</Steps>
 
-After getting the example running, you can start customizing it:
+## Next steps
 
-1. Create your own components following the same structure
-2. Add or modify HTTP controllers for REST endpoints
-3. Implement GraphQL resolvers and models
-4. Set up background jobs or event-driven features with Echoes
-5. Configure database connections for your specific needs
-
-## Next Steps
-
-After exploring the example project, check out our other documentation sections to learn more about specific aspects of Orionjs:
-
-- [Controllers](/overview/essentials/controllers)
-- [Models and Schemas](/overview/essentials/schema/intro)
-- [Services](/overview/essentials/services)
-- [GraphQL](/overview/controllers/resolvers)
-- [Orion v5 in Rust](/guides/v5)
-- [Upgrading from v4](/guides/upgrading-to-v5)
-
-Happy coding with Orionjs!
+- Understand the [App lifecycle and graceful shutdown](/overview/architecture)
+- Add [JWT authentication](/http/auth) and [middleware](/http/routes#middleware)
+- Expose a [GraphQL API](/graphql/overview)
+- Schedule [background jobs](/async/jobs) or connect [Pulse](/async/pulse) and [Echoes](/async/echoes)
