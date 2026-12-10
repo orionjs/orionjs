@@ -368,7 +368,8 @@ async fn long_jobs_extend_their_lock_or_become_stale() {
             let record = context.record();
             runs.lock().unwrap().push((record.tries, record.was_stale, record.priority));
             if context.tries() == 1 {
-                tokio::time::sleep(Duration::from_millis(600)).await;
+                // `onStale` of dogs.
+                tokio::time::timeout(Duration::from_secs(5), context.stale()).await.unwrap();
                 assert!(context.is_stale());
             }
             Ok(())

@@ -125,7 +125,7 @@ mod indexes;
 mod insert;
 
 pub use convert::{from_bson, from_document, to_bson, to_document};
-pub use errors::{MongoResultExt, orion_error};
+pub use errors::{MongoResultExt, error_code, is_duplicate_key, orion_error};
 pub use id::{Id, IdPrefix};
 pub use insert::InsertExt;
 pub use indexes::{IndexConflicts, ensure_indexes, ensure_indexes_with};

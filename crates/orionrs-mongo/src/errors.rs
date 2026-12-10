@@ -35,6 +35,20 @@ impl<T> MongoResultExt<T> for Result<T, mongodb::error::Error> {
     }
 }
 
+/// The code the server answered with (`11000` for a duplicate key, `112` for a write conflict),
+/// which the driver doesn't expose: of the command, the write, the first failed write of an
+/// `insert_many`, or the write concern. `None` for errors that aren't the server's (network,
+/// serialization...). Read the labels (`TransientTransactionError`...) with
+/// `error.contains_label(...)`, before converting the error with [`MongoResultExt::mongo`].
+pub fn error_code(error: &mongodb::error::Error) -> Option<i32> {
+    server_error(error).map(|(code, _)| code)
+}
+
+/// A unique index refused the write (code `11000`).
+pub fn is_duplicate_key(error: &mongodb::error::Error) -> bool {
+    error_code(error) == Some(11000)
+}
+
 /// The code and message the server answered.
 fn server_error(error: &mongodb::error::Error) -> Option<(i32, &str)> {
     match error.kind.as_ref() {
@@ -87,6 +101,12 @@ mod tests {
         assert_eq!(error.message(), "Validation Error: {userId: notUnique, websiteId: notUnique}");
         let error = users.update_one(doc! {"_id": "a"}, doc! {"$bad": {"a": 1}}).await.mongo().unwrap_err();
         assert!(matches!(&error, orionrs_core::Error::Internal(message) if message.starts_with("Unknown modifier: $bad")), "{error:?}");
+
+        let error = users.insert_one(doc! {"_id": "a"}).await.unwrap_err();
+        assert!(super::is_duplicate_key(&error));
+        let error = users.update_one(doc! {"_id": "a"}, doc! {"$bad": {"a": 1}}).await.unwrap_err();
+        assert_eq!(super::error_code(&error), Some(9));
+        assert!(!super::is_duplicate_key(&error));
         db.drop().await.unwrap();
     }
 

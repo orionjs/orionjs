@@ -72,6 +72,14 @@ impl JobContext {
         self.inner.lock.borrow().lost
     }
 
+    /// Resolves once this execution becomes stale (right away if it is), like `onStale` in
+    /// dogs: `select!` on it to clean up or stop. A job that doesn't renew its lock keeps
+    /// running after it, detached, and its result is ignored.
+    pub async fn stale(&self) {
+        let mut lock = self.inner.lock.subscribe();
+        let _ = lock.wait_for(|lock| lock.lost).await;
+    }
+
     /// Locks the job for `duration` from now. Call it periodically in long jobs so they don't
     /// become stale. Does nothing once the execution finished or became stale.
     pub async fn extend_lock_time(&self, duration: Duration) -> Result<()> {
