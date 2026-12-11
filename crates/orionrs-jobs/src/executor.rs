@@ -75,10 +75,17 @@ pub(crate) async fn execute(
 
     let context = JobContext::new(record.clone(), shared.repo.clone(), deadline, shared.subscribe_stop());
     let execution = Execution { shared: &shared, job: &job, record, started_at: DateTime::now() };
-    let task = tokio::spawn((job.handler)(
-        execution.record.params.clone().unwrap_or(Bson::Null),
-        context.clone(),
-    ));
+    let params = execution.record.params.clone().unwrap_or(Bson::Null);
+    let run = match &shared.around {
+        Some(around) => {
+            let handler = job.handler.clone();
+            let handler_context = context.clone();
+            let inner = Box::pin(async move { handler(params, handler_context).await });
+            around(&execution.record.name, inner)
+        }
+        None => (job.handler)(params, context.clone()),
+    };
+    let task = tokio::spawn(run);
     let handler = task.abort_handle();
     let renew_lock_time = job.renew_lock.then_some(lock_time);
     match watch_task(&context, task, renew_lock_time).await {

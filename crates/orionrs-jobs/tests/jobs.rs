@@ -602,3 +602,108 @@ async fn pools_claim_their_own_jobs_with_their_own_workers() {
     quick_handle.stop().await;
     db.drop().await.unwrap();
 }
+
+#[derive(Serialize, Deserialize)]
+struct WrappedEvent {}
+
+impl Job for WrappedEvent {
+    const NAME: &'static str = "wrappedEvent";
+}
+
+tokio::task_local! {
+    static TRACKED_JOB: String;
+}
+
+/// `Jobs::around` wraps both recurrent and event jobs in the same tokio task that polls the
+/// handler (verified with `tokio::task_local!`), and multiple hooks compose outermost-last.
+#[tokio::test]
+async fn around_wraps_recurrent_and_event_jobs_in_the_same_task() {
+    let db = test_db("around").await;
+    let trace = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    let recurrent_trace = trace.clone();
+    let recurrent = RecurrentJob::every("wrappedTick", Duration::from_secs(60), move |_| {
+        let trace = recurrent_trace.clone();
+        async move {
+            let label = TRACKED_JOB.try_with(Clone::clone).unwrap_or_default();
+            trace.lock().unwrap().push(format!("body:{label}"));
+            Ok(doc! {"from": label})
+        }
+    });
+
+    let event_trace = trace.clone();
+    let event = EventJob::new(move |_: WrappedEvent, _| {
+        let trace = event_trace.clone();
+        async move {
+            let label = TRACKED_JOB.try_with(Clone::clone).unwrap_or_default();
+            trace.lock().unwrap().push(format!("body:{label}"));
+            Err::<(), Error>(Error::internal(format!("boom:{label}")))
+        }
+    });
+
+    let inner_trace = trace.clone();
+    let outer_trace = trace.clone();
+    let jobs = Jobs::new(db.clone())
+        .with_config(fast_config())
+        .job(recurrent)
+        .job(event)
+        .around(move |name, run| {
+            let trace = inner_trace.clone();
+            let label = format!("job {name}");
+            Box::pin(TRACKED_JOB.scope(label.clone(), async move {
+                trace.lock().unwrap().push(format!("inner:enter:{label}"));
+                let result = run.await;
+                trace.lock().unwrap().push(format!("inner:exit:{label}"));
+                result
+            }))
+        })
+        .around(move |name, run| {
+            let trace = outer_trace.clone();
+            let name = name.to_string();
+            Box::pin(async move {
+                trace.lock().unwrap().push(format!("outer:enter:{name}"));
+                let result = run.await;
+                trace.lock().unwrap().push(format!("outer:exit:{name}"));
+                result
+            })
+        });
+
+    let scheduler = jobs.scheduler();
+    let handle = jobs.start();
+    scheduler.schedule(&WrappedEvent {}, ScheduleOptions::new()).await.unwrap();
+    wait_until(async || {
+        find_all(&history(&db), by_name("wrappedTick")).await.len() == 1
+            && find_all(&history(&db), by_name("wrappedEvent")).await.len() == 1
+    })
+    .await;
+    handle.stop().await;
+
+    let tick_exec = find_one(&history(&db), by_name("wrappedTick")).await.unwrap();
+    assert_eq!(tick_exec.get_str("status").unwrap(), "success");
+    assert_eq!(tick_exec.get_document("result").unwrap(), &doc! {"from": "job wrappedTick"});
+
+    let event_exec = find_one(&history(&db), by_name("wrappedEvent")).await.unwrap();
+    assert_eq!(event_exec.get_str("status").unwrap(), "error");
+    assert_eq!(event_exec.get_str("errorMessage").unwrap(), "boom:job wrappedEvent");
+
+    let entries = trace.lock().unwrap().clone();
+    for name in ["wrappedTick", "wrappedEvent"] {
+        let filtered: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.ends_with(name))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            filtered,
+            vec![
+                format!("outer:enter:{name}").as_str(),
+                format!("inner:enter:job {name}").as_str(),
+                format!("body:job {name}").as_str(),
+                format!("inner:exit:job {name}").as_str(),
+                format!("outer:exit:{name}").as_str(),
+            ],
+        );
+    }
+
+    db.drop().await.unwrap();
+}

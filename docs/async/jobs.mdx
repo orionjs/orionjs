@@ -193,6 +193,27 @@ EventJob::new(|params: ImportFile, _ctx| async move { import_file(params).await 
 - Transient renewal failures (e.g. a brief MongoDB hiccup) are logged and retried on the next tick.
 - If the lock actually expires or is taken by another worker, the handler task is **aborted** (dropped at its next `.await`) so two workers never execute the same fenced job concurrently.
 
+## Wrapping executions (`Jobs::around`)
+
+Use `Jobs::around` to wrap every execution of every job (both recurrent and event) in the **same Tokio task** that polls the handler—ideal for tracing spans, timing metrics, or per-task memory tracking without modifying individual job handlers:
+
+```rust
+let jobs = Jobs::new(db.clone())
+    .job(my_recurrent_job)
+    .job(my_event_job)
+    .around(|name, run| {
+        let name = name.to_string();
+        Box::pin(async move {
+            let started = std::time::Instant::now();
+            let result = run.await;
+            tracing::info!(job = name, elapsed_ms = started.elapsed().as_millis(), "Job finished");
+            result
+        })
+    });
+```
+
+Calling `.around(...)` multiple times composes wrappers so the most recently added runs outermost. When `around` is not set, executions incur no extra wrapper overhead.
+
 ## Error handling & `on_max_tries_reached`
 
 When a handler returns `Err(error)`:
