@@ -1,143 +1,71 @@
 ---
-title: 'App Lifecycle & Architecture'
-description: 'How App wires routes, middleware, jobs, echoes, and graceful shutdown'
+title: "Application lifecycle"
+description: "Decide where to put state, which requests should finish after a disconnect and how to stop workers."
 ---
 
-`orionrs::App` is the top-level entry point of an Orionrs service. It composes your Axum routes, Tower middleware, JWT configuration, Echoes service, and background job pools into a single process with coordinated startup and shutdown.
-
-## Building an `App`
+Create shared clients once at startup. Give each router its own state with `with_state`, then merge the routers into `App`. A handler can clone a database handle or an `Arc` without opening a connection per request.
 
 ```rust
 use orionrs::prelude::*;
+use std::sync::Arc;
 
-App::new()
-    .routes(http_routes)
-    .routes(graphql_routes)
-    .jwt(jwt_config)
-    .jobs(fast_jobs)
-    .jobs(slow_jobs)
-    .echoes(echoes)
-    .layer(cors_layer)
-    .complete_requests()
-    .fallback(not_found_handler)
-    .run()
-    .await?;
-```
+fn catalog(name: Arc<str>) -> Router {
+    Router::new()
+        .route("/catalog", get(|State(name): State<Arc<str>>| async move {
+            name.to_string()
+        }))
+        .with_state(name)
+}
 
-| Method | Purpose |
-| --- | --- |
-| `.routes(router)` | Merges an `axum::Router` into the app. Can be called multiple times. |
-| `.jwt(config)` | Sets an explicit [`JwtConfig`](/http/auth). If omitted, `App` tries `JwtConfig::from_env(env())` (`jwt_secret` / `JWT_SECRET`). |
-| `.jobs(jobs)` | Registers a [`Jobs`](/async/jobs) worker pool. Call once per pool to isolate long-running jobs from fast ones. |
-| `.echoes(echoes)` | Starts [`Echoes`](/async/echoes) (Pulse event consumers + `POST /echoes-services` RPC route). |
-| `.layer(layer)` | Adds a Tower middleware layer wrapping all routes, Echoes requests, and the fallback. |
-| `.complete_requests()` | Runs every HTTP request handler in a tracked task so client disconnects do not cancel handlers mid-flight. |
-| `.fallback(handler)` | Handles both unmatched paths and unmatched HTTP methods on existing paths. |
-| `.run()` | Initializes logging, binds `0.0.0.0:{PORT}` (default `3000`), and runs until `SIGTERM` or `SIGINT`. |
-| `.serve(listener, shutdown)` | Runs on a caller-provided `TcpListener` and stops when `shutdown` resolves. Does **not** initialize logging. |
-
-## `run()` vs `serve()`
-
-- **`App::run()`** is for production binaries. It calls `orionrs::logging::init()`, resolves the port from `env().get("http_port", "PORT")` (default `3000`), binds `0.0.0.0`, and installs `SIGINT` (`Ctrl+C`) and `SIGTERM` handlers.
-- **`App::serve(listener, shutdown)`** is ideal for integration tests or custom listeners (such as binding `127.0.0.1:0` to pick a free ephemeral port) and custom shutdown signals:
-
-```rust
-let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-let addr = listener.local_addr()?;
-let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-
-let server = tokio::spawn(async move {
-    App::new()
-        .routes(routes)
-        .serve(listener, async {
-            let _ = stop_rx.await;
-        })
-        .await
-});
-
-// ... send requests to `addr`, then trigger graceful shutdown:
-let _ = stop_tx.send(());
-server.await??;
-```
-
-## Middleware execution order
-
-Inside `App::serve`, layers are assembled from innermost to outermost in this exact order:
-
-1. **Application routes + Echoes router + fallback** (innermost)
-2. **User layers** registered via `App::layer(...)` (last added runs first, matching `Router::layer`)
-3. **`complete_requests` task spawner** (if `.complete_requests()` was enabled)
-4. **HTTP trace layer** (`tower_http::trace::TraceLayer`, logging failures at `DEBUG` so `5xx` errors are not double-logged)
-5. **`Extension(orionrs_core::Shutdown)`** (used by long-lived connections such as GraphQL WebSocket subscriptions)
-6. **`Extension(JwtConfig)`** (outermost, when configured or loaded from env)
-
-Because `JwtConfig` and `Shutdown` sit outside user layers, any middleware added with `App::layer(...)` can read them from `request.extensions()`.
-
-## Finishing disconnected requests (`complete_requests`)
-
-In Axum, dropping a client connection (a closed browser tab, load balancer timeout, or timed-out Echoes caller) drops the handler future at its next `.await`, which can leave multi-step database writes partially applied.
-
-Calling `.complete_requests()` spawns each request handler inside a `tokio_util::task::TaskTracker` task so the handler runs to completion even if the client disconnects:
-
-- During shutdown, `App` waits for all in-flight spawned request tasks to finish before stopping jobs and exiting.
-- If a spawned handler panics, the panic is caught, logged at `ERROR`, and converted into a `500` Orion internal error response with a SHA-1 hash.
-
-## Graceful shutdown sequence
-
-When `SIGTERM`, `SIGINT`, or the `shutdown` future resolves, `App` shuts down in a deterministic order so no work is dropped mid-flight:
-
-1. **Signal long-lived connections:** Calls `orionrs_core::Shutdown::stop()` immediately. WebSocket subscriptions (such as `/subscriptions`) receive this signal while HTTP requests are draining and close clients with WebSocket code `1001` ("Server shutting down") so clients reconnect to another replica.
-2. **Stop accepting and drain HTTP:** `axum::serve(...).with_graceful_shutdown(...)` stops accepting new TCP connections and waits for active HTTP responses to finish.
-3. **Wait for tracked connections:** Waits for `Shutdown::closed()` until every `orionrs_core::Connection` guard is dropped.
-4. **Wait for background request tasks:** If `.complete_requests()` is enabled, waits for every spawned request task to finish.
-5. **Stop Jobs and Echoes concurrently:** Stops every registered `Jobs` worker pool (triggering `context.stopping()` and waiting for running job executions to finish) and `Echoes` (closing Pulse and waiting for active event handlers to finish) in parallel.
-
-### Using `Shutdown` in custom long-lived handlers
-
-If you write your own WebSocket or Server-Sent Events (SSE) handler, extract `Extension<orionrs_core::Shutdown>` to participate in graceful shutdown:
-
-```rust
-use axum::Extension;
-use orionrs_core::Shutdown;
-
-async fn sse_handler(Extension(shutdown): Extension<Shutdown>) {
-    // Holds the app open until this guard is dropped.
-    let _conn = shutdown.connection();
-
-    loop {
-        tokio::select! {
-            () = shutdown.stopping() => break,
-            () = send_next_event() => {}
-        }
-    }
+fn app() -> App {
+    let health = Router::new().route("/health", get(|| async { "ok" }));
+    App::new().routes(health).routes(catalog(Arc::from("Stationery")))
 }
 ```
 
-## The prelude
+Each router must have all its state when you pass it to `routes`. Axum rejects overlapping registrations for the same method and path.
 
-`use orionrs::prelude::*;` imports the most commonly used symbols across a service:
+## Choose the entry point
 
-- **App & core:** `App`, `Error`, `Result`, `ResultExt`, `Validator`, `Jwt`, `JwtConfig`, `env`
-- **Extractors:** `Json`, `Path`, `Query`, `QsQuery`
-- **Axum routing:** `Router`, `State`, `IntoResponse`, `get`, `post`, `put`, `patch`, `delete`
-- **MongoDB:** `Id`, `IdPrefix`, `InsertExt`
-- **Jobs:** `Jobs`, `Job`, `EventJob`, `RecurrentJob`, `JobContext`, `ScheduleOptions`
-- **Echoes:** `Echoes`, `EchoEvent`, `EchoRequest`, `EventContext`, `EventOptions`, `BatchItem`
+| | `app.run().await` | `app.serve(listener, shutdown).await` |
+| --- | --- | --- |
+| Listener | `0.0.0.0` on `http_port` or `PORT`, default 3000 | A Tokio TCP listener you bind |
+| Stop signal | SIGINT or SIGTERM | A future you supply |
+| Logging | Installs a subscriber if needed | Keeps your logging setup |
 
-## Crate re-exports
+Both entry points start [Echoes](/async/echoes) and each [job pool](/async/jobs) before serving HTTP. Use `serve` to bind to loopback or let the OS pick a free port in a [test](/guides/testing). With `run`, install [logging](/data/logging) early if you need to see startup work before the listener opens.
 
-You can access every sub-crate directly through `orionrs`:
+## Follow a request
 
-| Path | Underlying crate |
-| --- | --- |
-| `orionrs::extract`, `orionrs::validation`, `orionrs::js` | `orionrs-core` |
-| `orionrs::env` (module) / `orionrs::env()` (function) | `orionrs-env` |
-| `orionrs::mongo` | `orionrs-mongo` |
-| `orionrs::jobs` | `orionrs-jobs` |
-| `orionrs::pulse` | `orionrs-pulse` |
-| `orionrs::echoes` | `orionrs-echoes` |
-| `orionrs::axum`, `orionrs::tokio`, `orionrs::jsonwebtoken` | Direct dependency re-exports |
+1. The request receives a shutdown handle and, when configured, a [JWT verifier](/http/auth).
+2. The HTTP trace layer observes the response. If you enabled `complete_requests()`, a tracked task runs the inner service.
+3. [App middleware](/http/routes#middleware) runs in reverse registration order. These layers cover the fallback and Echoes requests too.
+4. Axum selects a handler, runs its extractors and converts the result into a response.
 
-## Recommended workspace lints
+## Decide what a disconnect means
 
-All `orionrs` crates deny `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::panic` in non-test code. Adopting the same lints in your service ensures unexpected states surface as explicit `Error` values instead of crashing worker threads.
+A disconnected client can cause Axum to drop a pending handler. For a preview this saves work. For a write followed by a second operation, the first write may already have committed.
+
+```rust
+let service = app().complete_requests();
+```
+
+This option keeps handlers running after disconnects and waits for tracked tasks during shutdown. A panic in a tracked handler becomes a logged internal error. Give external calls deadlines so a stalled dependency cannot hold shutdown open indefinitely.
+
+A process crash can still interrupt the operation. For atomic writes use a [transaction](/data/mongodb#transactions). For work that must survive a restart, persist a [job](/async/jobs) and make retries safe.
+
+## Shut down in order
+
+When the stop signal arrives, `App` signals long-lived connections and drains HTTP. [GraphQL sockets](/graphql/subscriptions) close with code `1001`. The app waits for connection guards and tracked request tasks, then stops job pools and Echoes concurrently. A worker can still be running while HTTP drains.
+
+For your own upgraded connections, add `orionrs-core@5.7`. Extract `orionrs::axum::Extension<orionrs_core::Shutdown>` in the handler, take a guard before handing off the connection and move it into the task that owns the stream.
+
+```rust
+async fn watch(shutdown: orionrs_core::Shutdown) {
+    let _guard = shutdown.connection();
+    shutdown.stopping().await;
+    // Close the transport here. Dropping the guard lets the app exit.
+}
+```
+
+In a stream loop, use `tokio::select!` to wait for either the next message or `shutdown.stopping()`. Release the guard on every exit path.

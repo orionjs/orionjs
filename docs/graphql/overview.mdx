@@ -1,200 +1,127 @@
 ---
-title: 'GraphQL Server'
-description: 'Serve async-graphql schemas with Apollo Server compatibility, error formatting, and batching'
+title: "Serve GraphQL"
+description: "Add an async-graphql schema to Axum and test an operation with curl."
 ---
 
-`orionrs-graphql` wraps [async-graphql](https://docs.rs/async-graphql) so your Rust GraphQL server speaks the exact HTTP, error, scalar, and variable semantics of Apollo Server (both v4 and legacy Orion v2/v3 formats).
+Use `orionrs_graphql::schema` to build your schema and `execute` to answer HTTP requests. The builder installs the Apollo extension. It handles missing variables, error paths and nullable fields for Orionjs clients.
 
-<Note>
-  `orionrs-graphql` requires **Rust `1.89+`** (matching `async-graphql 7.2`).
-</Note>
+## Run a query
 
-## Installation
+Start with the [catalog project](/overview/quickstart) and Rust 1.89 or newer. Add the GraphQL dependencies and create a second binary.
 
-Add `async-graphql` and `orionrs-graphql` to `Cargo.toml`:
-
-```toml Cargo.toml
-[dependencies]
-async-graphql = "7.2"
-orionrs-graphql = "5"
+```bash
+cargo add orionrs-graphql@5.7
+cargo add async-graphql@7.2 --no-default-features
+mkdir -p src/bin
 ```
 
-## Quick example
-
-Build your schema with `orionrs_graphql::schema(...)` (which installs the `Apollo` extension automatically), attach viewer claims from `Option<Jwt<Claims>>`, and execute requests with `orionrs_graphql::execute`:
-
-```rust
-use async_graphql::{Context, EmptySubscription, MergedObject, Object, Schema};
+```rust src/bin/graphql.rs
+use async_graphql::{Context, EmptyMutation, EmptySubscription, Object, Schema};
 use orionrs::prelude::*;
-use orionrs_graphql::{Date, GraphQLRequest, Params, ParamsQuery, ResolverInfo};
-use serde::Deserialize;
+use orionrs_graphql::GraphQLRequest;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct Claims {
     sub: String,
 }
 
-#[derive(Default)]
-struct ExamplesQuery;
+struct Catalog;
 
 #[Object]
-impl ExamplesQuery {
-    async fn me(&self, context: &Context<'_>) -> Result<Option<String>> {
-        let claims = context.data_opt::<Claims>().ok_or_else(|| Error::auth("Not logged in"))?;
-        Ok(Some(claims.sub.clone()))
+impl Catalog {
+    async fn catalog_name(&self) -> &str {
+        "Stationery"
+    }
+
+    async fn me(&self, ctx: &Context<'_>) -> Result<Option<String>, Error> {
+        let viewer = ctx.data_opt::<Claims>().ok_or_else(|| Error::auth("Sign in first"))?;
+        Ok(Some(viewer.sub.clone()))
     }
 }
 
-#[derive(MergedObject, Default)]
-struct Query(ExamplesQuery, ParamsQuery);
-
-struct Mutation;
-
-#[Object]
-impl Mutation {
-    async fn create_example(&self, name: String, run_at: Option<Date>) -> Result<Option<String>> {
-        let _ = run_at;
-        let mut validator = Validator::new();
-        validator.string("name", Some(&name)).required();
-        validator.finish()?;
-        Ok(Some(name))
-    }
-}
-
-type AppSchema = Schema<Query, Mutation, EmptySubscription>;
+type Api = Schema<Catalog, EmptyMutation, EmptySubscription>;
 
 async fn graphql(
-    State(schema): State<AppSchema>,
-    jwt: Option<Jwt<Claims>>,
+    State(schema): State<Api>,
+    viewer: Option<Jwt<Claims>>,
     request: GraphQLRequest,
-) -> axum::response::Response {
-    let request = match jwt {
+) -> orionrs::axum::response::Response {
+    let request = match viewer {
         Some(Jwt(claims)) => request.data(claims),
         None => request,
     };
     orionrs_graphql::execute(&schema, request).await
 }
 
-let params = Params::new().resolver(ResolverInfo::mutation(
-    "createExample",
-    serde_json::json!({ "name": { "type": "string", "label": "Name", "__graphQLType": "String" } }),
-));
-
-let mut builder = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscription).data(params);
-if std::env::var("NODE_ENV").as_deref() == Ok("production") {
-    builder = builder.disable_introspection();
+#[tokio::main]
+async fn main() -> Result<(), orionrs::StartError> {
+    let schema = orionrs_graphql::schema(Catalog, EmptyMutation, EmptySubscription).finish();
+    let api = Router::new().route("/graphql", get(graphql).post(graphql)).with_state(schema);
+    App::new().routes(api).run().await
 }
-let schema = builder.finish();
-
-let routes = Router::new()
-    .route("/graphql", get(graphql).post(graphql))
-    .with_state(schema);
 ```
 
-<Tip>
-  If you build a dynamic schema with `async_graphql::dynamic`, attach `.extension(orionrs_graphql::Apollo)` directly so error paths, missing-variable handling, and resolver error logging behave identically.
-</Tip>
+Stop the HTTP example if it still occupies port 3000. Run `cargo run --bin graphql`, then send this request in a second terminal.
 
-## What `orionrs_graphql::Apollo` handles
+```bash
+curl http://localhost:3000/graphql -H 'Content-Type: application/json' \
+  -d '{"query":"{ catalogName }"}'
+```
 
-- **Document caching:** Caches the parsed AST of the last **1,000** queries (up to `64 KiB` each, LRU-evicted) by query text. Schema validation and variable resolution still run on every request.
-- **Missing nullable variables:** Arguments and input fields bound to nullable variables omitted by the client are stripped before validation (like `graphql-js`), so `MaybeUndefined<T>` resolves to `Undefined` instead of `Null`, and schema defaults apply.
-- **Required variables check before execution:** Missing or `null` non-null variables fail validation before any mutation root field runs.
-- **Serial mutation stop:** If a root mutation field fails without returning `null`, subsequent root fields in the same mutation document are skipped.
-- **Null bubbling:** Failed fields propagate `null` upward to the nearest nullable field or nullable list item. Return `Result<Option<T>>` from fallible resolvers to keep fields nullable.
-- **Resolver error logging:** Logs Orion errors at `WARN` and internal/unexpected errors at `ERROR` as `Error in resolver "{name}"` (or `Error in resolver "{name}" of model "{Model}"` for nested type fields), using the schema field name rather than query aliases.
-- **JavaScript-compatible floats:** Whole floating-point numbers within the 53-bit safe integer range serialize as `1` instead of `1.0` (matching `JSON.stringify`).
+```json
+{"data":{"catalogName":"Stationery"}}
+```
 
-## Request rules, CSRF & body limits
+Now query `{ catalogName me }` without credentials. The response still contains `catalogName`. The nullable `me` field is null and the error path identifies `me`. With a [verifier configured](/http/auth), an invalid bearer token fails at the route with HTTP 401 before GraphQL executes.
 
-By default (`GraphQLOptions::new()`), `GraphQLRequest` matches Apollo Server 4:
+## Separate shared and request data
 
-- **HTTP methods:** Only `GET` (queries only; mutations over `GET` return `405` with `Allow: POST`) and `POST` (`application/json` or `+json`). Other methods return `405` with `Allow: GET, POST`.
-- **CSRF prevention:** Enabled by default. Requires either a non-empty `x-apollo-operation-name` or `apollo-require-preflight` header, or a non-simple `Content-Type` (anything other than `application/x-www-form-urlencoded`, `multipart/form-data`, or `text/plain`).
-- **Batching disabled:** JSON arrays sent to `GraphQLRequest` return `400` (`"Operation batching disabled."`).
-- **Body size limit:** Inherits Axum's `2 MB` default and returns `413` (`request entity too large`) if exceeded. Raise it on the route with `.layer(axum::extract::DefaultBodyLimit::max(5 * 1024 * 1024))`.
-- **HTTP status codes:**
-  - Parse failures (`GRAPHQL_PARSE_FAILED`), validation failures (`GRAPHQL_VALIDATION_FAILED`), and operation resolution errors (`OPERATION_RESOLUTION_FAILURE`) return `400`.
-  - Variable / bad user input errors (`BAD_USER_INPUT`) return `200` in `ErrorFormat::OrionV4` and `400` in `ErrorFormat::OrionV2`.
+Put shared clients on the schema builder with `.data(client)` before `finish()`. Put a verified viewer on the request as above. For dynamic schemas, register `.extension(orionrs_graphql::Apollo)` yourself. To disable introspection call `.disable_introspection()` on the builder.
 
-## Batch requests (`GraphQLBatchRequest`)
+The extension caches up to 1,000 parsed documents of at most 64 KiB each. Validation and variable resolution still run per request. Missing required variables fail before mutation fields run. A failed non-null field propagates null to its nearest nullable parent. Earlier successful writes remain committed.
 
-To support clients using Apollo Client's `BatchHttpLink`, replace `GraphQLRequest` with `GraphQLBatchRequest` and call `orionrs_graphql::execute_batch`:
+## Diagnose HTTP failures
+
+| Symptom | What to check |
+| --- | --- |
+| 400 on a GET query | Include `Apollo-Require-Preflight: true`. The default CSRF check accepts that header, a nonempty `X-Apollo-Operation-Name` or a non-simple content type. |
+| 405 on a mutation | Send mutations by POST with JSON. |
+| 413 on a large document | The buffered body defaults to 2 MiB. Review [route limits](/http/routes#set-status-and-body-limits). |
+| 400 with a GraphQL error | Check syntax, schema validation, operation name and whether the body is an array. |
+| 200 with `errors` | Inspect variable errors and individual resolver failures before using partial data. |
+
+## Accept a batch deliberately
+
+`GraphQLRequest` rejects arrays. To support a batching client, substitute `GraphQLBatchRequest` in the handler and call `execute_batch`. Attach the options to the router with `orionrs::axum::Extension`.
 
 ```rust
 use orionrs_graphql::{GraphQLBatchRequest, GraphQLOptions};
 
-async fn graphql_batch(
-    State(schema): State<AppSchema>,
-    jwt: Option<Jwt<Claims>>,
+async fn batch(
+    State(schema): State<Api>,
+    viewer: Option<Jwt<Claims>>,
     request: GraphQLBatchRequest,
-) -> axum::response::Response {
-    let request = match jwt {
-        Some(Jwt(claims)) => request.data(claims), // Claims must impl Clone
+) -> orionrs::axum::response::Response {
+    let request = match viewer {
+        Some(Jwt(claims)) => request.data(claims),
         None => request,
     };
     orionrs_graphql::execute_batch(&schema, request).await
 }
+
+fn batch_router(schema: Api) -> Router {
+    let options = GraphQLOptions::new().max_batch_size(10);
+    Router::new()
+        .route("/graphql", get(batch).post(batch))
+        .layer(orionrs::axum::Extension(options))
+        .with_state(schema)
+}
 ```
 
-Single operations (`GET` or JSON object `POST`) still return a single JSON object. JSON array bodies run all operations concurrently and return `200 OK` with a JSON array of results.
+A single operation still returns an object. An accepted array runs operations concurrently and returns an array. Count operations when setting limits and keep dependent writes in a single operation.
 
-Always set `GraphQLOptions::max_batch_size(n)` so a single HTTP request cannot bypass rate limits. Batches exceeding the limit fail with `400` (`"Batch requests are limited to {max} operations. Received {received}."`).
+## Match the client error format
 
-## Error formats (`ErrorFormat::OrionV4` vs `ErrorFormat::OrionV2`)
+The default `ErrorFormat::OrionV4` includes `path`, `locations` and `extensions` on resolver errors. Read `extensions.code` and `extensions.info` for a public Orion error. Unexpected errors return `INTERNAL_SERVER_ERROR` and a hash for [log lookup](/data/logging).
 
-Configure route behavior with `GraphQLOptions` attached via `axum::Extension`:
-
-```rust
-use orionrs_graphql::{ErrorFormat, GraphQLOptions};
-
-let options = GraphQLOptions::new()
-    .error_format(ErrorFormat::OrionV2)
-    .csrf_prevention(false)
-    .max_batch_size(25);
-
-let routes = Router::new()
-    .route("/graphql", get(graphql_batch).post(graphql_batch))
-    .layer(axum::Extension(options))
-    .with_state(schema);
-```
-
-### `ErrorFormat::OrionV4` (default)
-
-Matches `@orion-js/graphql` v4 (Apollo Server 4). Resolver errors preserve `path` and `locations` and populate `extensions`:
-
-- **Orion errors (`Error::User`, `Error::Validation`, `Error::Auth`, `Error::Permissions`):**
-  ```json
-  {
-    "message": "Order not found",
-    "path": ["payOrder"],
-    "locations": [{ "line": 2, "column": 3 }],
-    "extensions": {
-      "isOrionError": true,
-      "isValidationError": false,
-      "code": "orderNotFound",
-      "hash": "a1b2c3d4e5",
-      "info": { "error": "orderNotFound", "message": "Order not found" }
-    }
-  }
-  ```
-- **Internal or unexpected errors:** Message is replaced with `"Internal server error"` and `extensions` contains `isOrionError: false`, `isValidationError: false`, `code: "INTERNAL_SERVER_ERROR"`, and the 10-character SHA-1 `hash`.
-
-### `ErrorFormat::OrionV2` (legacy Orion v2/v3 & Apollo Server 3)
-
-For native mobile apps or older web frontends that read top-level fields instead of `extensions`:
-
-- **Orion errors** are emitted as their `info` object directly (with `labels` omitted and no `path`, `locations`, or `extensions`):
-  - `UserError`: `{"error": "...", "message": "...", "extra": ...}`
-  - `ValidationError`: `{"error": "validationError", "message": "Validation Error", "validationErrors": {...}}`
-- **Internal / unexpected resolver errors:** `{"error": "INTERNAL_SERVER_ERROR", "message": "Internal server error", "extra": {"hash": "..."}}`
-- **Bad input / missing variables:** Responds with HTTP `400` (matching Apollo Server 3) instead of `200`.
-
-<Note>
-  For legacy clients that refresh JWTs on HTTP `401`, invalid viewer authentication is a route-level error rather than a GraphQL error—extract `Option<Jwt<Claims>>` (which returns `401 AuthError` on invalid tokens) or return `Error::auth(...)` from the Axum handler before calling `execute`.
-</Note>
-
-## Built-in scalars (`Date` and `BigInt`)
-
-- **`orionrs_graphql::Date(pub bson::DateTime)`**: Exposed as GraphQL scalar `Date`. Parses RFC 3339 strings (truncating sub-millisecond precision down to milliseconds, including pre-1970 dates) and serializes to ISO-8601 UTC millisecond strings (`YYYY-MM-DDTHH:mm:ss.sssZ`). Implements `From<bson::DateTime>` and `Into<bson::DateTime>`.
-- **`orionrs_graphql::BigInt(pub i64)`**: Exposed as GraphQL scalar `BigInt`. Parses numbers, numeric strings (via `orionrs::js::string_to_number`, rejecting empty strings), and booleans (`true` → `1`, `false` → `0`) within JavaScript's 53-bit safe integer range (`-(2^53 - 1)..=(2^53 - 1)`). Implements `orionrs::validation::JsNumber` so you can pass it straight to `Validator::integer` / `Validator::number`.
+For clients of Orionjs 2 or 3, set `.error_format(orionrs_graphql::ErrorFormat::OrionV2)` on `GraphQLOptions`. This moves Orion error information to the top level of each error, omits labels and puts internal hashes in `extra.hash`. Bad variable input returns 400 in this mode and 200 in the default mode. Test the actual client before changing formats.

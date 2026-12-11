@@ -3,6 +3,10 @@ title: 'Rust libraries in Orionjs'
 description: 'Write the hot paths of your app in Rust and inject them as async services, in the same process'
 ---
 
+<Note>
+  This release article describes an earlier architecture. Orionrs 5.2 removed the Node worker and native library integration. See [the current migration guide](/guides/migrating-from-v4) for running separate services.
+</Note>
+
 Some work doesn't belong on the JavaScript thread: crunching thousands of Mongo documents, parsing
 files, hashing, scoring. Until now the options were a separate service (another deploy, another
 network hop) or a hand-written native addon (a lot of plumbing). Orionjs 4.6 adds a third one: put a
@@ -110,4 +114,4 @@ error instead of a silent precision loss.
 `orion build` compiles the libraries in release mode, fails if `app/rust` is out of date, and writes
 `native.node` next to the bundle. The build machine needs a Rust toolchain; the server running the
 bundle does not, but it must have the same OS and CPU architecture as the build machine (build in
-the same Docker image you deploy). Read the [Rust libraries guide](/guides/rust) for the full reference.
+the same Docker image you deploy). Read the [Rust libraries guide](/v4/guides/rust) for the full reference.

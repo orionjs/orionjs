@@ -1,139 +1,45 @@
 ---
-title: 'Pulse'
-description: 'Distributed, recoverable event delivery backed only by MongoDB'
+title: "Pulse for Node and Bun"
+description: "Send a typed event and see a MongoDB-backed consumer receive it."
 ---
 
-Pulse is a typed pub/sub system for services that already operate MongoDB and do not want to run a separate event broker. It provides durable consumer groups, concurrent handlers, retries, and crash recovery.
+Pulse stores events, group subscriptions and delivery attempts in MongoDB. It runs in an Orion application or a standalone TypeScript process. Install `bun add @orion-js/pulse@4 mongodb@6` and set `MONGO_URL` to a disposable database, including the database name.
 
-Pulse is published as `@orion-js/pulse`, but it does not depend on Orionjs. You can use it from an Orionjs service, an older Orionjs application, or a standalone Node.js or Bun process.
+## See a message arrive
 
-<Note>
-  Pulse replaces the event-delivery part of Kafka for services that fit MongoDB's operational model. It is not Kafka protocol-compatible and does not provide partitions, a globally ordered log, or Kafka administration APIs.
-</Note>
+Run this example in a fresh database without other consumers in the `search` group. The receiver starts first. The program waits for its own event and then shuts down.
 
-## Install
-
-MongoDB is a peer dependency. The only direct runtime dependency is the UUIDv7 generator used for Pulse document IDs.
-
-```bash
-bun add @orion-js/pulse mongodb
-```
-
-Pulse supports ESM and CommonJS on Node.js 18 or later, as well as Bun.
-
-## Quick start
-
-Define an event map to make topics and payloads type-safe:
-
-```typescript
+```typescript pulse-demo.ts
 import {connect} from '@orion-js/pulse'
 
-type AppEvents = {
-  'order.created': {
-    orderId: string
-    total: number
+type Events = {'item.saved': {itemId: string}}
+const connectionString = process.env.MONGO_URL
+if (!connectionString) throw new Error('Set MONGO_URL')
+
+const pulse = connect<Events>({connectionString, consumerGroup: 'search'})
+try {
+  await pulse.awaitConnection()
+  const seen = new Set<string>()
+  const subscription = await pulse.subscribe('item.saved', event => {
+    seen.add(event.id)
+    console.log(event.data.itemId, event.attempt)
+  })
+  const sent = await pulse.publish({topic: 'item.saved', data: {itemId: 'a1'}})
+  const deadline = Date.now() + 15_000
+  while (!seen.has(sent.id)) {
+    if (Date.now() > deadline) throw new Error('Delivery timed out')
+    await new Promise(resolve => setTimeout(resolve, 100))
   }
-  'order.cancelled': {
-    orderId: string
-    reason?: string
-  }
-}
-
-const pulse = connect<AppEvents>({
-  connectionString: process.env.MONGODB_URI!,
-  consumerGroup: 'billing',
-  // Optional when the URI already includes a database.
-  databaseName: 'commerce',
-})
-
-await pulse.awaitConnection()
-
-const subscription = await pulse.subscribe('order.created', async event => {
-  console.log(event.id, event.data.orderId, event.attempt)
-})
-
-await pulse.publish({
-  topic: 'order.created',
-  data: {orderId: 'ord_123', total: 2990},
-  headers: {source: 'checkout'},
-})
-```
-
-`connect()` returns immediately and starts initialization in the background. `awaitConnection()` resolves only after MongoDB is connected and every required collection and index has been created and validated. `publish()`, `subscribe()`, and `subscribeBatch()` wait for that same readiness promise automatically.
-
-Each Pulse client limits its MongoDB application pool to one connection by default instead of the
-driver default of 100. Callbacks remain concurrent because they do not retain the socket; only
-Pulse's short coordination operations share it. Configure a larger `maxPoolSize` only when a
-service has measured local pool contention:
-
-```typescript
-const pulse = connect<AppEvents>({
-  connectionString,
-  databaseName: 'commerce',
-  consumerGroup: 'billing',
-  maxPoolSize: 4,
-  maxIdleTimeMS: 30_000,
-})
-```
-
-Call `close()` during graceful shutdown:
-
-```typescript
-process.once('SIGTERM', async () => {
   await subscription.unsubscribe()
+} finally {
   await pulse.close()
-  process.exit(0)
-})
+}
 ```
 
-## Mental model
+Run `bun pulse-demo.ts`. On the first delivery the handler prints `a1 1`. A timeout means this process never observed the published ID. Check whether another replica in the same group handled the event.
 
-Pulse persists three kinds of records:
+## Choose the group before shipping
 
-| Record | Purpose |
-| --- | --- |
-| Event | Immutable topic, payload, headers, creation time, and retention time. |
-| Subscription | Durable cursor and delivery configuration for one `consumerGroup + topic`. |
-| Delivery | Queue state, lease, retries, attempts, and outcome for one or more events and a consumer group. |
+Search and analytics need different copies of each update. Use `search` for all search replicas and `analytics` for all analytics replicas. A new group starts with its own cursor. Adding a process to an existing group shares its deliveries.
 
-Publishing stores one event. Each subscribed consumer group materializes its own execution state.
-A normal receiver uses one delivery per event; a batch receiver stores multiple ordered event IDs
-in one delivery. Replicas with the same consumer group compete for those deliveries; services with
-different consumer groups receive independent work.
-
-```text
-order.created
-     │
-     ├── billing       → one delivery shared by all billing replicas
-     ├── notifications → one independent delivery
-     └── analytics     → one independent delivery
-```
-
-Pulse writes the attempt state before it calls your handler. A renewable lease and UUIDv7 fencing
-token protect the attempt while it is running. Polling discovers events and recovers dead workers;
-Pulse never opens MongoDB Change Streams.
-
-## Choose a consumer group
-
-Use one stable consumer group for all replicas that perform the same responsibility:
-
-```typescript
-const pulse = connect<AppEvents>({
-  connectionString,
-  databaseName: 'commerce',
-  consumerGroup: 'billing',
-})
-```
-
-- Two `billing` replicas share work and process each event once as a group.
-- `billing` and `analytics` each get an independent delivery.
-- Renaming a consumer group creates a new durable consumption identity.
-
-The name should describe the responsibility, not the host, pod, or deployment replica.
-
-## Next steps
-
-- [Publish typed events](/v4/overview/other-modules/pulse/publishing)
-- [Configure consumers and retries](/v4/overview/other-modules/pulse/consuming)
-- [Understand delivery and crash recovery](/v4/overview/other-modules/pulse/reliability)
-- [Review the complete API](/v4/overview/other-modules/pulse/api-reference)
+Continue with [publishing](/v4/overview/other-modules/pulse/publishing), [receivers](/v4/overview/other-modules/pulse/consuming) and [recovery](/v4/overview/other-modules/pulse/reliability). For a mixed deployment, compare the [Rust consumer](/async/pulse).

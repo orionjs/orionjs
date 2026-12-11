@@ -1,132 +1,96 @@
 ---
-title: 'Subscriptions & PubSub'
-description: 'Serve GraphQL WebSocket subscriptions with in-memory or Redis PubSub and graceful shutdown'
+title: "Live updates over WebSocket"
+description: "Route a subscription to the right channel, check access and plan for reconnects."
 ---
 
-`orionrs-graphql` serves GraphQL subscriptions over WebSocket using `Subscriptions`, paired with `PubSub` for single-instance (in-memory) or multi-replica (Redis) event fan-out.
+Use GraphQL subscriptions to tell connected clients that something changed. A client that reconnects should fetch the current state before relying on new updates. For events a service must process after downtime, use [Pulse](/async/pulse).
 
-## Supported WebSocket protocols
+## Define a stream
 
-`Subscriptions` automatically negotiates both major GraphQL WebSocket subprotocols via the `Sec-WebSocket-Protocol` header:
-
-- **`graphql-transport-ws`** (modern `graphql-ws` / Apollo `GraphQLWsLink`)
-- **`graphql-ws`** (legacy `subscriptions-transport-ws`)
-
-Requests without a supported subprotocol are rejected with HTTP `400`.
-
-## Enabling Redis PubSub
-
-`PubSub::memory()` works out of the box with no extra features. To broadcast events across multiple service replicas (compatible with Node's `graphql-redis-subscriptions`), enable the `redis` feature:
-
-```toml Cargo.toml
-[dependencies]
-orionrs-graphql = { version = "5", features = ["redis"] }
-```
-
-## Complete example
+In the [GraphQL example](/graphql/overview), add `cargo add serde_json` and the following definitions. Each viewer may subscribe only to their own feed.
 
 ```rust
-use async_graphql::{Context, Data, Subscription};
-use orionrs::prelude::*;
+use async_graphql::{Data, Subscription};
 use orionrs_graphql::{PubSub, PubSubStream, Subscriptions};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Serialize, Deserialize, async_graphql::SimpleObject)]
-#[serde(rename_all = "camelCase")]
-struct Call {
-    id: String,
-    status: String,
-}
-
-struct AppSubscription;
+struct Updates;
 
 #[Subscription]
-impl AppSubscription {
-    async fn on_call_update(
+impl Updates {
+    async fn notice(
         &self,
-        context: &Context<'_>,
-        channel: String,
-    ) -> async_graphql::Result<PubSubStream<Call>> {
-        let _ = channel; // Included automatically in the channel name.
-        let is_admin = context
-            .data_opt::<Claims>()
-            .is_some_and(|claims| claims.roles.iter().any(|r| r == "admin"));
-
-        if !is_admin {
-            // Closes the subscription immediately without sending events.
+        ctx: &Context<'_>,
+        owner: String,
+    ) -> async_graphql::Result<PubSubStream<String>> {
+        if ctx.data_opt::<Claims>().is_none_or(|viewer| viewer.sub != owner) {
             return Ok(PubSubStream::closed());
         }
-
-        Ok(context.data::<PubSub>()?.subscribe(context).await?)
+        Ok(ctx.data::<PubSub>()?.subscribe(ctx).await?)
     }
 }
+```
 
-let pubsub = match env().get("redis_url", "REDIS_URL") {
-    Some(url) => PubSub::redis(&url).await?,
-    None => PubSub::memory(),
-};
+Replace `EmptySubscription` in the `Api` type alias with `Updates` and remove the `EmptySubscription` import. Use the following function to build the router. Call `live_routes(jwt, bus.clone())` in `main` with a configured [JWT verifier](/http/auth) and a `PubSub::memory()` instance.
 
-let schema = orionrs_graphql::schema(Query, Mutation, AppSubscription)
-    .data(pubsub.clone())
-    .finish();
-
-let jwt = JwtConfig::from_env(env()).ok_or_else(|| Error::internal("Missing JWT_SECRET"))?;
-let subscriptions = Subscriptions::new(schema.clone()).on_connection_init(move |params| {
-    let jwt = jwt.clone();
-    async move {
-        let mut data = Data::default();
-        if let Some(token) = params.get("jwt").and_then(|v| v.as_str()) {
-            if let Ok(claims) = jwt.decode::<Claims>(token) {
-                data.insert(claims);
+```rust
+fn live_routes(jwt: JwtConfig, bus: PubSub) -> Router {
+    let schema = orionrs_graphql::schema(Catalog, EmptyMutation, Updates)
+        .data(bus).finish();
+    let sockets = Subscriptions::new(schema.clone()).on_connection_init(move |params| {
+        let jwt = jwt.clone();
+        async move {
+            let mut data = Data::default();
+            if let Some(token) = params.get("jwt").and_then(|v| v.as_str()) {
+                if let Ok(viewer) = jwt.decode::<Claims>(token) {
+                    data.insert(viewer);
+                }
             }
+            data
         }
-        data
-    }
-});
-
-let routes = Router::new()
-    .route("/graphql", get(graphql).post(graphql))
-    .route("/subscriptions", subscriptions.route())
-    .with_state(schema);
-
-// Publish an event from any route, mutation, job, or echo:
-pubsub
-    .publish("onCallUpdate", &serde_json::json!({ "channel": "all" }), &call)
-    .await?;
+    });
+    Router::new()
+        .route("/graphql", get(graphql).post(graphql))
+        .route("/subscriptions", sockets.route())
+        .with_state(schema)
+}
 ```
 
-## Authentication on `connection_init`
+The callback reads a raw token from `connectionParams.jwt`. In this example, a missing or invalid token leaves the connection anonymous. The resolver closes the private stream for anonymous callers. Check access in every private resolver, including checks on resource IDs.
 
-`on_connection_init` receives the client's `connectionParams` JSON and returns an `async_graphql::Data` map attached to every subscription started on that socket.
+Replace the entire original `main` so it uses the subscription schema. Supply `JWT_SECRET` through your environment.
 
-Like Orionjs, connections without a valid token are still accepted so public subscriptions can run on the same socket—each subscription resolver checks `context.data_opt::<Claims>()` and returns `PubSubStream::closed()` (or an error) when unauthorized.
-
-## Channel naming & payloads
-
-By default, `PubSub` computes channel names using `orionrs_graphql::channel_name(name, &params)`:
-
-```text
-{fieldName}_{hashObject(params)}
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let jwt = JwtConfig::from_env(env()).ok_or_else(|| Error::internal("Missing JWT_SECRET"))?;
+    let bus = PubSub::memory();
+    App::new().routes(live_routes(jwt, bus.clone())).run().await?;
+    Ok(())
+}
 ```
 
-Events are published as JSON payloads wrapped under the field name: `{ [name]: data }`.
+## Match a publication to a subscription
 
-- `pubsub.subscribe(context)` reads the GraphQL field name and arguments directly from `async_graphql::Context`.
-- `pubsub.subscribe_to(name, &params)` subscribes explicitly outside a GraphQL context or with custom arguments.
-- **Exact argument matching:** When publishing, pass the exact same parameter keys the client sends—an omitted argument hashes differently from `null`.
-- **Custom channel names:** For legacy channels built with another hashing scheme (such as Orionjs v3's `object-hash`), use `pubsub.publish_to_channel(channel, name, &data)` and `pubsub.subscribe_to_channel(channel, name)`. The JSON payload still uses `{ [name]: data }`.
+Connect to `/subscriptions` with subprotocol `graphql-transport-ws` for modern clients or `graphql-ws` for legacy clients. Without a supported protocol the upgrade returns 400. After initialization as subject `u1`, start this operation.
 
-## Backpressure & Redis reconnection
+```graphql
+subscription {
+  notice(owner: "u1")
+}
+```
 
-- Each active channel uses a `tokio::sync::broadcast` buffer of **1,024** messages. Slow subscribers log a warning and skip lagged events rather than blocking publishers.
-- Payloads that fail to deserialize into `T` are logged at `ERROR` and skipped without dropping the stream.
-- With `PubSub::redis(url)`, Redis `SUBSCRIBE` happens on demand when the first local subscriber joins a channel and `UNSUBSCRIBE` happens automatically when the last `PubSubStream` drops. If Redis disconnects, the background listener retries every `1s` and re-subscribes active channels automatically.
+Publish from a mutation or a job using a clone of the same bus.
 
-## Graceful WebSocket shutdown
+```rust
+async fn notify(bus: &PubSub) -> orionrs::Result<()> {
+    bus.publish("notice", &serde_json::json!({"owner": "u1"}), &"Item saved").await
+}
+```
 
-`Subscriptions` automatically integrates with `App`'s `orionrs_core::Shutdown` lifecycle:
+The client should see `{"data":{"notice":"Item saved"}}` inside the protocol message. The default channel combines the field name and a hash of the arguments. An omitted argument and explicit null hash differently. Use `subscribe_to` to supply arguments explicitly, or `subscribe_to_channel` and `publish_to_channel` for existing custom channel names.
 
-- Every upgraded WebSocket holds a `Shutdown::connection()` guard.
-- On `SIGTERM` or `SIGINT`, each open socket sends a WebSocket close frame with code **`1001`** (`"Server shutting down"`, 5-second timeout) while HTTP requests drain.
-- Both `graphql-ws` and `subscriptions-transport-ws` clients recognize code `1001` and automatically reconnect to a healthy instance.
-- `App` waits for all tracked sockets to close before exiting.
+## Run multiple replicas
+
+`PubSub::memory()` reaches subscribers in the same process. For cross-process delivery, enable `cargo add orionrs-graphql@5.7 --features redis` and create the bus with `PubSub::redis(&url).await?`. The listener subscribes on demand and resubscribes active channels after a Redis reconnect.
+
+The local buffer holds 1,024 events per channel. A slow subscriber can miss older events. Payloads that fail to decode are logged and skipped. During [shutdown](/overview/architecture), the app attempts a close frame with code 1001 and waits for tracked sockets. Configure clients to reconnect, reauthenticate and refetch.

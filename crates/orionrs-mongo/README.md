@@ -1,5 +1,9 @@
 # orionrs-mongo
 
-The official MongoDB driver, connected the way Orionjs connects (`mongo_url` / `MONGO_URL` from the env file), with the Node driver's pool size, plus Orionjs ids (`typedId` strings, the typed `Id<T>`, `generateId` and ObjectId strings) and the indexes `createCollection` creates on start. `.mongo()` turns driver errors into the errors Orionjs collections throw (a duplicate key is a `notUnique` validation error), and `remove_undefined` leaves out the `undefined` properties of raw JS params before writing them. No schemas or hooks: you use `mongodb` directly.
+Use the Rust MongoDB driver with existing Orionjs data. Set `MONGO_URL` or the `mongo_url` file key to a connection string that includes the database name.
 
-See the [Orion v5 guide](https://orionrs.dev/guides/v5).
+Use `Id<T>` for typed string IDs. Match existing field names with Serde and check how dates and IDs appear in BSON before migrating a collection. The crate provides helpers for Orionjs indexes, generated IDs and removing undefined properties from raw JavaScript input.
+
+Import `MongoResultExt` and call `.mongo()?` on a driver result to convert failures into Orion errors. A duplicate key becomes a `notUnique` validation error. Apply any schema validation or application hooks in your own write path.
+
+[Store and retrieve an item](https://orionrs.dev/data/mongodb) · [Configuration](https://orionrs.dev/data/env)

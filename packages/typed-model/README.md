@@ -1,75 +1,39 @@
-# Typed Model Package
+# @orion-js/typed-model
 
-Allows you to define a class that represents a model. This allows quicker development and better type checking of your models (since all class type definitions can be reused).
+This package supports existing Orion applications that define models with class decorators. `TypedSchema` and `Prop` are deprecated. Use `@orion-js/schema` for new definitions.
 
-## Recommended usage example
-
-### Folder structure
-
-```
-+-- models/
-    +-- user/
-        +-- index.ts
-        +-- resolvers/
-            +-- fullName.ts
-```
-
-### Resolver definition
+## Define a model with a schema
 
 ```typescript
-// models/user/resolvers/fullName.ts
+import {schemaWithName, type InferSchemaType} from '@orion-js/schema'
 
-export const fullNameResolver = async ({firstName, lastName}) => `${firstName} ${lastName}`
+export const UserSchema = schemaWithName('User', {
+  firstName: {type: String},
+  lastName: {type: String, optional: true},
+})
 
-export const fullNameSchema = {
-  returns: {type: String},
-  resolve: fullNameResolver
-}
+export type User = InferSchemaType<typeof UserSchema>
 ```
 
-### Model definition
+The schema provides runtime field rules and TypeScript infers the optional property. See [validation](https://orionrs.dev/v4/overview/essentials/schema/validation) to check incoming data.
+
+## Maintain a decorated model
+
+The equivalent legacy class uses standard TypeScript decorators. Supply the field type explicitly on each `@Prop`.
 
 ```typescript
-// models/user/index.ts
+import {TypedSchema, Prop, getModelForClass} from '@orion-js/typed-model'
 
-import {Prop, Schema, Resolver, getModelForClass} from '@orion-js/typed-model'
-import {fullNameSchema, fullNameResolver} from './resolvers/fullName'
+@TypedSchema()
+class User {
+  @Prop({type: String})
+  firstName!: string
 
-@Schema()
-export class User {
-  @Prop()
-  firstName: string
-
-  @Prop({optional: true})
-  lastName: string
-
-  @Resolver(fullNameSchema)
-  fullName: typeof fullNameResolver
+  @Prop({type: String, optional: true})
+  lastName?: string
 }
 
-export default getModelForClass(User)
+export const UserModel = getModelForClass(User)
 ```
 
-## Advanced usage
-
-### Schema Extension
-
-Typed-model allows extending an existing Schema to reduce code repetition.
-
-```typescript
-import {SchemaFieldTypes} from '@orion-js/schema'
-
-@Schema()
-class ModelWithId {
-  @Prop({type: SchemaFieldTypes.ID})
-  _id: string
-}
-
-class ModelWithName extends ModelWithId {
-  @Prop()
-  name: string
-}
-
-export default getModelForClass(ModelWithName)
-// Will contain both _id and name props
-```
+Call `UserModel.getSchema()` to inspect the fields. When migrating, compare the model name, optional values and serialized fields with the new definition. Move calculated fields such as a full name to a [model resolver](https://orionrs.dev/v4/overview/controllers/modelResolvers).

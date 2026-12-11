@@ -1,32 +1,33 @@
-# Mintlify Starter Kit
+# Editing the Orion documentation
 
-Click on `Use this template` to copy the Mintlify starter kit. The starter kit contains examples including
+Mintlify builds [orionrs.dev](https://orionrs.dev) from this directory. Run the commands below from `docs/` with Node.js and npm installed.
 
-- Guide pages
-- Navigation
-- Customizations
-- API Reference pages
-- Use of popular components
-
-### Development
-
-Install the [Mintlify CLI](https://www.npmjs.com/package/mintlify) to preview the documentation changes locally. To install, use the following command
-
-```
-npm i -g mintlify
+```bash
+npx mintlify dev
 ```
 
-Run the following command at the root of your documentation (where docs.json is)
+Open the URL printed by the CLI. Use the version selector to check both the default Rust site and the TypeScript site.
 
+## Choose the page location
+
+| Content | Directory | Example URL |
+| --- | --- | --- |
+| Orionrs v5 | `overview/`, `http/`, `graphql/`, `data/`, `async/` or `guides/` | `/overview/quickstart` |
+| Orionjs v4 | `v4/` | `/v4/overview/quickstart` |
+| Dated articles shared by both versions | `blog/` | `/blog/repl-command` |
+
+Give each MDX file a title and a description. Register its path without the extension in the appropriate version and tab in [docs.json](docs.json). Use links rooted at `/` and include `/v4/` for TypeScript pages.
+
+When moving a page, update internal links and add a redirect from the old URL to the new one. Keep redirects out of the way of active routes. For an article describing a retired feature, add a dated note or link to the current guide and preserve the historical example.
+
+## Check a change
+
+1. Follow the example in a clean project with the dependencies shown on the page. Check a successful response and a failure a reader might encounter.
+2. Run the site checks from this directory.
+
+```bash
+npx mintlify validate
+npx mintlify broken-links
 ```
-mintlify dev
-```
 
-### Publishing Changes
-
-Install our Github App to auto propagate changes from your repo to your deployment. Changes will be deployed to production automatically after pushing to the default branch. Find the link to install on your dashboard. 
-
-#### Troubleshooting
-
-- Mintlify dev isn't running - Run `mintlify install` it'll re-install dependencies.
-- Page loads as a 404 - Make sure you are running in a folder with `docs.json`
+3. Open a pull request against `master`. After it merges, check the changed page and any redirected URL on [orionrs.dev](https://orionrs.dev). The Mintlify GitHub integration handles deployment separately from crate and npm releases.

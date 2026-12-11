@@ -1,145 +1,45 @@
 ---
-title: 'Crypto'
-description: 'Cryptography utilities presented in a simple way'
+title: "Cryptography helpers"
+description: "Choose an operation for stored passwords, message authentication or an existing encrypted format."
 ---
 
-The Orionjs Crypto package provides utility functions for symmetric and asymmetric encryption, decryption, signing, and hashing. It's built on top of Node.js's `crypto` library and `bcryptjs` to provide a simple and secure API for cryptographic operations.
+Install `bun add @orion-js/crypto@4`. Choose the operation based on what the reader of the data must be able to do. For application configuration, use [orion-env](/v4/overview/other-modules/env) and its key rotation command.
 
-## Installation
+## Check a user password
 
-```bash
-pnpm add @orion-js/crypto
-```
-
-## Features
-
-- **Symmetric Encryption**: Encrypt and decrypt data using a shared secret key
-- **Asymmetric Encryption**: Encrypt and decrypt data using public/private key pairs
-- **Signing**: Sign and verify data to ensure integrity and authenticity
-- **Hashing**: Create secure hashes for data storage
-- **Password Hashing**: Securely hash passwords with salt for user authentication
-
-## Symmetric Encryption
-
-Symmetric encryption uses the same key for both encryption and decryption. This is useful when you need to securely store sensitive data.
-
-```tsx
-import {symmetric} from '@orion-js/crypto'
-
-// Generate a secure password
-const password = symmetric.generatePassword()
-
-// Encrypt data
-const encrypted = symmetric.encrypt('hello world', password)
-
-// Decrypt data
-const decrypted = symmetric.decrypt(encrypted, password)
-console.log(decrypted) // 'hello world'
-```
-
-## Asymmetric Encryption
-
-Asymmetric encryption uses a pair of keys: a public key for encryption and a private key for decryption. This is useful for secure communication between parties.
-
-```tsx
-import {asymmetric} from '@orion-js/crypto'
-
-// Generate a key pair
-const {encryptKey, decryptKey} = asymmetric.generateKeys()
-
-// Encrypt data with the public key
-const encrypted = asymmetric.encrypt(encryptKey, 'hello world')
-
-// Decrypt data with the private key
-const decrypted = asymmetric.decrypt(decryptKey, encrypted)
-console.log(decrypted) // 'hello world'
-```
-
-## Signing
-
-Signing allows you to verify the integrity and authenticity of data by creating a signature that can be verified later.
-
-```tsx
-import {sign} from '@orion-js/crypto'
-
-const secret = 'my_secret_key'
-const payload = 'hello world'
-
-// Sign the payload
-const checksum = sign.sign(payload, secret)
-
-// Verify the signature
-const isValid = sign.verify(payload, checksum, secret)
-console.log(isValid) // true
-```
-
-## Hashing
-
-Hashing transforms data into a fixed-size string of characters, which is typically a hexadecimal number. This is useful for storing data in a way that cannot be reversed.
-
-```tsx
-import {hash} from '@orion-js/crypto'
-
-const text = 'hello world'
-
-// Create a hash
-const hashed = hash.hash(text)
-
-// Compare text with a hash
-const isSame = hash.compare(text, hashed)
-console.log(isSame) // true
-```
-
-## Password Hashing with Salt
-
-Password hashing with salt adds an extra layer of security for storing user passwords by adding random data to each password before hashing.
-
-```tsx
+```typescript
 import {hashWithSalt} from '@orion-js/crypto'
 
-const password = 'secure_password'
+export function register(password: string) {
+  return hashWithSalt.hash(password)
+}
 
-// Hash a password with salt
-const hashed = hashWithSalt.hash(password)
-
-// Compare a password with a hashed value
-const isSame = hashWithSalt.compare(password, hashed)
-console.log(isSame) // true
+export function matches(password: string, stored: string) {
+  return hashWithSalt.compare(password, stored)
+}
 ```
 
-## Best Practices
+Store the encoded bcrypt result. Compare against it when authenticating. Each fresh hash uses a salt, so comparing two generated hashes is unreliable. These helpers run synchronously and default to ten rounds. Account for CPU time under load.
 
-- **Key Management**: Securely store encryption keys and never hardcode them in your application
-- **Password Storage**: Always use `hashWithSalt` for storing user passwords
-- **Sensitive Data**: Use encryption for storing sensitive data like personal information or API keys
-- **Data Integrity**: Use signing to ensure data hasn't been tampered with
+## Verify a message
 
-## API Reference
+```typescript
+import {sign} from '@orion-js/crypto'
 
-### Symmetric Encryption
+export function verifyMessage(payload: string, signature: string, key: string) {
+  return sign.verify(payload, signature, key)
+}
+```
 
-- `symmetric.generatePassword()`: Generates a secure random password
-- `symmetric.encrypt(text: string, password: string)`: Encrypts text using a password
-- `symmetric.decrypt(encryptedText: string, password: string)`: Decrypts text using a password
+The sender uses `sign.sign(payload, key)` for an HMAC-SHA256 signature. Both parties must use exactly the same string. Reformatting JSON can change the signature. A valid signature alone cannot tell you whether the message is fresh.
 
-### Asymmetric Encryption
+## Read an existing format
 
-- `asymmetric.generateKeys()`: Generates a key pair (`encryptKey` and `decryptKey`)
-- `asymmetric.encrypt(encryptKey: string, text: string)`: Encrypts text using a public key
-- `asymmetric.decrypt(decryptKey: string, encryptedText: string)`: Decrypts text using a private key
+| API | Purpose |
+| --- | --- |
+| `hash.hash(text)` and `hash.compare(text, digest)` | Deterministic SHA-256 digest encoded as Base64 for content comparison |
+| `symmetric.encrypt(text, key)` and `symmetric.decrypt(ciphertext, key)` | Shared-key AES-256-CTR. `symmetric.generatePassword()` creates a key. CTR alone provides no integrity check. |
+| `asymmetric.generateKeys()` | Generates separate `encryptKey` and `decryptKey` values |
+| `asymmetric.encrypt(encryptKey, message)` and `asymmetric.decrypt(decryptKey, ciphertext)` | Public-key encryption and private-key decryption |
 
-### Signing
-
-- `sign.sign(payload: string, secret: string)`: Signs a payload with a secret
-- `sign.verify(payload: string, checksum: string, secret: string)`: Verifies a signed payload
-
-### Hashing
-
-- `hash.hash(text: string)`: Creates a hash from text
-- `hash.compare(text: string, hashed: string)`: Compares text with a hash
-
-### Password Hashing with Salt
-
-- `hashWithSalt.hash(password: string)`: Creates a hash from a password with salt
-- `hashWithSalt.compare(password: string, hashed: string)`: Compares a password with a hashed value
-
+Keep keys out of source files and logs. Test a round trip and the failure cases before changing the format of stored data.

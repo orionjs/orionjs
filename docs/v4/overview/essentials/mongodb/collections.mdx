@@ -1,177 +1,34 @@
 ---
-title: 'Collections'
-description: 'Creating and configuring MongoDB collections in Orionjs'
+title: "Create a collection"
+description: "Connect a named schema to a collection and choose how Orion generates string IDs."
 ---
 
-Collections in Orionjs provide a type-safe interface to MongoDB collections with automatic schema validation and helpful query methods.
+Save the [item definition](/v4/overview/essentials/schema/mongodb) as `item.ts`. Set [`MONGO_URL`](/v4/overview/essentials/mongodb/intro) before importing this module.
 
-## Creating Collections
+```typescript items.ts
+import {createCollection} from '@orion-js/mongodb'
+import {ItemSchema} from './item'
 
-There are two main ways to create collections in Orionjs:
-
-### Using the Repository Pattern (Recommended)
-
-The recommended approach is to use the repository pattern with proper typing:
-
-```typescript
-import {Repository} from '@orion-js/services'
-import {createCollection, typedId, OptionalId} from '@orion-js/mongodb'
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: typedId('user')},
-  name: {type: String},
-  email: {type: String, optional: true}
-})
-
-type UserType = InferSchemaType<typeof UserSchema>
-
-@Repository()
-export class UserRepository {
-  users = createCollection({
-    name: 'users',
-    schema: UserSchema,
-    // Other options...
-  })
-  
-  async findByEmail(email: string): Promise<UserType | null> {
-    return await this.users.findOne({email})
-  }
-  
-  async createUser(userData: OptionalId<UserType>): Promise<string> {
-    return await this.users.insertOne(userData)
-  }
-}
-```
-
-### Using createCollection Directly
-
-You can also create collections directly:
-
-```typescript
-import {createCollection, typedId} from '@orion-js/mongodb'
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: typedId('user')},
-  name: {type: String},
-  email: {type: String, optional: true}
-})
-
-type UserType = InferSchemaType<typeof UserSchema>
-
-const Users = createCollection({
-  name: 'users',
-  schema: UserSchema,
-  // Other options...
+export const items = createCollection({
+  name: 'items',
+  schema: ItemSchema,
+  indexes: [{keys: {createdAt: -1, _id: -1}}],
 })
 ```
 
-## Configuration Options
+The collection name is the actual MongoDB namespace within the selected database. The schema name controls the generated GraphQL type. A collection with a named schema needs an `_id` field. Set `connectionName` for a [second database](/v4/overview/essentials/mongodb/connections).
 
-The `createCollection` function accepts the following options:
+## Choose an ID format
 
-```typescript
-{
-  // Required options
-  name: string,             // Collection name in MongoDB
-  schema: SchemaType,       // Schema for validation and typing
+| Configuration | Generated value |
+| --- | --- |
+| `_id: {type: typedId('itm')}` without an explicit prefix override | A typed `itm-` string ID |
+| `idGeneration: 'uuid'` | UUID string |
+| `idGeneration: 'random'` | Orion random string |
+| Plain string ID with no generator options | ObjectId encoded as a hex string |
 
-  // Optional options
-  connectionName: string,   // Connection name (default: 'main')
-  idGeneration: 'mongo' | 'random' | 'uuid', // ID generation method (default: 'mongo')
-  indexes: Index[],         // Array of indexes to create
-} 
-```
+`idPrefix` selects prefixed UUID generation and takes precedence over the schema generator. Include the separator in an explicit prefix if you want one. Call `items.generateId()` to reserve a string before an insert. Existing documents keep their original IDs.
 
-## ID Generation
+## Initialize once
 
-Orionjs offers several options for generating document IDs:
-
-```typescript
-const Users = createCollection({
-  name: 'users',
-  schema: UserSchema,
-  idGeneration: 'uuid' // Generate UUIDs for _id
-})
-```
-
-### Basic ID Generation Options
-
-- `'mongo'` (default): MongoDB ObjectId strings (time-based)
-- `'random'`: Random string IDs
-- `'uuid'`: UUID v7 strings
-
-### Typed IDs
-
-For TypeScript users, Orionjs provides powerful ways to create type-safe IDs using `typedId`:
-
-```typescript
-import {typedId} from '@orion-js/mongodb'
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: typedId('user')}, // Will create IDs like 'user-abc123'
-  name: {type: String},
-  email: {type: String}
-})
-
-type UserType = InferSchemaType<typeof UserSchema>
-// UserType._id will be typed as `user-${string}`
-
-const Users = createCollection({
-  name: 'users',
-  schema: UserSchema
-})
-```
-
-The library will automatically detect `typedId` from the schema and use it to create prefixed IDs.
-
-## Indexes
-
-Define indexes to optimize queries:
-
-```typescript
-const Users = createCollection({
-  name: 'users',
-  schema: UserSchema,
-  indexes: [
-    {
-      keys: { email: 1 },
-      options: { unique: true }
-    },
-    {
-      keys: { createdAt: -1 }
-    }
-  ]
-})
-```
-
-## Collection Types
-
-When using TypeScript, properly type your collections:
-
-```typescript
-// Infer type from schema
-type UserType = InferSchemaType<typeof UserSchema>
-
-// For document creation (without _id)
-type NewUserType = OptionalId<UserType>
-```
-
-## Getting a Collection Instance
-
-If you need to access a collection outside a repository:
-
-```typescript
-import {getInstance} from '@orion-js/services'
-import {UserRepository} from './UserRepository'
-
-// Get the repository
-const userRepo = getInstance(UserRepository)
-
-// Use repository methods
-const user = await userRepo.findByEmail('user@example.com')
-```
-
-Collections provide a solid foundation for working with MongoDB in Orionjs, with built-in type safety and schema validation to make your database operations more reliable. 
+Share the collection across calls. `createCollection` can start [index creation](/v4/overview/essentials/mongodb/indexes) immediately. Inside a repository you can also use `@MongoCollection` on a field of a `@Repository()` class. The container creates that field when it resolves the instance.

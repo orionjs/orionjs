@@ -1,223 +1,36 @@
 ---
-title: 'Property Options'
-description: 'Options available for schema properties'
+title: "Field options"
+description: "Choose required fields, defaults, limits and form metadata."
 ---
 
-When defining properties in a schema, you can configure various options to specify validation rules, labels, and more.
-
-## Basic Property Definition
-
-The simplest way to define a property is to specify its type:
+Start with a single field. Add a constraint only when you know which inputs it should reject.
 
 ```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
+import {schemaWithName} from '@orion-js/schema'
 
-export const ProductSchema = schemaWithName('ProductSchema', {
-  _id: {type: String},
-  name: {type: String},
-  price: {type: Number}
+export const LabelSchema = schemaWithName('Label', {
+  text: {type: String, max: 80, label: 'Printed name'},
+  copies: {type: 'integer', min: 1, max: 25, defaultValue: 1},
+  color: {type: String, allowedValues: ['blue', 'black'], optional: true},
 })
-
-export type ProductType = InferSchemaType<typeof ProductSchema>
 ```
 
-In this example, Orionjs applies appropriate validation based on the specified types.
+## Input rules
 
-## Available Options
+| Option | Behavior |
+| --- | --- |
+| `type` | Constructor, built-in field name, nested schema, custom field type or one-element array |
+| `optional` | Allows a missing value. Fields are required by default. |
+| `defaultValue` | Value or function evaluated during cleaning for a missing value |
+| `min`, `max` | Numeric bounds or lengths for strings and arrays |
+| `allowedValues` | Restricts supported scalar values to a list |
+| `clean` | Transforms a supplied value. Return the transformed value. |
+| `validate` | Returns an error code on failure. May be asynchronous. Prefer it to the deprecated `custom` option. |
 
-Each property in the schema can have the following options:
+Cleaning applies defaults. A call to `validate` alone never fills them in. On strings, a minimum length can report `stringTooShort` for an empty input before the required check. Test both missing and empty values.
 
-### `label`
+## Presentation and access
 
-A human-readable label for the field, useful for UI generation and error messages.
+`label`, `description`, `placeholder`, `fieldType` and `fieldOptions` describe a form control. Use `private: true` to omit a field from generated GraphQL output. A raw database read or HTTP response can still include that field. Select public fields explicitly when building those responses.
 
-```typescript
-name: {
-  type: String,
-  label: 'Product Name'
-}
-```
-
-### `description`
-
-Provides a description for the field, which will be included in GraphQL schema generation.
-
-```typescript
-price: {
-  type: Number,
-  label: 'Product Price',
-  description: 'The price in USD before tax'
-}
-```
-
-### `optional`
-
-By default, all fields are required. Set `optional: true` to make a field optional.
-
-```typescript
-description: {
-  type: String,
-  optional: true
-}
-```
-
-### `private`
-
-Fields marked as `private` will not be exposed in the GraphQL API.
-
-```typescript
-internalNotes: {
-  type: String,
-  private: true
-}
-```
-
-### `min` / `max`
-
-These options provide validation constraints based on the field type:
-
-- For `number`: Minimum and maximum numeric values
-- For `string`: Minimum and maximum string length
-- For `Date`: Minimum and maximum date
-
-```typescript
-price: {
-  type: Number,
-  min: 0,
-  max: 1000
-},
-
-name: {
-  type: String,
-  min: 3,
-  max: 50
-},
-
-releaseDate: {
-  type: Date,
-  min: new Date('2023-01-01')
-}
-```
-
-### `allowedValues`
-
-Restricts the field to a set of allowed values.
-
-```typescript
-size: {
-  type: String,
-  allowedValues: ['small', 'medium', 'large']
-}
-```
-
-### `defaultValue`
-
-Sets a default value for the field if none is provided.
-
-```typescript
-status: {
-  type: String,
-  defaultValue: 'draft'
-},
-
-createdAt: {
-  type: Date,
-  defaultValue: () => new Date()
-}
-```
-
-## Custom Validation
-
-You can create custom validation logic using the `validate` option:
-
-```typescript
-slug: {
-  type: String,
-  validate: (value) => {
-    if (!/^[a-zA-Z0-9-]+$/.test(value)) {
-      return 'slug-format-invalid'
-    }
-  }
-}
-```
-
-The validate function:
-- Receives the field value as its first parameter
-- Should return an error message string if validation fails
-- Should return nothing (undefined) if validation passes
-- Can be an async function
-
-## Custom Data Transformation
-
-The `clean` option allows you to transform data before validation:
-
-```typescript
-email: {
-  type: String,
-  clean: (value) => value.trim().toLowerCase()
-}
-```
-
-The clean function:
-- Receives the field value as its first parameter
-- Should return the transformed value
-- Can be an async function
-
-## Working with Arrays
-
-To define an array of values, use the array syntax in the type field:
-
-```typescript
-tags: {
-  type: [String]
-},
-
-categories: {
-  type: [String],
-  min: 1, // At least one item required
-  maxLength: 10 // Maximum 10 items allowed
-}
-```
-
-For arrays of complex types, you can reference other schemas:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-import {ProductVariantSchema} from './ProductVariantSchema'
-
-export const ProductSchema = schemaWithName('ProductSchema', {
-  // Other fields...
-  
-  variants: {
-    type: [ProductVariantSchema]
-  }
-})
-
-export type ProductType = InferSchemaType<typeof ProductSchema>
-```
-
-## Nested Schemas
-
-You can nest schemas inside other schemas:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-export const AddressSchema = schemaWithName('AddressSchema', {
-  street: {type: String},
-  city: {type: String},
-  zipCode: {type: String}
-})
-
-export type AddressType = InferSchemaType<typeof AddressSchema>
-
-export const UserSchema = schemaWithName('UserSchema', {
-  name: {type: String},
-  email: {type: String},
-  
-  // Nested schema
-  address: {type: AddressSchema}
-})
-
-export type UserType = InferSchemaType<typeof UserSchema>
-``` 
+See [schema serialization](/v4/overview/essentials/schema/serialization) to inspect what a client can read.

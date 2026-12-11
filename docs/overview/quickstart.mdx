@@ -1,171 +1,102 @@
 ---
-title: 'Quickstart'
-description: 'Create and run your first Orionrs service in Rust'
+title: "Run your first service"
+description: "Build a catalog preview endpoint and check its success and error responses without a database."
 ---
 
-This guide walks through creating a minimal Rust service with `orionrs`, connecting to MongoDB, adding typed HTTP routes with validation, and running it with graceful shutdown.
+You'll create a service that trims an item name and checks whether it fits on a label. It returns the preview without saving anything. Use a recent stable Rust toolchain on Linux or macOS and keep a second terminal open for `curl`.
 
-## Prerequisites
+## Create the project
 
-- **Rust `1.88+`** (or **`1.89+`** if you add `orionrs-graphql`)
-- A **MongoDB** instance (optional if your service does not use MongoDB, Jobs, or Pulse)
+```bash
+cargo new catalog
+cd catalog
+cargo add orionrs@5.7
+cargo add tokio@1 --features macros,rt-multi-thread
+cargo add serde@1 --features derive
+```
 
-<Steps>
-  <Step title="Create a new Rust project">
-    ```bash
-    cargo new my-service
-    cd my-service
-    ```
-  </Step>
+## Add two routes
 
-  <Step title="Add dependencies">
-    Update `Cargo.toml` to use Rust edition 2024 and add `orionrs`, `serde`, and `tokio`:
+Replace `src/main.rs` with the following code. Keeping `routes()` separate lets the [tests](/guides/testing) run the same router without starting a server.
 
-    ```toml Cargo.toml
-    [package]
-    name = "my-service"
-    version = "0.1.0"
-    edition = "2024"
-    rust-version = "1.88"
+```rust src/main.rs
+use orionrs::prelude::*;
+use serde::{Deserialize, Serialize};
 
-    [dependencies]
-    orionrs = "5"
-    serde = { version = "1", features = ["derive"] }
-    tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-    ```
+#[derive(Deserialize)]
+struct Draft {
+    name: Option<String>,
+}
 
-    If you also plan to serve GraphQL, add:
+#[derive(Serialize)]
+struct Preview {
+    name: String,
+}
 
-    ```toml
-    async-graphql = "7.2"
-    orionrs-graphql = "5"
-    ```
-  </Step>
+fn clean_name(raw: Option<&str>) -> Result<String> {
+    let name = orionrs::js::trim(raw.unwrap_or_default());
+    let mut check = Validator::new();
+    check.string("name", Some(name)).required().max_len(80);
+    check.finish()?;
+    Ok(name.to_owned())
+}
 
-  <Step title="Write a minimal service">
-    Replace `src/main.rs` with an `App` that serves a health check and a MongoDB-backed item endpoint:
+async fn preview(Json(draft): Json<Draft>) -> Result<Json<Preview>> {
+    let name = clean_name(draft.name.as_deref())?;
+    Ok(Json(Preview { name }))
+}
 
-    ```rust src/main.rs
-    use orionrs::mongo::{self, bson::{DateTime, doc}, mongodb::Collection};
-    use orionrs::prelude::*;
-    use serde::{Deserialize, Serialize};
+fn routes() -> Router {
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/items/preview", post(preview))
+}
 
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Item {
-        #[serde(rename = "_id")]
-        id: Id<Item>,
-        name: String,
-        #[serde(with = "orionrs::mongo::date")]
-        created_at: DateTime,
-    }
+#[tokio::main]
+async fn main() -> Result<(), orionrs::StartError> {
+    App::new().routes(routes()).run().await
+}
+```
 
-    impl IdPrefix for Item {
-        const PREFIX: &'static str = "itm";
-    }
+`Json<Draft>` reads the request body. The field is optional during decoding so an omitted name reaches `clean_name`. That lets the form display the same field error for a missing name and a blank one.
 
-    #[derive(Deserialize)]
-    struct CreateItem {
-        name: Option<String>,
-    }
+## Start the server
 
-    enum ItemError {
-        NotFound,
-    }
+```bash
+cargo run --bin catalog
+```
 
-    impl From<ItemError> for Error {
-        fn from(error: ItemError) -> Self {
-            match error {
-                ItemError::NotFound => Error::user("notFound", "Item not found"),
-            }
-        }
-    }
+Wait for the listening message. The first build downloads and compiles the dependencies. If another process uses port 3000, run `PORT=3100 cargo run --bin catalog` and change the port in the next commands.
 
-    async fn create_item(
-        State(items): State<Collection<Item>>,
-        Json(input): Json<CreateItem>,
-    ) -> Result<Json<Item>> {
-        let name = input.name.as_deref().map(orionrs::js::trim);
-        let mut validator = Validator::new();
-        validator.string("name", name).required().max_len(100);
-        validator.finish()?;
+## Check the result
 
-        let item = Item {
-            id: Id::new(),
-            name: name.unwrap_or_default().to_string(),
-            created_at: DateTime::now(),
-        };
-        items.insert(&item).await?;
-        Ok(Json(item))
-    }
+In the second terminal, run both requests. The first should print `ok`.
 
-    async fn get_item(
-        State(items): State<Collection<Item>>,
-        Path(id): Path<Id<Item>>,
-    ) -> Result<Json<Item>> {
-        let item = items
-            .find_one(doc! { "_id": id })
-            .await
-            .mongo()?
-            .ok_or(ItemError::NotFound)?;
-        Ok(Json(item))
-    }
+```bash
+curl -i http://localhost:3000/health
+curl -i http://localhost:3000/items/preview \
+  -H 'Content-Type: application/json' -d '{"name":"  Notebook  "}'
+```
 
-    #[tokio::main]
-    async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-        orionrs::logging::init();
+The preview returns HTTP 200 and the trimmed name.
 
-        let db = mongo::connect(env()).await?;
-        let items = db.collection::<Item>("items");
+```json
+{"name":"Notebook"}
+```
 
-        let routes = Router::new()
-            .route("/health", get(|| async { "ok" }))
-            .route("/items", post(create_item))
-            .route("/items/{id}", get(get_item))
-            .with_state(items);
+Now send a name containing only spaces.
 
-        App::new()
-            .routes(routes)
-            .complete_requests()
-            .run()
-            .await?;
+```bash
+curl -i http://localhost:3000/items/preview \
+  -H 'Content-Type: application/json' -d '{"name":"   "}'
+```
 
-        Ok(())
-    }
-    ```
-  </Step>
+The response has HTTP status 400. A client can read `validationErrors.name` to select the message beside that input.
 
-  <Step title="Run the service">
-    Pass `MONGO_URL` directly (or point `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY` to an encrypted `orion-env` YAML file):
+```json
+{"error":"validationError","message":"Validation Error","validationErrors":{"name":"required"},"labels":{}}
+```
 
-    ```bash
-    MONGO_URL="mongodb://localhost:27017/my_service" cargo run
-    ```
+Try `{"name":42}`. This time the error code is `invalidJson` because a number cannot decode as a string. The handler never runs.
 
-    The server binds to `0.0.0.0:3000` by default (override via `http_port` in the env file or `PORT` in the process environment).
-
-    Test it with `curl`:
-
-    ```bash
-    curl -X POST http://localhost:3000/items \
-      -H "Content-Type: application/json" \
-      -d '{"name": "First item"}'
-    ```
-
-    Sending an empty name returns a `400` Orion `ValidationError`:
-
-    ```bash
-    curl -X POST http://localhost:3000/items \
-      -H "Content-Type: application/json" \
-      -d '{"name": "   "}'
-    # {"error":"validationError","message":"Validation Error","validationErrors":{"name":"required"},"labels":{}}
-    ```
-  </Step>
-</Steps>
-
-## Next steps
-
-- Understand the [App lifecycle and graceful shutdown](/overview/architecture)
-- Add [JWT authentication](/http/auth) and [middleware](/http/routes#middleware)
-- Expose a [GraphQL API](/graphql/overview)
-- Schedule [background jobs](/async/jobs) or connect [Pulse](/async/pulse) and [Echoes](/async/echoes)
+Stop the server with Ctrl+C. You can now [test the router](/guides/testing), [save an item in MongoDB](/data/mongodb) or [deploy the catalog](/guides/deploying).

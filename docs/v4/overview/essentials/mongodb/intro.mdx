@@ -1,90 +1,32 @@
 ---
-title: 'Introduction'
-description: 'A layer on top of the MongoDB driver to make it easier to use it with Orionjs'
+title: "MongoDB in Orionjs"
+description: "Connect the catalog to a development database and choose the right collection API."
 ---
 
-The MongoDB package in Orionjs provides a powerful abstraction layer over the native MongoDB driver, optimized for TypeScript and seamlessly integrated with Orionjs's repository pattern.
+Start MongoDB, install `bun add @orion-js/mongodb@4 @orion-js/schema@4 mongodb@6` and set a development URI before loading any module that creates a collection.
 
-## Overview
+```bash
+export MONGO_URL=mongodb://localhost:27017/catalog_dev
+```
 
-Working directly with the MongoDB driver can be verbose and lacks type safety. The Orionjs MongoDB package addresses these challenges by providing:
-
-- Type-safe MongoDB operations
-- Seamless integration with Orionjs schemas
-- Automatic validation before database operations
-
-## Integration with Repositories
-
-MongoDB collections are typically used within repository classes, following Orionjs's architecture:
+## Check connectivity
 
 ```typescript
-import {Repository} from '@orion-js/services'
-import {createCollection, typedId, InferSchemaType} from '@orion-js/mongodb'
-import {schemaWithName} from '@orion-js/schema'
+import {getMongoConnection} from '@orion-js/mongodb'
 
-const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: typedId('user')},
-  name: {type: String},
-  email: {type: String}
-})
-
-type UserType = InferSchemaType<typeof UserSchema>
-
-@Repository()
-export class UserRepository {
-  users = createCollection({
-    name: 'users',
-    schema: UserSchema,
-    indexes: [
-      {
-        keys: {
-          email: 1,
-        },
-      },
-    ],
-  })
-
-  async findById(id: string): Promise<UserType> {
-    return await this.users.findOne({_id: id})
-  }
-
-  async create(userData: Omit<UserType, '_id'>): Promise<string> {
-    return await this.users.insertOne(userData)
-  }
+const connection = getMongoConnection({name: 'main'})
+const client = await connection.startConnection()
+try {
+  console.log(await client.db().command({ping: 1}))
+} finally {
+  await connection.closeConnection()
 }
 ```
 
-## Key Features
+Run this as a standalone script. A successful response has `ok: 1`. In a long-running API, reuse the connection until shutdown.
 
-### Type Safety
+## Choose the access method
 
-Collections are strongly typed based on your schema definitions:
+Use a [collection](/v4/overview/essentials/mongodb/collections) with a named schema for routine writes. Wrap it in a [repository](/v4/overview/essentials/repositories) to reuse selectors across endpoints. The underlying driver remains available through `getRawCollection()` for operations that need it.
 
-```typescript
-// TypeScript knows that user has the shape defined in UserSchema
-const user = await userRepository.findById('123')
-console.log(user.name) // Type-safe access
-```
-
-### Automatic Validation
-
-Documents are automatically validated against your schema before being inserted or updated:
-
-```typescript
-// This will throw a validation error if the data doesn't match the schema
-await userRepository.create({
-  name: 'John Doe',
-  email: 'john@example.com'
-})
-```
-
-## Next Steps
-
-In the following sections, we'll explore how to:
-
-- [Create and configure collections](./collections)
-- [Perform operations](./operations)
-- [Data loader](./dataloader)
-- [Use transactions](./transactions)
-- [Configure MongoDB connections](./connections)
-- [Use indexes](./indexes)
+Read about [queries and updates](/v4/overview/essentials/mongodb/operations), [batching repeated lookups](/v4/overview/essentials/mongodb/dataloader) and [index management](/v4/overview/essentials/mongodb/indexes) before moving to a shared database.

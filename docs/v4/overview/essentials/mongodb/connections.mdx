@@ -1,29 +1,28 @@
 ---
-title: 'Connections'
-description: 'Configuring MongoDB connections in Orionjs'
+title: "Database connections"
+description: "Select a named database and distinguish configuration from an open client."
 ---
 
-Orionjs provides a flexible system for configuring and managing MongoDB connections. This allows you to connect to multiple MongoDB instances or databases as needed.
+Set connection variables before importing modules that create collections. Include the database name in the URI.
 
-## Default Connection
-
-By default, Orionjs will look for a MongoDB connection string in the `MONGO_URL` or `env.mongo_url` environment variable. This is the simplest way to get started:
-
-```typescript
-// In your environment configuration
-MONGO_URL=mongodb://localhost:27017/my-database
+```bash
+export MONGO_URL=mongodb://localhost:27017/catalog_dev
+export MONGO_URL_ANALYTICS=mongodb://localhost:27017/catalog_reports
 ```
 
-You don't need any additional code to use the default connection - all collections will use it automatically unless specified otherwise.
-
-## Connection Initialization
-
-Connections are not started until you call any method in a collection or explicitly call `startConnection` on the collection. This lazy initialization prevents unnecessary connections when a collection is defined but not used.
-
 ```typescript
-// Connection will be initialized when using the collection
-const user = await users.findOne({ _id: 'user-123' })
+import {createCollection, getMongoConnection} from '@orion-js/mongodb'
 
-// Or you can explicitly start the connection
-await users.startConnection()
+const reports = createCollection({name: 'views', connectionName: 'analytics'})
+const connection = getMongoConnection({name: 'analytics'})
+await connection.startConnection()
+console.log(connection.dbName, await reports.countDocuments({}))
 ```
+
+The main connection reads `mongo_url` or `MONGO_URL`. A named connection reads `mongo_url_analytics` or `MONGO_URL_ANALYTICS`. Check [file precedence](/v4/overview/other-modules/env) if the process reaches an unexpected database.
+
+## Start and close a connection
+
+`startConnection()` reuses a connection that is already active. Automatic index setup may start it during collection creation. Await startup explicitly when using driver features that require an initialized client. Waiting only on `connectionPromise` can stall if nothing starts the connection.
+
+For explicit setup with `MONGO_EXPLICIT_SETUP`, call `configureConnection` during bootstrap. In a standalone script call `closeConnection()` in a finally block. In a service, close only after requests and workers have finished.

@@ -1,83 +1,30 @@
 ---
-title: 'Server Configuration'
-description: 'Configuring and starting the tRPC server'
+title: "Mount the tRPC router"
+description: "Register the procedure map at /trpc and export a type for the client."
 ---
 
-## Overview
+Use the [catalog procedures](/v4/overview/controllers/trpc/procedures) in the same directory. This standalone entry point uses the built-in `t` instance, which already includes Orion error formatting.
 
-`@orion-js/trpc` provides procedure helpers (queries, mutations, paginated queries), service decorators, and `registerTRPCRoute` to mount your router on Orion HTTP.
+```typescript server.ts
+import {startServer} from '@orion-js/http'
+import {mergeProcedures, registerTRPCRoute, t} from '@orion-js/trpc'
+import {CatalogProcedures} from './procedures'
 
-## Install Dependencies
+const appRouter = t.router(mergeProcedures([CatalogProcedures]))
+export type AppRouter = typeof appRouter
 
-```bash
-pnpm add @orion-js/trpc @trpc/server superjson
+registerTRPCRoute({appRouter})
+startServer(3010)
 ```
 
-## Server Setup
+Run `bun server.ts`. In a service that already starts HTTP, keep the existing listener and register the new router once. The default path is `/trpc`. If you override `path`, update the client link as well.
 
-```typescript
-import {initTRPC} from '@trpc/server'
-import {
-  defaultErrorFormatter,
-  registerTRPCRoute,
-  type TRPCContext,
-} from '@orion-js/trpc'
-import type {TRPCRouterRecord} from '@trpc/server'
-import {deserialize as superjsonDeserialize, serialize as superjsonSerialize} from 'superjson'
+## Check the context and transport
 
-const transformer = {
-  serialize: superjsonSerialize,
-  deserialize: superjsonDeserialize,
-}
+`registerTRPCRoute` passes the [HTTP viewer](/v4/overview/controllers/routes) into the procedure context. A custom `createContext` callback receives the Express request and response plus the viewer. Keep the viewer available when extending the context.
 
-const t = initTRPC.context<TRPCContext>().create({
-  transformer,
-  errorFormatter: defaultErrorFormatter,
-})
+For a custom `initTRPC.context<TRPCContext>().create(...)` instance, pass `defaultErrorFormatter` as `errorFormatter` to preserve Orion error details. Set the transformer on both ends if dates or other values require it.
 
-export function startTrpc<T extends TRPCRouterRecord>(procedures: T) {
-  const appRouter = t.router(procedures)
+## Test without a socket
 
-  registerTRPCRoute({appRouter, path: '/trpc'})
-
-  return {router: appRouter}
-}
-```
-
-## Type Inference Requirement
-
-To get native transformer inference on client types (so `httpBatchLink({transformer})` is accepted), enable `strictNullChecks`:
-
-```json
-{
-  "compilerOptions": {
-    "strictNullChecks": true
-  }
-}
-```
-
-## Error Formatting
-
-`@orion-js/trpc` exports `defaultErrorFormatter` which enriches tRPC error shapes with Orionjs-specific data (validation errors, user error codes, permission errors). Use it with your own `initTRPC` instance:
-
-```typescript
-import {defaultErrorFormatter} from '@orion-js/trpc'
-
-const t = initTRPC.create({
-  errorFormatter: defaultErrorFormatter,
-})
-```
-
-You can also use `mapErrorToTRPCError` and `getErrorData` directly for custom error handling.
-
-## Server-Side Caller
-
-Create a server-side caller for testing or internal use:
-
-```typescript
-const {router} = startTrpc(procedures)
-const caller = t.createCallerFactory(router)({viewer: null})
-
-// Call procedures directly
-const example = await caller.getExample({exampleId: '123'})
-```
+In the server module, call `appRouter.createCaller({})`, then `await caller.preview({name: "Notebook"})` on the returned caller. Supply a test viewer in the context for protected operations. Use the real client as well to exercise HTTP headers and serialization.

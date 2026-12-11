@@ -1,61 +1,55 @@
 ---
-title: 'Introduction'
-description: 'Build fast, type-safe backend services in Rust with Orionrs v5'
+title: "Orionrs for Rust"
+description: "Choose a starting point for a new Rust service or a migration from Orionjs."
 ---
 
-**Orionrs** is Orion v5: a modular Rust backend framework built on [tokio](https://tokio.rs), [axum](https://docs.rs/axum), and [tower](https://docs.rs/tower). It gives you everything a production service needs out of the box—HTTP routes, GraphQL APIs and subscriptions, MongoDB access, encrypted environment configuration, distributed background jobs, a MongoDB-backed event bus (Pulse), and inter-service RPC (Echoes).
-
-Orionrs is built and operated at scale by [Justo](https://getjusto.com) and is wire- and storage-compatible with Orionjs v4. Rust and legacy Node services can share the same MongoDB collections, job queues, Pulse consumer groups, Echoes protocol, JWT tokens, and GraphQL clients side by side.
-
-<Note>
-  Looking for the legacy TypeScript framework? Switch to **v4** in the version selector at the top of the page.
-</Note>
-
-## Why Orionrs
-
-- **Plain Rust, no magic:** Routes are standard `axum` routers, middleware are `tower` layers, GraphQL schemas use `async-graphql`, and MongoDB uses the official `mongodb` driver. No hidden globals or reflection.
-- **Explicit errors and typed contracts:** Other error types do not silently convert into `orionrs::Error`, so database or I/O failures never leak to clients by accident. Jobs, Pulse events, Echoes RPC calls, and MongoDB IDs (`Id<T>`) are strongly typed.
-- **Zero-broker distributed primitives:** Background jobs (`orionrs-jobs`) and durable pub/sub (`orionrs-pulse`) run directly on MongoDB with fenced leases, heartbeats, and crash recovery.
-- **Drop-in protocol compatibility:** Existing frontend clients (Apollo, AutoForm, REST), mobile apps, and Orionjs v4 services work unchanged against an Orionrs service.
-
-## The `orionrs` crates
-
-All crates are versioned together (currently `5.7.0`), target **Rust edition 2024**, and require **Rust `1.88+`** (`orionrs-graphql` requires **Rust `1.89+`**).
-
-| Crate | Purpose |
-| --- | --- |
-| [`orionrs`](https://crates.io/crates/orionrs) | Umbrella crate: `App` server, graceful shutdown, JWT auth, structured logging, `prelude`, and re-exports of the core crates below |
-| [`orionrs-core`](https://crates.io/crates/orionrs-core) | `Error` and `Result` types, `Validator`, `Json`/`Path`/`Query`/`QsQuery` extractors, `Shutdown`, and JS compatibility helpers (`orionrs::js`) |
-| [`orionrs-env`](https://crates.io/crates/orionrs-env) | Encrypted YAML environment loader with hybrid post-quantum encryption (`X-Wing` + AES-256-GCM) and secret manager support |
-| [`orionrs-mongo`](https://crates.io/crates/orionrs-mongo) | Thin layer over the official `mongodb` driver: env-based connections, typed `Id<T>`, BSON/JSON dates, `InsertExt`, index sync, and error helpers |
-| [`orionrs-graphql`](https://crates.io/crates/orionrs-graphql) | `async-graphql` integration matching Apollo Server (v4 and v2/v3 formats), batching, `Patch`, pagination, AutoForm `params`, and WebSocket subscriptions |
-| [`orionrs-jobs`](https://crates.io/crates/orionrs-jobs) | Distributed recurrent and event job runner with partitioned claims, lock renewal, cancellation, and database migrations |
-| [`orionrs-pulse`](https://crates.io/crates/orionrs-pulse) | Durable MongoDB-backed pub/sub with consumer groups, single and batch receivers, retries, leases, and crash recovery |
-| [`orionrs-echoes`](https://crates.io/crates/orionrs-echoes) | Inter-service async events (over Pulse) and signed HTTP RPC requests with DNS caching and JS wire compatibility |
-
-<Tip>
-  Most services only need `orionrs` in `Cargo.toml`—it re-exports `orionrs-core`, `orionrs-env`, `orionrs-mongo`, `orionrs-jobs`, `orionrs-pulse`, `orionrs-echoes`, `axum`, `tokio`, and `jsonwebtoken`. Add `orionrs-graphql` separately when serving GraphQL.
-</Tip>
-
-## Explore the documentation
+Orionrs is the Rust edition of Orion. A service starts with an Axum router. `App` runs it on Tokio and can manage background workers and connections for the lifetime of the process.
 
 <CardGroup cols={2}>
-  <Card title="Quickstart" icon="rocket" href="/overview/quickstart">
-    Create and run your first Orionrs service in minutes.
+  <Card title="Run your first service" icon="terminal" href="/overview/quickstart">
+    Send a JSON request, then see what a client receives when validation fails. All you need is Rust and curl.
   </Card>
-  <Card title="HTTP, Errors & Validation" icon="globe" href="/http/routes">
-    Build Axum routes with typed extractors, JWT auth, and structured errors.
-  </Card>
-  <Card title="GraphQL & Subscriptions" icon="diagram-project" href="/graphql/overview">
-    Serve `async-graphql` schemas with Apollo compatibility, pagination, and WebSockets.
-  </Card>
-  <Card title="MongoDB & Env" icon="database" href="/data/mongodb">
-    Connect to MongoDB, model documents with typed IDs, and manage encrypted secrets.
-  </Card>
-  <Card title="Jobs, Pulse & Echoes" icon="bolt" href="/async/jobs">
-    Run distributed background jobs, durable event streams, and inter-service RPC.
-  </Card>
-  <Card title="Migrating from v4" icon="arrow-right-arrow-left" href="/guides/migrating-from-v4">
-    Move existing Orionjs services to Rust incrementally with zero downtime.
+  <Card title="Move a service from Node" icon="arrow-right-arrow-left" href="/guides/migrating-from-v4">
+    Compare responses, check the stored BSON and plan a rollout with both worker versions running.
   </Card>
 </CardGroup>
+
+Working on a TypeScript application? Open the [Orionjs v4 documentation](/v4/overview/introduction).
+
+## Choose what runs in your service
+
+For a catalog, a request to preview an item can run entirely in memory. Saving the item needs a database. Rebuilding a search index can happen later, even if the original caller has gone away.
+
+| If you need to... | Start with |
+| --- | --- |
+| Read a URL or a JSON body | [HTTP routes](/http/routes) |
+| Check the caller and reject invalid fields | [JWT](/http/auth) and [validation](/http/validation) |
+| Expose queries, mutations or live updates | [GraphQL](/graphql/overview) and [subscriptions](/graphql/subscriptions) |
+| Store typed documents with string IDs | [MongoDB](/data/mongodb) |
+| Schedule one execution or repeat it on a calendar | [Jobs](/async/jobs) |
+| Deliver one copy of an event to each interested group | [Pulse](/async/pulse) |
+| Call another service or publish a typed event | [Echoes](/async/echoes) |
+
+HTTP routes can run without MongoDB. Jobs and Pulse store their state in MongoDB. Echoes uses HTTP for requests and Pulse for events.
+
+## Pick your dependencies
+
+Use a current stable Rust toolchain on Linux or macOS. The v5 workspace declares Rust 1.88 for the main crate and 1.89 for GraphQL. Your dependency versions can raise that minimum.
+
+```bash
+cargo add orionrs@5.7
+cargo add tokio@1 --features macros,rt-multi-thread
+```
+
+`orionrs::prelude::*` imports `App`, routing functions, extractors and common worker types. For less common APIs, use the module paths below. Each link opens the Rust reference.
+
+| Import | What it contains |
+| --- | --- |
+| [`orionrs`](https://docs.rs/orionrs/) | App, JWT, logging, Axum and Tokio |
+| [`orionrs::extract`, `validation`, `js`](https://docs.rs/orionrs-core/) | Extractors, field rules and JavaScript conversions |
+| [`orionrs::env`](https://docs.rs/orionrs-env/) | The YAML reader behind `env()` |
+| [`orionrs::mongo`](https://docs.rs/orionrs-mongo/) | MongoDB driver, ID types and BSON helpers |
+| [`orionrs::jobs`](https://docs.rs/orionrs-jobs/) | Schedulers, workers and migrations |
+| [`orionrs::pulse`](https://docs.rs/orionrs-pulse/) | Publishers and group subscriptions |
+| [`orionrs::echoes`](https://docs.rs/orionrs-echoes/) | Event and request contracts |
+| [`orionrs_graphql`](https://docs.rs/orionrs-graphql/) | Add this crate separately for GraphQL |

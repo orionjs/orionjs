@@ -1,62 +1,47 @@
 ---
-title: 'Routes, Extractors & Middleware'
-description: 'Build HTTP endpoints on Axum with Orionrs extractors, Tower middleware, and fallbacks'
+title: "Routes and extractors"
+description: "Read path parameters, query strings and JSON bodies, then set response codes and middleware scope."
 ---
 
-HTTP routes in Orionrs are standard [axum](https://docs.rs/axum) routers passed to `App::routes(...)`. Paths match strictly, including case and trailing slashes: `/items/` and `/Items` do not match `/items`.
+An Axum handler declares the parts of the request it needs as function arguments. Use the extractors in `orionrs::prelude` when clients expect [Orion error responses](/http/errors). Put the extractor that consumes the body last.
 
-## Defining routes
+## Read an item ID and a JSON body
 
-Pass one or more `Router` instances to `App::routes(...)`. Each router can carry its own typed `State`:
+This route previews a price change without writing to a database. Add `serde` with the `derive` feature as in the [quickstart](/overview/quickstart).
 
 ```rust
 use orionrs::prelude::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone)]
-struct AppState {
-    db: orionrs::mongo::mongodb::Database,
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Price {
+    cents: u32,
 }
 
-async fn health() -> &'static str {
-    "ok"
+async fn quote(Path(id): Path<String>, Json(price): Json<Price>) -> Json<(String, Price)> {
+    Json((id, price))
 }
 
-async fn get_user(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>> {
-    let _ = state;
-    Ok(Json(serde_json::json!({ "id": id })))
+fn prices() -> Router {
+    Router::new().route("/items/{id}/quote", post(quote))
 }
-
-let routes = Router::new()
-    .route("/health", get(health))
-    .route("/users/{id}", get(get_user))
-    .with_state(state);
-
-App::new().routes(routes).run().await?;
 ```
 
-`App` serves requests with `into_make_service_with_connect_info::<SocketAddr>()`, so Axum's `ConnectInfo<SocketAddr>` extractor is available in handlers automatically.
+Add `.routes(prices())` before `.run()`. A POST to `/items/a1/quote` with `{"cents":125}` and content type `application/json` returns `["a1",{"cents":125}]`. Negative cents fail during decoding. Use a [validator](/http/validation) if the form needs a field-specific message.
 
-## Orionrs extractors
-
-`orionrs::extract` (re-exported in `orionrs::prelude::*`) wraps Axum's standard extractors so rejections return structured `400` Orion `UserError` JSON instead of plain-text errors:
-
-| Extractor | Description | Rejection code (`400`) |
+| Extractor | Example input | Client error code |
 | --- | --- | --- |
-| `Json<T>` | Deserializes a JSON body; also implements `IntoResponse` with `application/json; charset=utf-8` | `invalidJson` |
-| `Path<T>` | Extracts typed path parameters | `invalidPath` |
-| `Query<T>` | Extracts standard flat URL query strings | `invalidQuery` |
-| `QsQuery<T>` | Extracts nested Express/`qs`-style query strings | `invalidQuery` |
+| `Path<u32>` | `/items/42` with route `/items/{id}` | `invalidPath` |
+| `Query<T>` | `?page=2&limit=20` | `invalidQuery` |
+| `QsQuery<T>` | `?filter[status]=active&ids[]=a&ids[]=b` | `invalidQuery` |
+| `Json<T>` | JSON body with a JSON media type | `invalidJson` |
 
-All four reject malformed client input with `Error::user_with_extra(code, message, json!({ "reason": "..." }))` (HTTP `400`). Server-side misconfigurations (such as an extractor mismatch returning a 5xx Axum rejection) map to `Error::Internal`.
+Malformed client input yields HTTP 400 with a reason in `extra.reason`. A server-side rejection, such as a mismatch between the route and the extractor, becomes an internal error. `Option<Json<T>>` returns `None` without a Content-Type header. Invalid JSON with the header still fails.
 
-`Json<T>` and `Path<T>` also implement `OptionalFromRequest` / `OptionalFromRequestParts`, so `Option<Json<T>>` yields `None` when the request has no `Content-Type` header.
+## Accept nested filters
 
-### Express/`qs` query strings with `QsQuery`
-
-When migrating clients that send nested query parameters using the Node `qs` format—such as `filter[status]=active`, `ids[]=1&ids[]=2`, `ids[0]=1&ids[1]=2`, or `ids=1&ids=2`—use `QsQuery<T>`:
+Use `QsQuery` for clients that build query strings with Express-style brackets. It handles encoded brackets and decodes `+` as a space.
 
 ```rust
 use orionrs::prelude::*;
@@ -68,103 +53,43 @@ struct Filter {
 }
 
 #[derive(Deserialize)]
-struct ListParams {
+struct Search {
     filter: Option<Filter>,
     #[serde(default)]
     ids: Vec<String>,
 }
 
-async fn list_orders(QsQuery(params): QsQuery<ListParams>) -> Result<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({
-        "status": params.filter.and_then(|f| f.status),
-        "ids": params.ids,
-    })))
+async fn search(QsQuery(query): QsQuery<Search>) -> Json<(Option<String>, Vec<String>)> {
+    Json((query.filter.and_then(|filter| filter.status), query.ids))
 }
 ```
 
-`QsQuery` uses `serde_qs` with form encoding enabled (`+` decoded as space, encoded brackets supported, default max nesting depth `5`).
+If you try this URL with curl, pass `-g` to preserve square brackets.
 
-### JSON responses
+## Set status and body limits
 
-Returning `Json(value)` or an `orionrs::Error` always sets `Content-Type: application/json; charset=utf-8` (matching Express's `res.json()`). For custom status codes with the same header, use `orionrs_core::json_response(status, &value)`:
+`Json(value)` sends HTTP 200 with `application/json; charset=utf-8`. Return `(orionrs::axum::http::StatusCode::CREATED, Json(value))` for a successful insert.
+
+Axum's default limit for buffered body extractors such as `Json` is 2 MiB. To accept larger quotes only on this router, apply the limit before merging it.
 
 ```rust
-use axum::http::StatusCode;
-use axum::response::Response;
+use orionrs::axum::extract::DefaultBodyLimit;
 
-async fn create() -> Response {
-    orionrs_core::json_response(StatusCode::CREATED, &serde_json::json!({ "created": true }))
-}
+let routes = prices().layer(DefaultBodyLimit::max(4 * 1024 * 1024));
 ```
 
 ## Middleware
 
-`App::layer(...)` applies a [tower](https://docs.rs/tower) layer to every request handled by the app—your routes, Echoes RPC requests, and the fallback handler. As in Axum's `Router::layer`, the **last** layer added runs **first** on incoming requests.
+Choose the narrowest scope that covers the intended traffic.
 
-Because `App` installs `Extension(JwtConfig)` and `Extension(Shutdown)` outside user layers, middleware can inspect `JwtConfig` directly from `request.extensions()`:
+| Scope | Where to register a Tower layer |
+| --- | --- |
+| Routes already attached to one router | `router.layer(layer)` |
+| Only [Echoes RPC](/async/echoes) | `echoes.layer(layer)` |
+| All routes, including RPC and the fallback | `app.layer(layer)` |
 
-```rust
-use axum::extract::Request;
-use axum::middleware::{self, Next};
-use axum::response::Response;
-use orionrs::prelude::*;
-use serde::Deserialize;
+The last app layer runs first on the way in. It can access `JwtConfig` when configured and `orionrs_core::Shutdown` through request extensions. Handlers can extract `ConnectInfo<SocketAddr>` from the connection. Behind a reverse proxy that address identifies the proxy.
 
-#[derive(Deserialize)]
-struct Claims {
-    sub: String,
-}
+## Fallbacks
 
-async fn reject_invalid_tokens(request: Request, next: Next) -> Response {
-    let config = request.extensions().get::<JwtConfig>().cloned();
-    match config.map(|c| c.verify::<Claims>(request.headers())) {
-        Some(Err(error)) => error.into_response(),
-        _ => next.run(request).await,
-    }
-}
-
-App::new()
-    .routes(routes)
-    .layer(middleware::from_fn(reject_invalid_tokens))
-    .layer(tower_http::cors::CorsLayer::permissive())
-    .run()
-    .await?;
-```
-
-<Tip>
-  To attach middleware exclusively to Echoes RPC requests (for example, an internal-network guard), use [`Echoes::layer(...)`](/async/echoes#authentication-path-and-middleware) instead of `App::layer(...)`.
-</Tip>
-
-## Fallback handler
-
-By default, unmatched paths return Axum's `404 Not Found` and unmatched methods on existing paths return `405 Method Not Allowed`.
-
-Calling `App::fallback(handler)` installs `handler` as **both** the path fallback and the method-not-allowed fallback. Use this for catch-all handlers (such as short-link redirects or custom JSON 404 responses) instead of registering a `/{*path}` wildcard route:
-
-```rust
-use axum::http::Uri;
-use orionrs::prelude::*;
-
-async fn short_link_fallback(uri: Uri) -> Result<Json<serde_json::Value>> {
-    let code = uri.path().trim_start_matches('/');
-    Ok(Json(serde_json::json!({ "code": code })))
-}
-
-App::new()
-    .routes(Router::new().route("/health-check", get(|| async { "ok" })))
-    .fallback(short_link_fallback)
-    .run()
-    .await?;
-```
-
-## Body limits
-
-Axum applies a default `2 MB` body limit to extractors like `Json<T>` (and `GraphQLRequest`). To raise or lower it on a route or router, apply `axum::extract::DefaultBodyLimit`:
-
-```rust
-use axum::extract::DefaultBodyLimit;
-
-let routes = Router::new()
-    .route("/uploads", post(upload_handler))
-    .layer(DefaultBodyLimit::max(10 * 1024 * 1024));
-```
+Axum returns 404 for an unknown path and 405 for a known path with an unsupported method. `App::fallback` replaces both responses. If you use it to resolve short links, check the method before redirecting.

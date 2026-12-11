@@ -1,140 +1,34 @@
 ---
-title: 'GraphQL Integration'
-description: 'How schemas integrate with GraphQL in Orionjs'
+title: "GraphQL schema mapping"
+description: "Use distinct names for input and output objects and control which fields clients can select."
 ---
 
-Orionjs schemas automatically integrate with GraphQL, providing a seamless type-safe experience from your database to your API.
-
-## Basic Integration
-
-When you define a schema with `schemaWithName()`, it can be used directly in GraphQL resolvers:
+A mutation's arguments describe what the caller can change. The result describes what they can read. A separate input keeps generated IDs and internal fields out of the mutation signature.
 
 ```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-import {createQuery, Resolvers} from '@orion-js/graphql'
-
-export const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: String},
-  name: {type: String},
-  email: {type: String, optional: true},
-  createdAt: {type: Date}
-})
-
-export type UserType = InferSchemaType<typeof UserSchema>
-
-@Resolvers()
-class UserResolvers {
-  @Query()
-  getUser = createQuery({
-    params: {
-      userId: {type: String}
-    },
-    returns: UserSchema,
-    resolve: async ({userId}) => {
-      // Query implementation
-      return user // This will be validated against UserSchema
-    }
-  })
-}
-```
-
-Orionjs will automatically:
-1. Generate the GraphQL type for `UserSchema`
-2. Validate the resolver's return value against the schema
-3. Convert any special types (like dates) to the appropriate GraphQL format
-
-## GraphQL Schema Customization
-
-You can customize how a schema appears in GraphQL:
-
-```typescript
+import {createQuery} from '@orion-js/graphql'
 import {schemaWithName} from '@orion-js/schema'
 
-export const ProductSchema = schemaWithName('ProductSchema', {
-  _id: {type: String},
-  
-  name: {
-    type: String,
-    label: 'Product Name',
-    description: 'The display name of the product', // Appears in GraphQL documentation
-    graphQLName: 'displayName' // Override the field name in GraphQL
+const PreviewInput = schemaWithName('PreviewInput', {
+  name: {type: String, max: 80},
+})
+const Label = schemaWithName('Label', {
+  text: {type: String},
+  internalCost: {type: Number, private: true, optional: true},
+})
+
+export const preview = createQuery({
+  params: PreviewInput,
+  returns: Label,
+  async resolve(params) {
+    if (!params) throw new Error('Missing input')
+    return {text: params.name.toUpperCase()}
   },
-  
-  internalCode: {
-    type: String,
-    private: true // This field won't be exposed in GraphQL
-  },
-  
-  price: {type: Number}
 })
 ```
 
-## Generated GraphQL Types
+Register `preview` in the [resolver map](/v4/overview/controllers/resolvers). Query `{ preview(name: "Notebook") { text } }`. Check that `text` returns `NOTEBOOK` and that querying `internalCost` fails schema validation.
 
-The following table shows how schema types map to GraphQL types:
+## Keep schema names stable
 
-| Schema Type | GraphQL Type | Notes |
-|-------------|--------------|-------|
-| `String` | `String` | Plain text |
-| `Number` | `Float` | Default numeric type |
-| `'integer'` | `Int` | Whole numbers |
-| `Boolean` | `Boolean` | True/false values |
-| `Date` | `Date` | Custom scalar type |
-| Schema | Object Type | Nested object definition |
-| `[Type]` | `[Type]` | List of items |
-| Enum | Enum | Custom enum type |
-
-## Using Schemas for GraphQL Inputs
-
-Schemas can be used for input validation:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-import {createMutation, Resolvers} from '@orion-js/graphql'
-
-export const CreateUserInput = schemaWithName('CreateUserInput', {
-  name: {type: String, min: 2},
-  email: {type: String},
-  role: {type: String, allowedValues: ['admin', 'user']}
-})
-
-export type CreateUserInputType = InferSchemaType<typeof CreateUserInput>
-
-@Resolvers()
-class UserResolvers {
-  @Mutation()
-  createUser = createMutation({
-    params: CreateUserInput,
-    returns: UserSchema,
-    resolve: async (params: CreateUserInputType) => {
-      // The input has been validated against CreateUserInput schema
-      return await createUser(params)
-    }
-  })
-}
-```
-
-## Custom GraphQL Type Resolvers
-
-For complex field types, you can add custom resolvers:
-
-```typescript
-import {schemaWithName} from '@orion-js/schema'
-import {createModelResolver, ModelResolvers} from '@orion-js/graphql'
-
-export const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: String},
-  name: {type: String},
-  // More fields...
-})
-
-@ModelResolvers(UserSchema)
-class UserGraphQLResolvers {
-  @ModelResolver()
-  fullName = createModelResolver({
-    returns: String,
-    resolve: async (user) => {
-      return `${user.firstName} ${user.lastName}`
-    }
-  })
-} 
+Give every distinct object and enum its own GraphQL name. Use `[Label]` for a list result. A [model resolver](/v4/overview/controllers/modelResolvers) can compute an extra field only when a client selects it. Apply caller-specific checks there or in the service. `private` controls the generated schema, while HTTP and tRPC have their own output contracts.

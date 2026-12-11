@@ -1,202 +1,105 @@
 ---
-title: 'Inputs, Patch & Pagination'
-description: 'Trim GraphQL inputs, build partial MongoDB updates with Patch, paginate queries, and expose AutoForm params'
+title: "Updates and pagination"
+description: "Keep omitted fields intact, build a MongoDB patch and return pages with stable cache IDs."
 ---
 
-`orionrs-graphql` includes ergonomic utilities for cleaning inputs, constructing partial `$set` updates, implementing paginated resolvers, and serving resolver parameter metadata.
+An edit form can leave a field alone, clear it or set a new value. Use `MaybeUndefined<T>` for that choice. An `Option<T>` alone loses the difference between the first two cases.
 
-## Trimming inputs (`trim`)
-
-Attach `#[graphql(process_with = "orionrs_graphql::trim")]` to input fields or resolver arguments to trim whitespace using JavaScript's `String.prototype.trim()` semantics before validation runs:
+## Build a partial update
 
 ```rust
 use async_graphql::{InputObject, MaybeUndefined};
-use orionrs_graphql::trim;
-
-#[derive(InputObject)]
-struct UpdateAddressInput {
-    #[graphql(process_with = "trim")]
-    street: MaybeUndefined<String>,
-    #[graphql(process_with = "trim")]
-    city: Option<String>,
-    #[graphql(process_with = "trim")]
-    tags: Option<Vec<String>>,
-}
-```
-
-The `Trim` trait is implemented for `String`, `Option<T>`, `MaybeUndefined<T>`, and `Vec<T>` (recursively).
-
-## Partial updates (`Patch` & `ToBson`)
-
-In GraphQL partial update mutations, there is an important distinction between a field that was **omitted** (`MaybeUndefined::Undefined`), explicitly set to **`null`** (`MaybeUndefined::Null`), or given a **value** (`MaybeUndefined::Value(v)`).
-
-`Patch` builds a `bson::Document` for MongoDB `$set` while respecting that distinction and writing numeric values as JavaScript numbers (`orionrs::mongo::js_number`):
-
-```rust
-use async_graphql::{InputObject, MaybeUndefined};
-use orionrs::mongo::{self, bson::doc};
-use orionrs::prelude::*;
+use orionrs::mongo::bson::{Document, doc};
 use orionrs_graphql::{Patch, trim};
 
 #[derive(InputObject)]
-struct UpdateStoreInput {
-    #[graphql(process_with = "trim")]
-    name: MaybeUndefined<String>,
+struct EditItem {
     #[graphql(process_with = "trim")]
     notes: MaybeUndefined<String>,
-    lng: MaybeUndefined<f64>,
+    featured: MaybeUndefined<bool>,
 }
 
-fn build_update(input: &UpdateStoreInput) -> Result<mongo::bson::Document> {
-    let mut validator = Validator::new();
-    validator.string("name", input.name.value()).max_len(120);
-    validator.finish()?;
-
-    // Input `{ name: "Main", notes: null }` (with `lng` omitted):
-    // Produces `{ "name": "Main", "notes": null }` — `lng` is untouched.
-    let set = Patch::new()
-        .set("name", &input.name)
+fn changes(input: &EditItem) -> Option<Document> {
+    let fields = Patch::new()
         .set("notes", &input.notes)
-        .set_with("lng", &input.lng, |lng| mongo::js_number(*lng))
-        .into_document();
-
-    Ok(doc! { "$set": set })
+        .set("featured", &input.featured);
+    if fields.is_empty() {
+        return None;
+    }
+    Some(doc! { "$set": fields.into_document() })
 }
 ```
 
-### `Patch` methods
-
-| Method | Behavior |
+| GraphQL input | Effect in MongoDB |
 | --- | --- |
-| `.set(key, &maybe_undefined)` | Skips `Undefined`, writes `Bson::Null` for `Null`, writes `value.to_bson()` for `Value`. |
-| `.set_with(key, &maybe_undefined, f)` | Same as `set`, converting `Value(v)` with closure `f(&v) -> Bson`. |
-| `.set_or(key, &maybe_undefined, default)` | Writes `default.to_bson()` when the field is `Undefined` **or** `Null`. |
-| `.set_value(key, value)` | Always writes `value.to_bson()`. |
-| `.set_some(key, option)` | Writes `value.to_bson()` only when `Some`. |
-| `.is_empty()` | Returns `true` if no fields were added (skip the `update_one` call if empty). |
-| `.into_document()` | Consumes `Patch` and returns `bson::Document` (also implements `From<Patch> for Document` and `Bson`). |
+| `{}` | Skip the update |
+| `{ notes: null }` | Store BSON null in `notes` |
+| `{ notes: "  Blue  ", featured: false }` | Set `notes` to `"Blue"` and `featured` to false |
 
-`ToBson` is implemented for `str`, `String`, `bool`, `f64` (via `js_number`), `i32`, `i64` (via `js_number`), `BigInt`, `Date`, `bson::DateTime`, `bson::Document`, `bson::Bson`, `Option<T>`, `Vec<T>`, and references.
+To remove the key entirely, use MongoDB's `$unset`. For required fields, reject explicit null before building the patch. `trim` also processes optional strings and vectors. Run [domain validation](/http/validation) on the cleaned values.
+
+`set_with` converts a supplied value with a function. `set_or` uses a default for both null and omitted input. `set_some` skips `None` and `set_value` always writes. The `ToBson` implementations cover primitives, lists, BSON documents and Orion scalars.
+
+## Choose a scalar
+
+`Date` wraps BSON DateTime, parses RFC 3339 and returns UTC strings with millisecond precision. `BigInt` wraps an i64 but limits input to JavaScript's safe integer range. It accepts numeric strings and booleans too. For an identifier with meaningful leading zeros use a string or ID.
 
 ## Paginated queries
 
-`Pagination` and `Paginated<T>` match the schema, validation, `_id` hashing, and lazy `items` behavior of `@orion-js/paginated-mongodb`.
+Add `cargo add futures-util` for `TryStreamExt`. This helper takes a public catalog collection, validates the page and delays the document query until the client selects `items`.
 
 ```rust
-use async_graphql::{Context, MaybeUndefined, Object};
 use futures_util::TryStreamExt;
-use orionrs::mongo::bson::doc;
-use orionrs::prelude::*;
-use orionrs_graphql::{BigInt, Paginated, Pagination, Patch, paginated_id};
+use orionrs::mongo::{MongoResultExt, bson::doc, mongodb::Collection};
+use orionrs_graphql::{BigInt, Paginated, Pagination, paginated_id};
 
-#[Object]
-impl ExamplesQuery {
-    async fn examples(
-        &self,
-        context: &Context<'_>,
-        page: Option<BigInt>,
-        limit: Option<BigInt>,
-        sort_by: Option<String>,
-        sort_type: Option<String>,
-        filter: MaybeUndefined<String>,
-    ) -> Result<Paginated<Example>> {
-        let pagination = Pagination::new(page, limit).sort(
-            sort_by,
-            sort_type,
-            &["createdAt", "name"],
-            (Some("createdAt"), Some("desc")),
-        );
-        pagination.validate()?;
+#[derive(serde::Deserialize, async_graphql::SimpleObject)]
+struct Listing {
+    name: String,
+}
 
-        let params = pagination.params_with(Patch::new().set("filter", &filter));
-        let user_id = context.data_opt::<Claims>().map(|c| c.sub.as_str());
-        let id = paginated_id(None, user_id, &params);
-
-        let query = match filter.value() {
-            Some(text) if !text.is_empty() => doc! { "name": { "$regex": text } },
-            _ => doc! {},
-        };
-
-        let collection = context.data::<ExamplesCollection>().internal()?;
-        let count = collection.count_documents(query.clone()).await.mongo()?;
-        let options = pagination.find_options();
-        let collection = collection.clone();
-
-        // Only executed if the GraphQL query selects `items`.
-        let items = async move {
-            let cursor = collection.find(query).with_options(options).await.mongo()?;
-            cursor.try_collect().await.mongo()
-        };
-
-        Ok(Paginated::new(id, &pagination, count, items))
+async fn listings(
+    items: Collection<Listing>,
+    page: Option<BigInt>,
+    limit: Option<BigInt>,
+) -> orionrs::Result<Paginated<Listing>> {
+    let paging = Pagination::new(page, limit)
+        .sort(None, None, &["_id"], (Some("_id"), Some("asc")));
+    paging.validate()?;
+    if paging.limit().is_none() {
+        return Err(orionrs::Error::validation([("limit", "required")]));
     }
+    let id = paginated_id(None, None, &paging.params());
+    let filter = doc! { "published": true };
+    let count = items.count_documents(filter.clone()).await.mongo()?;
+    let options = paging.find_options();
+    let rows = async move {
+        let cursor = items.find(filter).with_options(options).await.mongo()?;
+        cursor.try_collect().await.mongo()
+    };
+    Ok(Paginated::new(id, &paging, count, rows))
 }
 ```
 
-### `Pagination` defaults & validation
+Page numbers start at 1 and the default limit is 20. Validation accepts 0 through 200. Zero means unlimited, so this public example rejects it. Use `validate_into` to collect paging and filter errors together. Restrict user-supplied sort names and allow only `asc` or `desc`.
 
-- **Defaults:** `page = 1`, `limit = 20` (`limit = 0` means no limit: `pagination.limit()` returns `None`).
-- **Validation rules (`validate()` or `validate_into(&mut validator)`):**
-  - `page >= 1`
-  - `0 <= limit <= 200`
-  - When `.sort(...)` is configured: `sortBy` must be in `allowed` and `sortType` must be `"asc"` or `"desc"`.
-- **MongoDB helpers:** `pagination.skip()`, `pagination.limit()`, `pagination.sort_document()`, and `pagination.find_options()` (builds `mongodb::options::FindOptions` directly).
-- **`paginated_id(model_name, user_id, &params)`:** Hashes `{"modelName", "userId", "params"}` with `orionrs::js::hash_object` for Apollo cache normalization.
+Keep the same filter for counting and fetching. For viewer-specific results, scope the database query to the viewer and pass their ID to `paginated_id`. Include filters with `paging.params_with(Patch::new().set("filter", &filter))` for a `MaybeUndefined` input. The hash identifies a cached result. It grants no access to documents.
 
-### `Paginated<T, N>` GraphQL fields
+`Paginated<T>` exposes `_id`, `totalCount`, `totalPages`, `hasNextPage`, `hasPreviousPage` and `items`. Use `with_optional_count` with `None` when you skip a count. Clients receive a null count. To keep a custom v4 type name, implement `PaginatedName` and use its `MODEL_NAME` in both `Paginated<T, N>` and the hash.
 
-Every field on `Paginated<T>` is nullable, matching Orionjs:
+## Supply AutoForm metadata
 
-| Field | Type | Notes |
-| --- | --- | --- |
-| `_id` | `ID` | Deterministic cache key from `paginated_id` |
-| `totalCount` | `BigInt` | `null` when constructed with `Paginated::with_optional_count(..., None, ...)` |
-| `totalPages` | `BigInt` | `1` when unlimited (`limit = 0`), else `ceil(count / limit)` |
-| `hasNextPage` | `Boolean` | `false` when unlimited, else `skip + limit < count` |
-| `hasPreviousPage` | `Boolean` | `Some(count != 0 && skip != 0)` |
-| `items` | `[T]` | Lazily evaluated once via `tokio::sync::OnceCell` only if requested in the query |
-
-### Optional count & custom GraphQL type names
-
-- If `countDocuments` may time out or be skipped, use `Paginated::with_optional_count(id, &pagination, None, items)`.
-- By default, `Paginated<Example>` registers the GraphQL type `PaginatedExample`. To override the type name (matching Orionjs's `modelName` option), define a marker type implementing `PaginatedName`:
+Merge `ParamsQuery` into your root query with `async_graphql::MergedObject`. Attach a `Params` value to the schema with `.data(params)`. Add each entry with `ResolverInfo::query` or `ResolverInfo::mutation`, or import an array from Node using `Params::new().with_json(text)?`.
 
 ```rust
-struct OrderList;
+use orionrs_graphql::{Params, ResolverInfo};
 
-impl orionrs_graphql::PaginatedName for OrderList {
-    const MODEL_NAME: Option<&'static str> = Some("OrderListAtWebsite");
+fn forms() -> Params {
+    Params::new().resolver(ResolverInfo::mutation(
+        "editItem",
+        serde_json::json!({"notes":{"type":"string","label":"Notes","__graphQLType":"String"}}),
+    ).returns("Item", "{ _id name }"))
 }
-
-// Return type: Result<Paginated<Order, OrderList>>
-// Cache key:   paginated_id(OrderList::MODEL_NAME, user_id, &params)
 ```
 
-## Resolver metadata (`ParamsQuery` for AutoForm)
-
-Frontends that inspect resolver schemas at runtime via the `params(name: ID, mutation: Boolean): ResolverParams` query can merge `ParamsQuery` into your root `Query` object and provide `Params` in schema data:
-
-```rust
-use async_graphql::MergedObject;
-use orionrs_graphql::{Params, ParamsQuery, ResolverInfo};
-
-#[derive(MergedObject, Default)]
-struct Query(AppQuery, ParamsQuery);
-
-let params = Params::new()
-    .resolver(
-        ResolverInfo::mutation(
-            "createStore",
-            serde_json::json!({
-                "name": { "type": "string", "label": "Name", "__graphQLType": "String" }
-            }),
-        )
-        .returns("Store", "{ _id name }"),
-    );
-
-let schema = orionrs_graphql::schema(Query::default(), Mutation, EmptySubscription)
-    .data(params)
-    .finish();
-```
-
-You can also bulk-load definitions exported from an existing service as a JSON array of `ResolverInfo` objects with `Params::new().with_json(RESOLVERS_JSON)?`.
+Verify the metadata by querying `params(name: "editItem", mutation: true) { params result basicResultQuery }`. Registering metadata describes an existing resolver. You still implement the mutation and enforce its permissions.

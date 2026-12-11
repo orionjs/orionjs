@@ -1,128 +1,32 @@
 ---
-title: 'Procedures'
-description: 'Decorators and options for tRPC procedures'
+title: "Queries and mutations"
+description: "Declare the procedure input, use the resolved viewer and keep return types inferred."
 ---
 
-## Decorators Reference
+Place this class in `procedures.ts`. The field name becomes the client method. Use `createTQuery` for reads and `createTMutation` for writes.
 
-### @Procedures()
+```typescript procedures.ts
+import {createTQuery, Procedures, TQuery} from '@orion-js/trpc'
 
-Marks a class as a tRPC procedures container. This decorator also applies `@Service()` for dependency injection.
-
-```typescript
 @Procedures()
-export class MyProcedures {
-  // procedures here
+export class CatalogProcedures {
+  @TQuery()
+  preview = createTQuery({
+    params: {name: {type: String, max: 80}},
+    returns: {label: {type: String}},
+    async resolve({name}) {
+      return {label: name}
+    },
+  })
 }
 ```
 
-### @TQuery()
+`params` drives cleaning and validation before `resolve`. The optional `returns` schema cleans the result. Keep the actual return shape consistent with it because TypeScript infers the output from the resolver function.
 
-Marks a field as a tRPC query procedure.
+## Add a write
 
-```typescript
-@TQuery()
-myQuery = createTQuery({
-  params: {...},
-  returns: {...},
-  resolve: async (params) => {...}
-})
-```
+Use `@TMutation()` on a field initialized with `createTMutation({params, returns, resolve})`. The second argument to `resolve` is the viewer. Check the viewer's access before calling the service. Throw `ValidationError` for a form field or `UserError` for a public business error.
 
-### @TMutation()
+## Combine controllers
 
-Marks a field as a tRPC mutation procedure.
-
-```typescript
-@TMutation()
-myMutation = createTMutation({
-  params: {...},
-  returns: {...},
-  resolve: async (params) => {...}
-})
-```
-
-## Procedure Options
-
-Both `createTQuery` and `createTMutation` accept the same options:
-
-| Option | Type | Description |
-|--------|------|-------------|
-| `params` | Schema | Input validation schema (optional) |
-| `returns` | Schema | Output schema for documentation (optional) |
-| `resolve` | Function | The resolver function |
-
-### Schema Types
-
-You can use Orionjs schema definitions:
-
-```typescript
-// Inline schema
-createTQuery({
-  params: {
-    userId: {type: String},
-    includeDetails: {type: Boolean, optional: true}
-  },
-  returns: UserSchema,
-  resolve: async ({userId, includeDetails}) => {...}
-})
-
-// Array returns
-createTQuery({
-  returns: [UserSchema],
-  resolve: async () => {...}
-})
-```
-
-## Merging Procedures
-
-When using the component system, procedures are merged automatically via `mergeComponents()`. For standalone usage, you can use `mergeProcedures` to combine multiple procedure classes while preserving types:
-
-```typescript
-import {mergeProcedures} from '@orion-js/trpc'
-
-// Supports up to 5 procedure classes with full type inference
-const procedures = mergeProcedures([
-  UserProcedures,
-  PostProcedures,
-  CommentProcedures,
-])
-```
-
-## Context and Viewer
-
-The tRPC context includes the Orionjs viewer:
-
-```typescript
-createTQuery({
-  resolve: async (params, viewer) => {
-    if (!viewer.user) {
-      throw new Error('Unauthorized')
-    }
-    return await this.service.getData(viewer.user._id)
-  }
-})
-```
-
-## Error Handling
-
-Throw errors normally - they'll be properly serialized by tRPC:
-
-```typescript
-import {TRPCError} from '@trpc/server'
-
-createTMutation({
-  resolve: async (params) => {
-    const item = await this.repo.findOne(params.id)
-
-    if (!item) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: 'Item not found'
-      })
-    }
-
-    return item
-  }
-})
-```
+`mergeProcedures([CatalogProcedures, OtherProcedures])` returns a flat map. Choose distinct names before merging. `getTProcedures(CatalogProcedures)` extracts a single class. Pass the result to [the router](/v4/overview/controllers/trpc/server). A [paginated procedure](/v4/overview/controllers/trpc/paginated) groups its page, count and sort description under one name.

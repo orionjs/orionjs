@@ -1,114 +1,43 @@
 ---
-title: 'Publishing events'
-description: 'Define typed topics, publish immutable events, and configure retention'
+title: "Publish an event"
+description: "Design a payload that another process can decode and distinguish storage from processing."
 ---
 
-## Define the event contract
-
-Pass an event map to `connect()` to type-check topic names and payloads:
+Define an event map where each key names a topic. A producer can connect without registering handlers. Keep the connection open across requests and await `close()` during shutdown.
 
 ```typescript
 import {connect} from '@orion-js/pulse'
 
-export type CommerceEvents = {
-  'order.created': {
-    orderId: string
-    customerId: string
-    amount: number
-  }
-  'payment.captured': {
-    orderId: string
-    paymentId: string
-  }
+type Events = {
+  'item.saved': {itemId: string, revision?: number}
+  'item.archived': {itemId: string}
 }
 
-export const pulse = connect<CommerceEvents>({
-  connectionString: process.env.MONGODB_URI!,
-  databaseName: 'commerce',
-  consumerGroup: 'checkout',
-})
+export function publisher(connectionString: string) {
+  const pulse = connect<Events>({connectionString, consumerGroup: 'catalog'})
+  return {
+    save(itemId: string, revision: number) {
+      return pulse.publish({
+        topic: 'item.saved',
+        data: {itemId, revision},
+        headers: {source: 'editor'},
+      })
+    },
+    close: () => pulse.close(),
+  }
+}
 ```
 
-For multiple services, publish the event map from a small shared types-only package. Pulse does not perform runtime schema validation, so producers and consumers should deploy compatible payload changes.
+`await producer.save('a1', 2)` returns a published event with an ID and timestamps. Store the ID with diagnostic information. A successful publish means the event was stored. Receivers have their own schedules and outcomes.
 
-## Publish
+## Evolve the contract
 
-`publish()` inserts an immutable event and returns the stored public representation:
+A TypeScript event map protects cooperating builds. A process running an earlier release can still publish an older shape. Introduce optional fields first. For a mandatory change, deploy readers that accept both shapes before moving the producers.
 
-```typescript
-const event = await pulse.publish({
-  topic: 'order.created',
-  data: {
-    orderId: 'ord_123',
-    customerId: 'cus_456',
-    amount: 24900,
-  },
-  headers: {
-    source: 'checkout',
-    traceId: 'trace_abc',
-  },
-})
+A retry of the publish call can produce another event ID. Include a business revision when consumers need to suppress duplicate publications or reject stale updates.
 
-console.log(event.id)        // UUIDv7 string
-console.log(event.createdAt) // Date
-console.log(event.expiresAt) // Date | undefined
-```
+## Plan for late subscribers
 
-The options are:
+MongoDB assigns the sequence used for discovery. Handler completion can differ from discovery order because of concurrency and retries. Use the revision in the payload if order affects the result.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `topic` | key of the event map | Event name. |
-| `data` | payload for that topic | Any value that MongoDB can persist. |
-| `headers` | `Record<string, string>` | Optional string metadata such as source, trace, or schema version. |
-
-Every call creates a new event ID. Pulse does not expose producer idempotency keys, so retry a failed `publish()` only when your producer can tolerate the possibility of two distinct events.
-
-## Event ordering
-
-Events are discovered by their MongoDB-assigned sequence. Retained events written before sequences were introduced use `createdAt` and UUIDv7 `_id` as an independent fallback cursor. Once materialized, deliveries are claimed independently and may execute concurrently.
-
-Ordering does not span topics or consumer groups, and Pulse does not provide a single global sequence. If two producers publish at almost the same time, design the payload so your domain can detect stale updates when that matters.
-
-## Retention
-
-Events are retained for seven days by default:
-
-```typescript
-const pulse = connect<CommerceEvents>({
-  connectionString,
-  databaseName: 'commerce',
-  consumerGroup: 'checkout',
-  eventRetentionMs: 30 * 24 * 60 * 60 * 1000,
-})
-```
-
-Pulse stores an absolute `expiresAt` date on each new event. A TTL index with `expireAfterSeconds: 0` lets MongoDB remove it asynchronously.
-
-Use `null` to keep events indefinitely:
-
-```typescript
-const pulse = connect<CommerceEvents>({
-  connectionString,
-  databaseName: 'commerce',
-  consumerGroup: 'checkout',
-  eventRetentionMs: null,
-})
-```
-
-Changing retention affects newly published events. Existing documents keep the `expiresAt` value written when they were created. MongoDB's TTL monitor runs in the background, so expiration is not exact to the millisecond.
-
-<Warning>
-  An event can expire before a delayed consumer processes it. Pulse records that delivery as an error with code `event_expired`; it cannot reconstruct an expired payload.
-</Warning>
-
-## Publishing before a consumer exists
-
-The first subscription controls which retained events it sees:
-
-- `offsetReset: 'latest'` starts after the most recent retained event at subscription creation time.
-- `offsetReset: 'earliest'` starts with the oldest retained event for that topic.
-
-After the subscription exists, its cursor is durable. Restarting, unsubscribing, or adding replicas does not apply `offsetReset` again.
-
-Continue with [Consuming events](/v4/overview/other-modules/pulse/consuming) to configure offsets, concurrency, and retry behavior.
+Event retention defaults to a week. Set `eventRetentionMs` on the publisher to cover the longest expected outage. New groups start at `latest`. Select `earliest` at initial [subscription](/v4/overview/other-modules/pulse/consuming) to include retained history. Expired records cannot be recovered by changing the offset.

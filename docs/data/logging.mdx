@@ -1,66 +1,37 @@
 ---
-title: 'Logging & Telemetry'
-description: 'Structured tracing logs, production JSON lines, and Sentry integration'
+title: "Logs and tracing"
+description: "Capture startup failures, filter one module and find a client error in production logs."
 ---
 
-Orionrs uses [tracing](https://docs.rs/tracing) and `tracing-subscriber` for all framework and application logging.
+`App::run` installs a tracing subscriber if the process has none. If the database connection fails before `run`, you may miss the events that explain why. Call `orionrs::logging::init()` first in `main` to capture them. `App::serve` leaves subscriber setup to you.
 
-## Initializing logging
+## Record a structured event
 
-`App::run()` installs the logging subscriber automatically. If you want logs emitted **before** `App::run()` (for example, while connecting to MongoDB or running startup checks), call `orionrs::logging::init()` at the top of `main`:
+Add `tracing` with `cargo add tracing@0.1`. After the insert in the [MongoDB example](/data/mongodb), record the ID as a field.
 
 ```rust
-use orionrs::prelude::*;
-
-#[tokio::main]
-async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    orionrs::logging::init();
-
-    tracing::info!("Connecting to MongoDB");
-    let db = orionrs::mongo::connect(env()).await?;
-    // ...
-    App::new().routes(routes).run().await?;
-    Ok(())
-}
+tracing::info!(item_id = %item.id, "Item created");
 ```
 
-Both `init()` and `init_with(...)` use `.try_init()`, so calling `App::run()` afterwards is a safe no-op that preserves your existing subscriber. Note that `App::serve(...)` does **not** install a subscriber, keeping tests quiet unless you opt in.
-
-## Configuration & formats
-
-| Env var | Default | Effect |
-| --- | --- | --- |
-| `RUST_LOG` | `"info"` | Standard `tracing_subscriber::EnvFilter` directive (e.g. `RUST_LOG=info,my_service=debug`). |
-| `NODE_ENV` | unset | Set to `"production"` (with `ORION_DEV` unset or empty) to emit structured JSON lines to `stdout`. Otherwise emits human-readable text logs. |
-| `ORION_DEV` | unset | Any non-empty value disables JSON mode even when `NODE_ENV=production` (useful for local testing against production configs). |
-
-### Production JSON line format
-
-When `NODE_ENV=production` and `ORION_DEV` is unset/empty, every `tracing` event is written as a single JSON line to `stdout` with fixed key order matching `@orion-js/logger`, so existing Datadog/CloudWatch/ELK queries keep working unchanged:
+Keep request bodies, access tokens and database URLs out of event fields. In production, the collector receives one line per event on standard output.
 
 ```json
-{"level":"info","message":"Order created","fileName":"billing_service::orders","metadata":{"value":{"orderId":"ord-0195..."}},"timestamp":"2026-01-01T00:00:00.000Z"}
+{"level":"info","message":"Item created","fileName":"catalog","metadata":{"value":{"item_id":"itm-42"}},"timestamp":"2026-01-01T00:00:00.000Z"}
 ```
 
-- **`level`**: `"error"`, `"warn"`, `"info"`, `"debug"`, or `"silly"` (for `tracing::Level::TRACE`).
-- **`message`**: The event's formatted message (or `""`).
-- **`fileName`**: The event target (typically the Rust module path).
-- **`metadata`**: `{}` when no structured fields were recorded, or `{"value": { ... }}` containing the event's key-value fields.
-- **`timestamp`**: UTC ISO-8601 timestamp with milliseconds.
+`fileName` is the tracing target, usually the Rust module path. Events without fields have an empty `metadata` object. The JSON formatter maps trace events to `silly` for compatibility with Orionjs.
 
-### Single error logging
+## Change verbosity and format
 
-Errors are logged once by the layer that handles them (`Error::into_status_and_body`, GraphQL resolver extension, or job executor). The app's HTTP `TraceLayer` logs failed responses at `DEBUG` so `5xx` errors are never logged twice.
-
-## Adding layers (Sentry, OpenTelemetry)
-
-Use `orionrs::logging::init_with(layer)` at startup to attach any `tracing_subscriber::Layer<Registry>` alongside Orionrs's formatter and `RUST_LOG` filter—for example, forwarding `ERROR` events to Sentry:
-
-```rust
-use orionrs::prelude::*;
-
-let _sentry = sentry::init(env().get("sentry_dsn", "SENTRY_DSN"));
-orionrs::logging::init_with(sentry_tracing::layer());
-
-App::new().routes(routes).run().await?;
+```bash
+RUST_LOG=info,catalog=debug cargo run --bin catalog
+NODE_ENV=production ORION_DEV='' cargo run --bin catalog
 ```
+
+The first command enables debug events for `catalog` while keeping the default info level elsewhere. The second enables JSON. Any nonempty `ORION_DEV` value, including `0`, selects text output. These settings come from the process environment.
+
+## Follow an error
+
+For an HTTP 500, search `metadata.value.hash` for the [hash returned to the client](/http/errors). The HTTP trace layer reports failed responses at debug level because the error formatter already records the failure. GraphQL logs include the resolver's schema name even when a query uses an alias.
+
+To forward events to another system, install its tracing layer first with `orionrs::logging::init_with(layer)`. For example, pass `sentry_tracing::layer()` after initializing the Sentry SDK and keep its guard alive until shutdown. Calling `init_with` after another global subscriber is active cannot replace it.

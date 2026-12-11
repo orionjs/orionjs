@@ -1,115 +1,82 @@
 ---
-title: 'Testing Services'
-description: 'Write fast, isolated integration tests for Orionrs HTTP routes, GraphQL, MongoDB, Jobs, and Pulse'
+title: "Test a service"
+description: "Exercise the quickstart router in memory and verify that a real listener shuts down."
 ---
 
-Because `orionrs` is plain Rust on Tokio and Axum, you can test every layer—from pure domain validators to full HTTP/WebSocket servers and MongoDB-backed jobs—using `cargo test`.
+Start with the [catalog quickstart](/overview/quickstart). Add the following tests to the bottom of `src/main.rs`. Keep the test dependencies in the development section so the production binary can use the same manifest.
 
-## Testing HTTP and GraphQL endpoints with `App::serve`
+```bash
+cargo add --dev tower@0.5 --features util
+cargo add --dev serde_json@1
+cargo add --dev tokio@1 --features io-util,time
+```
 
-Use `App::serve(listener, shutdown)` bound to `127.0.0.1:0` to spin up a real server on an OS-assigned ephemeral port with deterministic shutdown and no global logging side effects:
+## Check the client response
+
+A 400 alone cannot tell you whether the body failed to decode or the form failed validation. Assert the public error key too.
 
 ```rust
-use orionrs::prelude::*;
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-
 #[tokio::test]
-async fn creates_and_fetches_item() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+async fn blank_names_reach_validation() {
+    use orionrs::axum::{body::{Body, to_bytes}, http::Request};
+    use tower::ServiceExt;
 
-    let routes = Router::new().route("/ping", get(|| async { Json(serde_json::json!({ "ok": true })) }));
-
-    let server = tokio::spawn(async move {
-        App::new()
-            .routes(routes)
-            .serve(listener, async {
-                let _ = stop_rx.await;
-            })
-            .await
-    });
-
-    // Send an HTTP request to `http://{addr}/ping` (with reqwest, hyper, etc.)...
-    let _ = addr;
-
-    let _ = stop_tx.send(());
-    server.await.expect("join").expect("serve");
+    assert_eq!(clean_name(Some("  Notebook ")).unwrap(), "Notebook");
+    let request = Request::post("/items/preview")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"name":"  "}"#)).unwrap();
+    let response = routes().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 400);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "validationError");
+    assert_eq!(body["validationErrors"]["name"], "required");
 }
 ```
 
-### In-process router testing with `tower::ServiceExt`
+`oneshot` runs the router you give it. To include middleware installed through `App`, run a listener.
 
-For fast unit tests of routes, extractors, and GraphQL handlers without opening a TCP socket, call `router.oneshot(request)` from `tower::ServiceExt`:
+## Make a real request and stop the app
+
+The OS assigns a free port. The client requests connection close, reads the full response and signals shutdown. A timeout turns a stalled shutdown into a test failure.
 
 ```rust
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use orionrs::prelude::*;
-use tower::ServiceExt;
-
 #[tokio::test]
-async fn rejects_invalid_json_with_orion_error() {
-    let app = Router::new().route(
-        "/echo",
-        post(|Json(body): Json<serde_json::Value>| async move { Json(body) }),
-    );
+async fn health_and_shutdown() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{Duration, timeout};
 
-    let response = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/echo")
-                .header("content-type", "application/json")
-                .body(Body::from("{invalid"))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let app = App::new().routes(routes());
+        let server = tokio::spawn(app.serve(listener, async move {
+            let _ = stopped.await;
+        }));
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.ends_with("ok"));
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }).await.expect("server did not finish in five seconds");
 }
 ```
 
-## Testing with MongoDB, Jobs, and Pulse
+Run `cargo test --bin catalog`. Both tests should pass without a database.
 
-Jobs (`orionrs-jobs`), transactions (`and_run2`), and batch Pulse receivers (`subscribe_batch`) use MongoDB replica-set features (transactions and cluster timestamps). Give each integration test its own temporary database name (for example, using a random suffix from `orionrs::mongo::random_id()`) and drop it at the end:
+## Test a worker without a fixed sleep
 
-```rust
-use orionrs::mongo;
+Use a separate database per test, for example `format!("test_{}", orionrs::mongo::random_id())`. Transactions and [Pulse batches](/async/pulse) need a replica set or sharded cluster.
 
-async fn test_db() -> mongo::mongodb::Database {
-    let name = format!("test_{}", mongo::random_id());
-    let url = format!("mongodb://localhost:27017/{name}?directConnection=true");
-    mongo::connect_url(&url).await.expect("connect test db")
-}
-```
+1. Register the consumer before publishing. Use a short poll interval in the test configuration.
+2. Signal a channel from the handler. Await it with a timeout and compare the received ID with the published ID.
+3. Assert the stored effect. Replay the same business event to check that a retry cannot duplicate the effect.
+4. Await `handle.stop()`, `pulse.close()` or the owning app's shutdown before removing the test database.
 
-### Fast Jobs & Pulse timings in tests
-
-Both `JobsConfig` and `ConnectOptions` accept short poll intervals and lock timeouts so tests finish in milliseconds rather than waiting for the `3s` production defaults:
-
-```rust
-use std::time::Duration;
-use orionrs::jobs::{Jobs, JobsConfig};
-
-let handle = Jobs::new(db.clone())
-    .with_config(JobsConfig {
-        workers_count: 2,
-        poll_interval: Duration::from_millis(50),
-        default_lock_time: Duration::from_secs(5),
-        ..Default::default()
-    })
-    .job(my_job)
-    .start();
-
-// Schedule and await completion...
-handle.stop().await;
-```
-
-Always call `handle.stop().await` (for `JobsHandle`) and `pulse.close().await` (for `Pulse`) before dropping the test database so background tasks exit cleanly.
-
-## Testing Echoes RPC locally
-
-You can test Echoes requests end-to-end by starting `Echoes::new().password("test-secret").request(...).start().await?`, mounting its returned `Router` on `App::serve(listener, shutdown)`, and pointing a `Requester` at `format!("http://{addr}/echoes-services")`.
+For GraphQL, exercise both a nullable resolver failure and malformed variables through the HTTP route. A direct schema call skips request parsing and HTTP status selection.

@@ -1,6 +1,33 @@
 ---
-title: 'File Manager'
-description: 'File Manager is used to manage the files for the application'
+title: "File uploads and metadata"
+description: "Keep an existing file integration working and design a replacement when moving services."
 ---
 
-TO - DO
+The current workspace has no `@orion-js/file-manager` implementation. If an older app imports it, check the locked version and existing storage provider before upgrading. Keep the old download endpoint available until you have verified links issued by earlier releases.
+
+## Separate the file from its record
+
+Store the bytes in the application's object store. Keep a database record with the owner, object key, expected size and upload state. A public response can return a file ID without exposing the storage key.
+
+```typescript
+import {schemaWithName} from '@orion-js/schema'
+
+export const FileMetadata = schemaWithName('FileMetadata', {
+  _id: {type: String},
+  ownerId: {type: String, private: true},
+  objectKey: {type: String, private: true},
+  size: {type: 'integer', min: 0},
+  state: {type: String, allowedValues: ['pending', 'ready']},
+})
+```
+
+This is an application schema. Your storage provider handles the upload.
+
+## Complete an upload
+
+1. Authenticate the caller and check permission to attach a file. Generate the key on the server and save a pending record.
+2. Issue a short-lived upload URL scoped to that object. Apply provider limits for the allowed size and content type.
+3. Check the stored object against the expected metadata before marking the record ready. Make repeated completion requests safe.
+4. Authorize each download and issue a temporary read URL. A cleanup [job](/v4/overview/controllers/jobs) can remove abandoned pending uploads after a grace period.
+
+Test an expired URL, completion from a different account and a retry after the object upload succeeds. During a [v5 migration](/guides/migrating-from-v4), keep existing file IDs stable.

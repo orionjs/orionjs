@@ -1,73 +1,44 @@
 ---
-title: 'Migrating from Orionjs'
-description: 'Move Orionjs v4, v3, and v2 services to Orionrs v5 incrementally without breaking clients or data'
+title: "Move a service from v4"
+description: "Port a TypeScript service in stages, compare real client responses and keep a rollback path."
 ---
 
-Orionrs v5 is designed so you can migrate existing Orionjs services to Rust **one service at a time**—or cut over an entire service in place—while keeping every existing client, database collection, job queue, and inter-service integration intact.
+Orionrs v5 runs Rust services. Existing [Orionjs v4](/v4/overview/introduction) applications can keep serving traffic while you port one operation at a time. Start with a read that has no side effects. Keep the Node implementation available until the Rust response passes the same client tests.
 
-<Note>
-  Need the legacy TypeScript documentation while migrating? Switch to **v4** in the version dropdown at the top of the page.
-</Note>
+## Record the contract first
 
-## Wire & storage compatibility matrix
+For an item lookup, save sanitized fixtures for an existing item, a missing item, an expired session and invalid input. Record status, content type and body. For GraphQL, include aliases, a missing variable and an explicit null. Compare JSON values and error paths. Ignore volatile IDs only where they genuinely vary.
 
-Rust (`orionrs`) and Node/Bun (`@orion-js/*`) services can run side by side against the same MongoDB and Redis instances:
-
-| Subsystem | Compatibility with Orionjs | Notes |
+| TypeScript entry point | Rust equivalent | Check before rollout |
 | --- | --- | --- |
-| **HTTP errors & extractors** | Identical JSON (`UserError`, `ValidationError`, `PermissionsError`, `AuthError`, `500` SHA-1 hash) | `QsQuery` matches Express's `qs` query parser. |
-| **JWT authentication** | Same HS256/RS256 verification and Node `jsonwebtoken` error messages (`jwt expired`, etc.) | Supports custom headers, multi-issuer keys, `.error_prefix(...)`, and `<2048`-bit RSA keys. |
-| **GraphQL (Apollo v4)** | Identical `extensions` (`isOrionError`, `isValidationError`, `code`, `hash`, `info`), `Date`/`BigInt` scalars, `Paginated`, AutoForm `params` | Default `ErrorFormat::OrionV4`. |
-| **GraphQL (Orion v2/v3 & Apollo 3)** | Top-level error JSON without `extensions`, optional batching with `max_batch_size`, optional CSRF disable | Configure `GraphQLOptions::new().error_format(ErrorFormat::OrionV2).csrf_prevention(false).max_batch_size(25)`. |
-| **GraphQL Subscriptions** | Both `graphql-transport-ws` and `graphql-ws` (`subscriptions-transport-ws`); Redis format matches `graphql-redis-subscriptions` | Use `publish_to_channel` / `subscribe_to_channel` for v3 `object-hash` channel names. |
-| **MongoDB** | Same string `_id` (`typedId`, `generateId`, `ObjectId` hex), BSON `Date`, JS numbers, duplicate-key `notUnique` errors | Default pool size `100` and `MONGO_TLS_CA_FILE` (like `NODE_EXTRA_CA_CERTS`). |
-| **Env files** | Reads the exact same `orion-env` YAML (`version: '2.0'` post-quantum and `version: '1.0'` legacy, `readFromSecret`) | Uses `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. |
-| **Background jobs** | Same collections (`orionjs.jobs_dogs_records`, `orionjs.jobs_dogs_history`), claim protocol, and `nPartitions` | Rust and Node workers can share the same job collections during rolling deploys. |
-| **Migrations** | Same job (`orionjsRunMigrations`) and ledger (`orionjs.migrations`) | Already-completed JS migrations are skipped automatically. |
-| **Pulse** | Same collections (`orionjs.pulse.*`), indexes, leases, and delivery states | Rust and Node replicas can share the same `consumerGroup`. |
-| **Echoes** | Same `POST /echoes-services` HMAC-SHA1 signature, `serialize-javascript` wire format, and Pulse event envelope | Kafka transport was removed in v5; Pulse is the only event transport. |
-| **Production logs** | Same JSON line format (`level`, `message`, `fileName`, `metadata.value`, `timestamp`) | Active when `NODE_ENV=production` and `ORION_DEV` is unset/empty. |
+| `@Inject` and services | Axum `State` or schema data | Per-request identity stays on the request |
+| `createRoute` | [Router and extractors](/http/routes) | Bracketed query strings use `QsQuery` |
+| `clean` and `validate` | Serde, normalization and [Validator](/http/validation) | Empty strings, nested paths, labels and error order |
+| `createCollection` | [Typed collections](/data/mongodb) | String IDs, BSON dates, field names, indexes and unique errors |
+| Queries and model resolvers | [async-graphql objects](/graphql/overview) | Nullable fields, scalars and error format |
+| Paginated resolvers and AutoForm | [Pagination and ParamsQuery](/graphql/inputs-and-pagination) | Cache IDs, omitted filters and resolver metadata |
+| Redis subscriptions | [Subscriptions and PubSub](/graphql/subscriptions) | WebSocket protocol, exact argument keys and channel names |
+| Encrypted configuration | [Env](/data/env) | Load the deployed file and key before sending traffic |
 
-## Concept mapping (Orionjs → Orionrs)
+## Run reads side by side
 
-| Orionjs (TypeScript) | Orionrs (Rust v5) |
-| --- | --- |
-| `@Inject()` services & repositories | Plain Rust structs passed via Axum `State<T>` and `async_graphql::SchemaBuilder::data(...)` |
-| `@orion-js/schema` (`clean`, `validate`) | Serde types + `#[graphql(process_with = "orionrs_graphql::trim")]` + [`Validator`](/http/validation) |
-| `createCollection` + `insertOne` | `db.collection::<Model>("name")` + [`InsertExt::insert`](/data/mongodb#safe-inserts-insertext) + `mongo::ensure_indexes` |
-| `createRoute` / Express | Axum `Router` + `App::routes(...)` + `App::complete_requests()` |
-| `createQuery` / `createMutation` / `createModelResolver` | `async-graphql` `#[Object]` + `orionrs_graphql::schema(...)` |
-| `createPaginatedResolver` | [`Pagination` & `Paginated<T>`](/graphql/inputs-and-pagination#paginated-queries) |
-| `createSubscription` + `RedisPubSub` | [`Subscriptions` & `PubSub::redis`](/graphql/subscriptions) |
-| `@orion-js/dogs` (`createEventJob`, `createRecurrentJob`) | [`EventJob`, `RecurrentJob`, `Jobs`, `Scheduler`](/async/jobs) |
-| `@orion-js/migrations` | [`orionrs::jobs::Migrations`](/async/jobs#database-migrations-migrations) |
-| `@orion-js/pulse` | [`orionrs::pulse`](/async/pulse) |
-| `@orion-js/echoes` | [`orionrs::echoes`](/async/echoes) |
+Point both implementations at equivalent test data. If a client refreshes sessions on HTTP 401, verify the JWT in the Axum route before executing GraphQL. Older Orionjs 2 and 3 clients may require `ErrorFormat::OrionV2` or bounded batch support. Test the client's preflight headers too.
 
-## Porting checklist & common pitfalls
+Review any use of tRPC, legacy file management or Kafka. Rust v5 has no direct tRPC or file-manager module. Keep the existing endpoint until its callers move. Echoes events in v5 use Pulse. Move Kafka consumers separately.
 
-### 1. Enable `complete_requests()` for Node-like cancellation semantics
+## Introduce one writer
 
-In Node, an HTTP or GraphQL handler continues running after a client disconnects. In Axum, client disconnects cancel the handler future at its next `.await`. Add `.complete_requests()` to `App::new()` to preserve Node's run-to-completion behavior.
+Route a small fraction of writes to Rust and keep a single owner for each request. Replaying a mutation on both services can send duplicate emails or debit an account twice. Inspect a document written by Rust from Node and the reverse. Use `mongo::to_document` for updates and `InsertExt` for string IDs.
 
-### 2. Use `mongo::to_document` instead of `bson::to_document`
+If a disconnected client should leave the handler running, enable `complete_requests()`. Make retried operations idempotent. A timeout does not tell the caller whether the write committed.
 
-`bson::to_document` serializes in human-readable mode and would write `orionrs::mongo::date` fields as ISO strings instead of BSON `DateTime`. Always use `orionrs::mongo::to_document` and `orionrs::mongo::to_bson` for `$set` updates and filters.
+## Move workers independently
 
-### 3. Preserve `n_partitions` on shared job queues
+- For [Jobs](/async/jobs), keep job names, payload keys and `n_partitions` equal to the Node `nPartitions` setting. Test a Node producer with a Rust worker and the reverse.
+- Keep completed migration names in `orionjs.migrations`. A worker claiming `orionjsRunMigrations` must know all pending steps.
+- For [Pulse](/async/pulse), keep the database, collection prefix, topic and group stable to share deliveries. A new group processes its own copy. Coordinate subscription config versions.
+- For [Echoes](/async/echoes), check service URLs, shared password and serialization of undefined, null and date values.
 
-When Rust workers run alongside existing `@orion-js/dogs` workers, set `JobsConfig::n_partitions` to the exact same `nPartitions` value used by the Node workers.
+## Cut over and roll back
 
-### 4. Legacy Orion v2/v3 GraphQL clients
-
-Mobile apps and older web apps built against Apollo Server 3 / Orionjs v2 expect:
-- Top-level error JSON (`ErrorFormat::OrionV2`),
-- No Apollo 4 CSRF preflight header requirement (`csrf_prevention(false)`),
-- Batched operations (`GraphQLBatchRequest` + `execute_batch` + `max_batch_size(25)`),
-- HTTP `401` with `AuthError` on invalid JWTs (handled by `Option<Jwt<Claims>>` or returning `Error::auth` from the Axum route handler).
-
-### 5. Breaking changes from Orionjs v4
-
-- **Kafka removed from Echoes:** Pulse is the sole event transport in v5. Migrate Kafka topics to Pulse before moving a service to v5.
-- **`@orion-js/file-manager` removed:** Implement S3 presigned upload URLs and file metadata models directly in your service.
-- **No `@orion-js/trpc`:** Expose HTTP JSON routes (Axum) or GraphQL (`orionrs-graphql`) instead.
+Compare error rates, response times and queue lag with the Node baseline. Stop increasing traffic if a client contract changes or deliveries accumulate. Send traffic back to the old process and drain the Rust workers. Keep new writes readable by both versions until the rollback window closes. Reverting a binary leaves persisted data and subscription versions in place.

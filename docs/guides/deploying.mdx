@@ -1,66 +1,61 @@
 ---
-title: 'Deploying'
-description: 'Build, containerize, configure, and operate Orionrs services in production'
+title: "Deploy the catalog"
+description: "Build a locked release, supply configuration at runtime and verify startup and shutdown."
 ---
 
-An Orionrs service compiles into a single native static/dynamic binary with low memory overhead (typically tens of megabytes of RSS) and millisecond startup times.
-
-## Building for production
+Use the [quickstart](/overview/quickstart) project named `catalog`. Commit its lockfile and build the binary explicitly, especially if you also added the [GraphQL example](/graphql/overview).
 
 ```bash
-cargo build --release
+cargo test --locked --bin catalog
+cargo build --release --locked --bin catalog
+NODE_ENV=production PORT=3000 ./target/release/catalog
 ```
 
-## Multi-stage Dockerfile
+In another terminal, `curl -fsS http://localhost:3000/health` should return `ok`. This route checks that HTTP is listening. Add a separate readiness check if your service must reach MongoDB to accept traffic.
+
+## Build a container
+
+The Dockerfile assumes a standalone Cargo package with `Cargo.lock` and `src`. Workspace path dependencies require copying the workspace manifests and member sources too. Choose a builder recent enough for the versions in your lockfile.
 
 ```dockerfile Dockerfile
-FROM rust:1.89-bookworm AS builder
+FROM rust:1-bookworm AS build
 WORKDIR /app
-
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
-RUN cargo build --release
+RUN cargo build --release --locked --bin catalog
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-
-COPY --from=builder /app/target/release/my-service /usr/local/bin/my-service
-COPY config ./config
-
-ENV NODE_ENV=production
-ENV PORT=3000
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/catalog /usr/local/bin/catalog
+ENV NODE_ENV=production PORT=3000
+USER 10001:10001
 EXPOSE 3000
-
-CMD ["my-service"]
+CMD ["catalog"]
 ```
 
-<Tip>
-  If you use `orionrs-graphql`, use Rust **`1.89+`** in your builder image. Without `orionrs-graphql`, Rust **`1.88+`** is sufficient.
-</Tip>
+```bash
+docker build -t catalog:local .
+docker run --rm -p 127.0.0.1:3000:3000 catalog:local
+```
 
-## Environment variables reference
+Stop the local binary first to release port 3000. Mount any [configuration file](/data/env) read-only at runtime and grant the container user read access. Supply its decryption key separately.
 
-Orionrs checks the encrypted env file (`ORION_ENV_FILE_PATH`) first and falls back to standard process environment variables:
+## Runtime settings
 
-| Env file key | Process env var | Default | Used by |
-| --- | --- | --- | --- |
-| — | `ORION_ENV_FILE_PATH` | unset (empty env) | `orionrs-env` |
-| — | `ORION_ENV_SECRET_KEY` | unset (or from `readFromSecret`) | `orionrs-env` |
-| `http_port` | `PORT` | `3000` (binds `0.0.0.0`) | `App::run` |
-| `mongo_url` | `MONGO_URL` | required by `mongo::connect` | `orionrs-mongo` |
-| `mongo_url_<name>` | `MONGO_URL_<NAME>` | required by `mongo::connect_named` | `orionrs-mongo` |
-| `mongo_tls_ca_file` | `MONGO_TLS_CA_FILE` | unset | `orionrs-mongo`, `orionrs-pulse` |
-| `jwt_secret` | `JWT_SECRET` | unset | `JwtConfig::from_env` |
-| `echoes_password` | `ECHOES_PASSWORD` | required for Echoes requests | `orionrs-echoes` |
-| — | `RUST_LOG` | `"info"` | `orionrs::logging` |
-| — | `NODE_ENV` | unset (`"production"` enables JSON logs) | `orionrs::logging` |
-| — | `ORION_DEV` | unset (non-empty disables JSON logs) | `orionrs::logging` |
+| File key | Process variable | When to set it |
+| --- | --- | --- |
+| `http_port` | `PORT` | `App::run` listens on all IPv4 interfaces, default 3000 |
+| `mongo_url` | `MONGO_URL` | Default database URI, including database name |
+| `mongo_url_<name>` | `MONGO_URL_<NAME>` | Named MongoDB connection |
+| `mongo_tls_ca_file` | `MONGO_TLS_CA_FILE` | Private CA for TLS connections |
+| `jwt_secret` | `JWT_SECRET` | Automatic HS256 verifier |
+| `echoes_password` | `ECHOES_PASSWORD` | Sending or receiving Echoes RPC |
 
-## Production operations checklist
+For encrypted YAML use `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KEY`. File values take precedence in `Env::get`. [Log format and filtering](/data/logging) use the process variables `NODE_ENV`, `ORION_DEV` and `RUST_LOG`.
 
-- **Graceful shutdown (`SIGTERM`):** `App::run()` stops accepting new HTTP connections, sends WebSocket `1001` close frames to GraphQL subscriptions, drains in-flight HTTP and `complete_requests()` tasks, and waits for running Jobs and Pulse event handlers to finish before exiting. Configure your orchestrator's `terminationGracePeriodSeconds` (Kubernetes) or stop timeout to exceed your longest expected request/job duration.
-- **Disable GraphQL introspection:** Call `.disable_introspection()` on `orionrs_graphql::schema(...)` when `NODE_ENV=production`.
-- **Separate job pools:** Register slow or CPU-heavy jobs in their own `App::jobs(...)` pool so they cannot starve latency-sensitive event jobs.
-- **MongoDB connection pools:** `orionrs-mongo` defaults to `maxPoolSize = 100` (override via URI `?maxPoolSize=N`). `orionrs-pulse` with `ConnectOptions::from_url` defaults to `max_pool_size = 1` and `max_idle_time = 30s`; share your main `mongodb::Database` via `ConnectOptions::new(db, group)` when appropriate.
-- **Structured JSON logs & Sentry:** Set `NODE_ENV=production` for JSON lines on `stdout` and attach `sentry_tracing::layer()` via `orionrs::logging::init_with(...)` at the very start of `main`.
+## Verify a rolling restart
+
+Send SIGTERM to one staging instance while a request and a worker are active. Watch for HTTP draining, WebSocket close code 1001 and worker completion. The app waits for these in [shutdown order](/overview/architecture#shut-down-in-order). Set the platform's termination window above the measured total, including time to reconnect clients. A forced kill can leave work to be retried.
+
+Check connection counts during the overlap between old and new replicas. Budget for each MongoDB pool and any dedicated Pulse clients. Confirm that replicas agree on job partitions and consumer group names before increasing traffic.

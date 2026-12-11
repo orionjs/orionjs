@@ -3,6 +3,10 @@ title: 'Orion v5: Rust becomes the host'
 description: 'Run your Orionjs app behind a Rust process and move routes, jobs and echoes to Rust one at a time'
 ---
 
+<Note>
+  This release article describes an earlier architecture. Orionrs 5.2 removed the Node worker and native library integration. See [the current migration guide](/guides/migrating-from-v4) for running separate services.
+</Note>
+
 Orionjs 4.6 let you call Rust libraries from JavaScript through `@orion-js/native`. Orionjs 5.0
 turns the model around: a Rust binary (`orionrs`) can be the host process of your app.
 
@@ -98,7 +102,7 @@ side by side while you roll out an upgrade.
 
 ## Breaking change: Kafka is removed from Echoes
 
-`@orion-js/echoes` now uses [Pulse](/overview/other-modules/pulse/introduction) as its only event
+`@orion-js/echoes` now uses [Pulse](/v4/overview/other-modules/pulse/introduction) as its only event
 transport, which requires nothing beyond MongoDB. Top-level `client`, `producer`, and `consumer`,
 `events.kafka`, `events.consumeFrom`, `events.publishTo`, `onMessage`, and `publish()`'s `acks` /
 `timeout` options have been removed. `events.pulse` is unchanged.
@@ -106,7 +110,7 @@ transport, which requires nothing beyond MongoDB. Top-level `client`, `producer`
 If you still consume or publish through Kafka, switch to Pulse on Orionjs v4 first—v4 can consume
 from both Kafka and Pulse during the transition—using the
 [v4 incremental Kafka-to-Pulse guide](/v4/overview/controllers/echoes#incremental-migration-from-kafka-to-pulse),
-then follow [Upgrading to v5](/guides/upgrading-to-v5). The full v4 documentation stays available
+then follow [Upgrading to v5](/guides/migrating-from-v4). The full v4 documentation stays available
 under the **v4** option in the version switcher.
 
 ## Try it
@@ -134,7 +138,7 @@ Run it locally with your existing `ORION_ENV_FILE_PATH` and `ORION_ENV_SECRET_KE
 ORION_NODE_COMMAND="bunx orion dev" cargo run --manifest-path server/Cargo.toml
 ```
 
-Read the [Orion v5 guide](/guides/v5) for routes, jobs, echoes, and deployment details, or check
+Read the [Orion v5 guide](/overview/introduction) for routes, jobs, echoes, and deployment details, or check
 out [`examples/backend-base`](https://github.com/orionjs/orionjs/tree/master/examples/backend-base)
 to see a flow that crosses Rust and JavaScript four times (`POST /examples` in Rust →
 `example.created` in JS → `processExample` job in JS → `example.processed` in Rust) along with

@@ -1,10 +1,14 @@
 # orionrs-env
 
-Reads the encrypted env files of `@orion-js/env` (`orion-env`) from Rust: the same file, keys and encryption.
+Read the YAML files created by `@orion-js/env` from a Rust service. The reader supports both legacy and X-Wing encrypted values. Supply the file path through `ORION_ENV_FILE_PATH` and inject `ORION_ENV_SECRET_KEY` separately for encrypted entries.
 
 ```rust
-let env = orionrs_env::Env::load()?;
-let mongo_url = env.get("mongo_url", "MONGO_URL");
+fn port() -> Result<String, Box<dyn std::error::Error>> {
+    let env = orionrs_env::Env::load()?;
+    Ok(env.get("http_port", "PORT").unwrap_or_else(|| "3000".to_owned()))
+}
 ```
 
-See the [Orion v5 guide](https://orionrs.dev/guides/v5).
+A nonempty file value wins. Without a file the example reads `PORT`, falling back to `3000` when the variable is missing or empty.
+
+[Configuration and troubleshooting](https://orionrs.dev/data/env) · [Create or rotate a key](https://orionrs.dev/v4/overview/other-modules/env)

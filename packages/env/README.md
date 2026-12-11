@@ -1,56 +1,56 @@
-# Orion Env
+# @orion-js/env
 
-Orion Env is a utility for managing a collection of secrets in source control. The secrets are encrypted using hybrid post-quantum public key cryptography (X-Wing: ML-KEM-768 + X25519, with AES-256-GCM).
+Share YAML configuration between services. Version 2.0 files encrypt private values with X-Wing (ML-KEM-768 and X25519) and AES-256-GCM. The reader also supports legacy version 1.0 files.
 
-> This package works as standlaone package. It does not depend on any other orionjs package.
+Install `bun add @orion-js/env`. The package reads the configured file when the module loads. Set its path before starting the application.
 
-It's like dotEnv but saved in source control.
+## Initialize a local file
 
-## Creating a new Env config file
+Choose a new path. The init command writes a new key pair and file. Run it in a private terminal and store the printed secret separately.
 
-Run the following script in a project that has the package installed. Save the password output because you will need to use it to decrypt the keys.
+```bash
+bunx orion-env init --path catalog.yml
+```
 
-    yarn orion-env init --path=<path>
+Inject the generated secret as `ORION_ENV_SECRET_KEY` before loading the file. The reader requires a key even when all entries are public. Edit only the `cleanKeys` section of the generated YAML, keeping its version and public key.
 
-## Adding a new env variable
+```yaml
+cleanKeys:
+  http_port: 3010
+```
 
-Run the following script in a project that has the package installed and you will be prompted for the variable name and value.
+```typescript
+import {env, internalGetEnv} from '@orion-js/env'
 
-    yarn orion-env add --path=<path>
+console.log(env.http_port)
+console.log(internalGetEnv('http_port', 'PORT'))
+```
 
-## Migrating to post-quantum encryption
+Save the snippet as `config.ts`. Run `ORION_ENV_FILE_PATH=catalog.yml PORT=3200 bun config.ts`. Both reads should print 3010. `env` exposes file variables. `internalGetEnv` also tries the supplied process name when the file value is empty or missing.
 
-Env files created with older versions (`version: "1.0"`) use X25519 only. They can still be read, but you should migrate them:
+## Add an encrypted value
 
-    yarn orion-env migrate --path=<path> --secret=<current secret>
+```bash
+bunx orion-env add --path catalog.yml
+```
 
-This re-encrypts every value with a new post-quantum keypair and prints the new secret key. The old secret key stops working, so update `ORION_ENV_SECRET_KEY` wherever it is used. Running it on a post-quantum file rotates the keypair.
+The public key lets collaborators add encrypted entries. `cleanKeys` are readable by anyone with the file. Keep secrets in `encryptedKeys` or the platform's secret store. `orion-env read` can output decrypted values, so avoid it in CI logs.
 
-## Using in your app
+## Read a platform secret
 
-Define the following environment variables (in the old way):
+```yaml
+readFromSecret:
+  CATALOG_CONFIG:
+    - mongo_url
+    - jwt_secret
+```
 
-- `ORION_ENV_FILE_PATH=<path>` The path to the env file.
-- `ORION_ENV_SECRET_KEY=<password>` The password to decrypt the keys.
+The deployment provides `CATALOG_CONFIG` as a JSON object in the process environment. Only the listed values are imported as variables. The object can also carry `ORION_ENV_SECRET_KEY`. Check startup warnings for malformed JSON or absent names.
 
-Then you can access the variables by importing the package and all the env variables defined will be the env object.
+## Work with other libraries
 
-    import {env} from '@orion-js/env'
+`loadEnv({envFilePath, secretKey, override: false})` copies file entries into `process.env` for libraries that read it. The default options read `ORION_ENV_FILE_PATH`, `ORION_ENV_SECRET_KEY` and `ORION_ENV_OVERRIDE`. Any nonempty override variable enables replacement. Pass `override: false` to preserve existing keys. Use `writeDtsFileFromConfigFile(path, 'app/env.d.ts')` to generate declarations for file keys. A declaration cannot guarantee that a secret was supplied at runtime.
 
-    env.XX
+## Rotate or migrate a key
 
-## Setting environment variables (process.env)
-
-To add backwards compatibility you can also use this libary to set the environment variables.
-
-    import {loadEnv} from '@orion-js/env'
-
-    loadEnv(options)
-
-This will set the environment variables for the current process.
-
-Options:
-
-- `secretKey` Secret password used to decrypt the encrypted env file. Default: process.env.ORION_ENV_SECRET_KEY
-- `envFilePath` Location of the file to read. Default: process.env.ORION_ENV_FILE_PATH
-- `override` Set to true to set the environment variables even if the variable was already set. Default: process.env.ORION_ENV_OVERRIDE
+Keep the current file and matching key available for rollback. Run `bunx orion-env migrate --path catalog.yml` in a private terminal. The command prompts for the existing secret, rewrites the file and prints a new secret. It upgrades a legacy file to post-quantum encryption or rotates an existing key pair. Update the deployment's file and key together. Restart and verify a harmless setting before retiring the old pair. [Orionrs](https://orionrs.dev/data/env) can read both formats.

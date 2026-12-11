@@ -1,225 +1,37 @@
 ---
-title: Migrations
-description: 'Data migrations and schema updates in Orionjs'
+title: "Data migrations"
+description: "Backfill a field in existing records and make interrupted work safe to resume."
 ---
 
-Migrations in Orionjs are used to perform data transformations and schema updates on existing data. They run automatically via a background job and track completion state to ensure each migration runs only once.
+Install `bun add @orion-js/migrations@4` and configure [MongoDB](/v4/overview/essentials/mongodb/intro). Deploy code that accepts a missing `archived` flag before starting the backfill. This lets old and new documents coexist during the rollout.
 
-## Installation
-
-```bash
-pnpm add @orion-js/migrations
-```
-
-## Structure and Naming
-
-- Use `@MigrationService()` decorator from `@orion-js/migrations`
-- Each migration should be a separate class
-- Follow naming convention: `Migrate{Entity}{Action}.v{Version}` (e.g., `MigrateUsersPlanType.v1`)
-- Implement a `runMigration()` method that performs the migration logic
-- Version suffix (`.v1`, `.v2`) allows re-running modified migrations
-- Put migrations in `app/{component}/migrations/Migrate{Entity}{Action}/index.ts`
-
-## Best Practices
-
-- **Idempotency**: Design migrations to be safely re-runnable when possible
-- **Progress logging**: Log progress every N documents for long-running migrations
-- **Query optimization**: Only fetch documents that need updating (use `$exists: false` or similar filters)
-- **Batch processing**: Process documents in a cursor loop, not loading all into memory
-- **Direct collection access**: Migrations are the exception where direct collection access is allowed
-- **Use `useMongoTransactions: false`** unless you specifically need transaction support
-- Use dependency injection to leverage existing services for business logic
-- Define local interfaces for document shapes to avoid tight coupling with schema changes
-
-## Complete Example
+## Register a named migration
 
 ```typescript
-import {logger} from '@orion-js/logger'
-import {MigrationService} from '@orion-js/migrations'
-import {createCollection} from '@orion-js/mongodb'
-import {Inject} from '@orion-js/services'
-import {CalculateCallerPlanTypeService} from 'app/ai/services/CalculateCallerPlanType'
+import {loadMigrations, MigrationService} from '@orion-js/migrations'
+import {items} from './items'
 
-/**
- * Local interface for the document structure we're migrating.
- * Keeps the migration decoupled from schema changes.
- */
-interface GenerationLogCaller {
-  userId?: string
-  organizationId?: string
-  isAnonymous?: boolean
-}
-
-interface GenerationLogDoc {
-  _id: string
-  caller?: GenerationLogCaller
-}
-
-/**
- * Migration to set planType and planId for all existing GenerationLogs.
- * Uses current subscription status since all logs were generated recently.
- */
-@MigrationService({
-  name: 'MigrateGenerationLogsPlanType.v1',
-  useMongoTransactions: false,
-})
-export class MigrateGenerationLogsPlanType {
-  // Direct collection access is allowed during migrations
-  private collection = createCollection({name: 'ai.generation_logs'})
-
-  @Inject(() => CalculateCallerPlanTypeService)
-  private calculateCallerPlanTypeService: CalculateCallerPlanTypeService
-
+@MigrationService({name: 'catalogArchivedFlag', useMongoTransactions: false})
+class AddArchivedFlag {
   async runMigration() {
-    // Only fetch documents that need updating
-    const cursor = this.collection.find({
-      'caller.planType': {$exists: false},
-    })
-
-    let processed = 0
-    let updated = 0
-
-    // Process documents in a cursor loop to avoid memory issues
-    for await (const doc of cursor) {
-      const log = doc as GenerationLogDoc
-      const planInfo = await this.calculateCallerPlanTypeService.execute(log.caller)
-
-      await this.collection.updateOne(
-        {_id: log._id},
-        {
-          $set: {
-            'caller.planType': planInfo.planType,
-            ...(planInfo.planId && {'caller.planId': planInfo.planId}),
-          },
-        },
-      )
-
-      updated++
-      processed++
-
-      // Log progress every 500 documents
-      if (processed % 500 === 0) {
-        logger.info('Migration progress', {processed, updated})
-      }
-    }
-
-    logger.info('MigrateGenerationLogsPlanType complete', {processed, updated})
-  }
-}
-```
-
-## Simple Migration Example
-
-For simple field additions or transformations without external dependencies:
-
-```typescript
-import {logger} from '@orion-js/logger'
-import {MigrationService} from '@orion-js/migrations'
-import {createCollection} from '@orion-js/mongodb'
-
-/**
- * Add default status field to all users without one.
- */
-@MigrationService({
-  name: 'MigrateUsersAddDefaultStatus.v1',
-  useMongoTransactions: false,
-})
-export class MigrateUsersAddDefaultStatus {
-  private collection = createCollection({name: 'auth.users'})
-
-  async runMigration() {
-    const result = await this.collection.updateMany(
-      {status: {$exists: false}},
-      {$set: {status: 'active'}},
+    await items.updateMany(
+      {archived: {$exists: false}},
+      {$set: {archived: false}},
     )
-
-    logger.info('MigrateUsersAddDefaultStatus complete', {
-      matchedCount: result.matchedCount,
-      modifiedCount: result.modifiedCount,
-    })
   }
 }
+
+loadMigrations([AddArchivedFlag])
 ```
 
-## Loading Migrations
+This example uses the [items collection](/v4/overview/essentials/mongodb/collections). The selector skips existing values, including `true`. If the worker exits after the update and before recording completion, the next attempt can safely repeat it.
 
-Migrations must be registered using `loadMigrations()` to enable automatic execution:
+## Follow the worker
 
-```typescript
-import {loadMigrations} from '@orion-js/migrations'
-import {MigrateGenerationLogsPlanType} from './migrations/MigrateGenerationLogsPlanType'
-import {MigrateUsersEmailFormat} from './migrations/MigrateUsersEmailFormat'
+`loadMigrations` registers `orionjsRunMigrations` with Dogs. The job checks every 30 seconds by default. It compares the names with `orionjs.migrations`, runs pending steps in order and records each successful name. A failure stops later steps until a subsequent run. `{omitJob: true}` returns the definitions without starting that job.
 
-// Register all migrations - they will run automatically via background job
-loadMigrations([
-  MigrateGenerationLogsPlanType,
-  MigrateUsersEmailFormat,
-])
-```
+For large collections, use bounded batches and stable progress markers. The default migration lock is twenty minutes. Use the job context's `extendLockTime` before expiry if a step takes longer. When two collections must change together, pass a [MongoDB session](/v4/overview/essentials/mongodb/transactions) to each operation.
 
-## How Migrations Run
+## Verify the result
 
-- Migrations are executed by a background job that polls every 30 seconds
-- Only one migration runs at a time, in the order they are registered
-- Completed migrations are tracked in the `orionjs.migrations` collection
-- The migration name serves as the unique identifier for tracking completion
-- A lock prevents concurrent migration execution across multiple server instances
-
-## MongoDB Transactions
-
-For operations that need to be atomic, you can use MongoDB transactions:
-
-```typescript
-@MigrationService({
-  name: 'TransactionalMigration.v1',
-  useMongoTransactions: true
-})
-export class TransactionalMigration {
-  async runMigration() {
-    // All database operations will be in a transaction
-    // If any operation fails, all changes will be rolled back
-  }
-}
-```
-
-## Long-Running Migrations
-
-For migrations that take a long time, extend the lock time:
-
-```typescript
-async runMigration(context: ExecutionContext) {
-  // Extend lock time to two hours
-  context.extendLockTime(1000 * 60 * 60 * 2)
-
-  // Long-running operations...
-}
-```
-
-## Disabling Automatic Execution
-
-If you want to manually control when migrations run:
-
-```typescript
-loadMigrations([MigrationExample1, MigrationExample2], {
-  omitJob: true
-})
-```
-
-Then manually trigger migrations:
-
-```typescript
-import {getInstance} from '@orion-js/services'
-import {MigrationsService} from '@orion-js/migrations'
-import {createContext} from '@orion-js/dogs'
-
-const migrationService = getInstance(MigrationsService)
-const context = createContext()
-await migrationService.runMigrations(migrations, context)
-```
-
-## When to Create a New Migration Version
-
-Create a new version (`.v2`, `.v3`, etc.) when:
-- The original migration logic had a bug that needs fixing
-- You need to re-run a migration with modified logic
-- The migration name must change to run again (completed names are tracked)
+Count records still missing `archived` and confirm that previously archived items stayed archived. Check the ledger before requiring the field on every read. Add a new migration name for a later change. Reusing a completed name skips that change. [Rust migrations](/async/jobs#database-migrations) read the same ledger.

@@ -1,448 +1,78 @@
 ---
-title: 'Jobs'
-description: 'Defining and managing background jobs in Orionjs'
+title: "Background jobs with Dogs"
+description: "Start workers, schedule a typed event and investigate a failed or stale execution."
 ---
 
-Jobs in Orionjs enable you to execute background tasks, schedule recurring operations, and handle asynchronous processing. Powered by the `@orion-js/dogs` package, jobs provide a robust way to manage both recurring and event-driven background operations.
+Install `bun add @orion-js/dogs@4` and configure a [development database](/v4/overview/essentials/mongodb/intro). An event job carries parameters for one execution. A recurrent job calculates another run after the current one finishes.
 
-## Installation
-
-```bash
-pnpm add @orion-js/dogs
-```
-
-## Defining Jobs Controllers
-
-The recommended way to define jobs in Orionjs is to use the `@Jobs()` decorator on a class and the job-specific decorators on methods:
+## Register jobs before scheduling them
 
 ```typescript
-import {Jobs, RecurrentJob, EventJob, createEventJob, createRecurrentJob} from '@orion-js/dogs'
-import {logger} from '@orion-js/logger'
-import {Inject} from '@orion-js/services'
-import {ExampleService} from '../services/ExampleService'
+import {createEventJob, createRecurrentJob, startWorkers} from '@orion-js/dogs'
 
-@Jobs()
-export default class ExampleJobs {
-  @Inject(() => ExampleService)
-  private exampleService: ExampleService
-
-  // Define a recurrent job using the method decorator
-  @RecurrentJob()
-  createExamples = createRecurrentJob({
-    runEvery: '1m', // Run every minute
-    resolve: async () => {
-      logger.info('Creating example...')
-      await this.exampleService.makeExample()
-    }
-  })
-
-  // Define an event job using the method decorator
-  @EventJob()
-  sendWelcomeEmail = createEventJob({
-    params: {
-      email: { type: String },
-      name: { type: String }
-    },
-    resolve: async (params) => {
-      const {email, name} = params
-      logger.info('Sending welcome email...', {email})
-      await this.exampleService.sendWelcomeEmail(email, name)
-    }
-  })
-
-  // Regular method to schedule an event job
-  async registerUser(userData) {
-    // Create user account
-    const user = await this.exampleService.createUser(userData)
-
-    // Schedule welcome email job
-    await this.sendWelcomeEmail.schedule({
-      params: {
-        email: user.email,
-        name: user.name
-      }
-    })
-
-    return user
-  }
-}
-```
-
-With this approach:
-- The class is decorated with `@Jobs()` to mark it as a job controller
-- Each job is defined as a class property using `createRecurrentJob` or `createEventJob` with its specific decorator (`@RecurrentJob` or `@EventJob`)
-- Job parameters are validated based on the schema provided in the `params` option
-- You can use dependency injection with `@Inject(() => Service)`
-- The class can also include regular methods that aren't jobs
-
-## Types of Jobs
-
-Orionjs supports two types of jobs:
-
-### 1. Recurrent Jobs
-
-Jobs that run at specified intervals or on a schedule:
-
-```typescript
-@Jobs()
-export default class MaintenanceJobs {
-  @Inject(() => DatabaseService)
-  private databaseService: DatabaseService
-
-  @RecurrentJob()
-  dailyCleanup = createRecurrentJob({
-    // Run every 24 hours
-    runEvery: '24h',
-    // Job priority (higher is more important, default: 100)
-    priority: 100,
-    // Optional: specify error handling
-    onError: async function(error, params, context) {
-      logger.error('Daily cleanup failed', {error})
-      if (context.tries < 3) {
-        return {action: 'retry', runIn: 60000} // Retry in 1 minute
-      }
-      return {action: 'dismiss'}
-    },
-    resolve: async () => {
-      // Your job logic here
-      await this.databaseService.cleanupOldRecords()
-      return {status: 'success'}
-    }
-  })
-
-  // Alternative: use getNextRun instead of runEvery
-  @RecurrentJob()
-  nightlyBackup = createRecurrentJob({
-    getNextRun: () => {
-      const nextRun = new Date()
-      nextRun.setHours(3, 0, 0, 0) // Run at 3:00 AM
-      if (nextRun < new Date()) {
-        nextRun.setDate(nextRun.getDate() + 1) // Tomorrow if already past 3 AM
-      }
-      return nextRun
-    },
-    resolve: async () => {
-      // Backup logic
-    }
-  })
-}
-```
-
-### 2. Event Jobs
-
-Jobs that run on-demand when triggered by an event:
-
-```typescript
-@Jobs()
-export default class NotificationJobs {
-  @Inject(() => EmailService)
-  private emailService: EmailService
-
-  @EventJob()
-  sendEmail = createEventJob({
-    params: {
-      to: { type: String },
-      subject: { type: String },
-      body: { type: String }
-    },
-    // Optional: limit how many sendEmail jobs can run in parallel on this server
-    maxParallelExecutionsPerServer: 2,
-    // Optional: configure error handling
-    onError: async function(error, params, context) {
-      if (context.tries < 3) {
-        return {
-          action: 'retry',
-          runIn: Math.pow(2, context.tries) * 1000 // Exponential backoff
-        }
-      }
-      return {action: 'dismiss'}
-    },
-    // Optional: configure stale job handling
-    onStale: async function(params, context) {
-      logger.warn('Email send job became stale', {params})
-    },
-    resolve: async (params) => {
-      const {to, subject, body} = params
-      
-      // Use injected services
-      await this.emailService.send(to, subject, body)
-      
-      return {sent: true}
-    }
-  })
-}
-```
-
-## Job Creation Options
-
-### RecurrentJob Options
-
-| Option | Type | Description |
-| ------ | ---- | ----------- |
-| `runEvery` | `number \| string` | Milliseconds between runs or a string like '1d', '4h', etc. Ignored if `getNextRun` is provided. |
-| `getNextRun` | `Function` | Function returning a Date for the next execution. Takes precedence over `runEvery`. |
-| `priority` | `number` | Job priority. Higher numbers get executed first (default: 100). |
-| `lockTime` | `number` | Override the global `defaultLockTime` for this job only. |
-| `canTakeJobs` | `() => Promise<boolean>` | Evaluated before each claim. This server only takes the job when it resolves to `true`; errors and timeouts (5s) count as `false`. |
-| `onError` | `Function` | Called if the job fails. Can be used to retry or dismiss the job. |
-| `onStale` | `Function` | Called if the job locktime is expired. |
-| `saveExecutionsFor` | `number` | Time in milliseconds to keep job execution history (default: 1 week). Set to 0 to disable. |
-| `resolve` | `Function` | The function that contains the job's logic. |
-
-### EventJob Options
-
-| Option | Type | Description |
-| ------ | ---- | ----------- |
-| `params` | `Object \| Schema` | Schema for validating job parameters. |
-| `lockTime` | `number` | Override the global `defaultLockTime` for this job only. |
-| `maxTries` | `number` | Override the global event `maxTries` for this job only. |
-| `maxParallelExecutionsPerServer` | `number` | Limit how many executions of this job can run at the same time in a single server process. |
-| `canTakeJobs` | `() => Promise<boolean>` | Evaluated before each claim. This server only takes the job when it resolves to `true`; errors and timeouts (5s) count as `false`. |
-| `onError` | `Function` | Called if the job fails. Can be used to retry or dismiss the job. |
-| `onStale` | `Function` | Called if the job locktime is expired. |
-| `saveExecutionsFor` | `number` | Time in milliseconds to keep job execution history (default: 1 week). Set to 0 to disable. |
-| `resolve` | `Function` | The function that contains the job's logic and receives validated params. |
-
-## Starting Workers
-
-In your application setup (typically in your main file), you start workers to process jobs:
-
-```typescript
-import {startWorkers} from '@orion-js/dogs'
-
-// One scheduler discovers jobs defined using the @Jobs() decorator and runs up to four at once.
-const workersInstance = startWorkers({
-  workersCount: 4, // Maximum concurrent executions (default: 4)
-  nPartitions: 16, // MongoDB acquisition partitions (default: 1)
-  pollInterval: 3000, // Milliseconds between polling for new jobs (default: 3000)
-  defaultLockTime: 30000, // Default lock time in milliseconds (default: 30000 = 30 seconds)
-  maxTries: 10, // Optional. Applies only to event jobs
-  maxTriesReachedRetentionMs: 7 * 24 * 60 * 60 * 1000, // Default: 1 week. Use null to keep forever
-  onMaxTriesReached: async (job) => {
-    logger.error('Job reached max tries', {jobName: job.name, jobId: job.jobId})
-  }
-})
-
-// To stop workers (e.g., when shutting down the application)
-process.on('SIGTERM', async () => {
-  await workersInstance.stop()
-  process.exit(0)
-})
-```
-
-Each `startWorkers()` call creates one scheduler loop, regardless of `workersCount`. The scheduler
-claims jobs atomically until its concurrency is full. It queries one partition at a time, advances
-through a shuffled order, and waits `pollInterval` only after a complete empty sweep. This avoids a
-`$in` across partitions and keeps each acquisition on an equality-prefixed index. Priority is strict
-inside each partition and approximate across partitions.
-
-Use the same `nPartitions` value in every application instance. Dogs stores no worker registry or
-partition metadata. Records without a partition, written by Dogs before 4.6.5, are also claimed in
-partition 0, so an instance or service still on an older version doesn't delay the jobs it
-schedules. A background reconciler gradually assigns them a partition and repairs partitions outside
-the configured range without moving actively locked jobs.
-
-`workersInstance.runningExecutions` reports how many active executions currently consume scheduler
-capacity.
-
-`maxTriesReachedRetentionMs` controls how long terminal event-job records remain in MongoDB.
-It defaults to one week; set it to `null` to retain them indefinitely. Dogs stores an
-`expiresAt` date, ensures a TTL index for that field, and applies the configured retention to
-existing `maxTriesReached` records whenever workers start.
-
-Use `maxParallelExecutionsPerServer` when a job is safe to queue but should not run too many times concurrently on the same server, for example:
-
-```typescript
-@EventJob()
-generateInvoicePdf = createEventJob({
-  maxParallelExecutionsPerServer: 1,
-  params: {
-    invoiceId: {type: String}
+const indexItem = createEventJob({
+  params: {itemId: {type: String}},
+  maxTries: 4,
+  async resolve(params, context) {
+    console.log('Indexing', params.itemId, context.tries)
   },
-  resolve: async ({invoiceId}) => {
-    // Avoid saturating CPU or a shared local resource on this server
-    await generatePdf(invoiceId)
-  }
+  async onError() {
+    return {action: 'retry', runIn: 10_000}
+  },
+})
+
+const auditCatalog = createRecurrentJob({
+  cron: '0 9 * * *',
+  timezone: 'America/Santiago',
+  async resolve() {
+    console.log('Checking the catalog')
+  },
+})
+
+const workers = startWorkers({
+  jobs: {indexItem, auditCatalog},
+  workersCount: 2,
+  nPartitions: 1,
+})
+
+await indexItem.schedule({
+  params: {itemId: 'a1'},
+  uniqueIdentifier: 'index-a1',
+  runIn: 5_000,
 })
 ```
 
-This limit only applies to event jobs. Recurrent jobs already execute as a single job record, so they do not need this option.
+The names in `jobs` identify the stored records. Registration assigns each job its name and partition count. Calling `schedule` too early fails. For a component, decorate a class with `@Jobs()` and its fields with `@EventJob()` and `@RecurrentJob()`. Pass the merged map to `startWorkers`.
 
-### Deciding which jobs a server takes
+## Plan execution
 
-Use `canTakeJobs` on any job, or `getJobsFilter` in `startWorkers`, to stop a server from taking
-some jobs, for example heavy jobs while it is under load. Both are evaluated before every claim
-without caching, so keep them cheap (read local metrics instead of calling remote services). If one
-throws or takes more than 5 seconds, the affected jobs are not taken on that claim. They only affect
-new claims; running jobs continue and unclaimed jobs stay queued for other servers.
+- `runIn` is a delay in milliseconds. `runAt` takes a Date. Higher priority runs first. A `uniqueIdentifier` suppresses another matching queued event while that record exists.
+- `scheduleJobs` accepts an array of options. Check `scheduledCount`, `skippedCount` and the indexed `errors` before retrying a batch.
+- For recurrent jobs set `runEvery` to a duration string or a number of milliseconds. For a calendar schedule, set `cron` and an IANA `timezone` instead. Recurrent jobs keep their schedule after a failure unless the error hook reschedules them.
 
-```typescript
-@EventJob()
-generateReport = createEventJob({
-  // Must resolve to true to take the job. If it throws, the job is not taken
-  canTakeJobs: async () => (await getCpuUsage()) < 0.8,
-  resolve: async () => {
-    await buildReport()
-  }
-})
+## Control capacity and retries
 
-startWorkers({
-  // Undefined properties are ignored. allow: [] takes nothing. If it throws, nothing is taken
-  getJobsFilter: async () => {
-    if (await isUnderHeavyLoad()) return {deny: ['generateReport', 'generateInvoicePdf']}
-    return {}
-  }
-})
-```
+| Setting | Effect |
+| --- | --- |
+| `workersCount` | Local concurrent executions, default 4 |
+| `pollInterval` | Idle delay, default 3,000 ms |
+| `defaultLockTime` | Default claim lifetime, 30,000 ms. Per-job `lockTime` overrides it. |
+| `maxParallelExecutionsPerServer` | Per-event limit within one process. Set it on the event definition to leave room for other jobs. |
+| `nPartitions` | Distributes claims. All schedulers and workers sharing jobs must agree. |
+| `maxTries` | Event attempt limit. A job-specific value overrides the global value. |
+| `maxTriesReachedRetentionMs` | Exhausted records expire after a week by default. Use null to keep them. |
+| `saveExecutionsFor` | Job history lifetime in milliseconds. Zero skips history. |
 
-`allow` takes only the listed jobs and `deny` excludes the listed jobs. When both are defined, a
-job must be in `allow` and not in `deny`. Unknown job names are ignored and logged once as a warning.
+Use `getJobsFilter` to allow or deny job names before a claim. An empty allow list takes nothing. A job's `canTakeJobs` callback can exclude it locally. Keep both fast. If they throw or exceed five seconds the worker skips the affected claim. Running work continues.
 
-## Scheduling Event Jobs
+## Check a busy worker
 
-Trigger an event job to run:
+Compare `workers.runningExecutions` with `workers.workersCount`. When all slots are busy, adding producers increases the backlog. When slots are free, inspect the due time, locks, partition count and claim filters. The scheduler tries again immediately after a successful claim. The legacy `cooldownPeriod` setting has no effect.
 
-```typescript
-// Assuming you have this job defined
-@EventJob()
-sendEmail = createEventJob({
-  params: {
-    to: { type: String },
-    subject: { type: String },
-    body: { type: String }
-  },
-  resolve: async (params) => {
-    // Job logic
-  }
-})
+To protect a scarce resource for the entire resolver lifetime, pass an `executionGuard` to `startWorkers`. Its `acquire(job)` returns a lease with an async `release()`. A failed acquisition requeues the job without consuming a business attempt. A running resolver retains the lease until its promise settles, even after losing the database lock.
 
-// Run immediately
-await this.sendEmail.schedule({
-  params: {
-    to: 'user@example.com',
-    subject: 'Welcome!',
-    body: 'Welcome to our platform.'
-  }
-})
+## Investigate a retry
 
-// Run after 5 minutes
-await this.sendEmail.schedule({
-  params: {
-    to: 'user@example.com',
-    subject: 'Reminder',
-    body: 'Don\'t forget to complete your profile.'
-  },
-  runIn: 5 * 60 * 1000 // 5 minutes in milliseconds
-})
+Inspect `orionjs.jobs_dogs_records` for the next run, lock and attempt count. Look in `orionjs.jobs_dogs_history` for earlier outcomes. The resolver receives `context.record`, `context.tries`, a logger and `extendLockTime(ms)`. Renew a long claim before it expires. A stale JavaScript promise can still finish an external request, so deduplicate writes by business ID.
 
-// Run at a specific time
-await this.sendEmail.schedule({
-  params: {
-    to: 'user@example.com',
-    subject: 'Scheduled Announcement',
-    body: 'New features are now available!'
-  },
-  runAt: new Date('2023-12-31T00:00:00')
-})
-
-// Ensure uniqueness
-await this.sendEmail.schedule({
-  params: {
-    to: 'user@example.com',
-    subject: 'Daily Update',
-    body: 'Daily update content'
-  },
-  uniqueIdentifier: 'daily-update-user123', // Won't schedule duplicates with this identifier
-  replace: true // Replace existing job with this identifier if it exists
-})
-```
-
-## Job Execution Context
-
-The job's `resolve` function receives additional parameters:
-
-```typescript
-@RecurrentJob()
-exampleJob = createRecurrentJob({
-  runEvery: '1h',
-  resolve: async (_, context) => {
-    // context contains information about the job execution
-    console.log('Job ID:', context.jobId)
-    console.log('Execution attempt:', context.tries)
-    console.log('Scheduled at:', context.createdAt)
-    
-    // Your job logic here
-  }
-})
-```
-
-## Error Handling
-
-Jobs support sophisticated error handling:
-
-```typescript
-@EventJob()
-riskyJob = createEventJob({
-  params: {
-    userId: { type: String }
-  },
-  onError: async (error, params, context) => {
-    logger.error('Job failed', {
-      error,
-      userId: params.userId,
-      attempt: context.tries
-    })
-    
-    if (context.tries < 3) {
-      // Retry with exponential backoff
-      return {
-        action: 'retry',
-        runIn: Math.pow(2, context.tries) * 1000
-      }
-    }
-    
-    // After 3 failed attempts, send an alert and dismiss the job
-    await sendAlertToAdmin(`Job failed for user ${params.userId}: ${error.message}`)
-    return { action: 'dismiss' }
-  },
-  resolve: async (params) => {
-    // Job implementation
-  }
-})
-```
-
-## Monitoring Jobs
-
-You can monitor job status and history:
-
-```typescript
-import {getJobStatus, getJobHistory} from '@orion-js/dogs'
-
-// Get status of all jobs
-const status = await getJobStatus()
-console.log('Active jobs:', status.active)
-console.log('Scheduled jobs:', status.scheduled)
-
-// Get history of a specific job
-const history = await getJobHistory('sendEmail')
-console.log('Recent executions:', history.executions)
-console.log('Success rate:', history.stats.successRate)
-```
-
-## Best Practices
-
-1. **Keep Jobs Idempotent**: Design jobs so they can be safely re-executed without side effects.
-
-2. **Use Parameters Validation**: Define schemas for job parameters to ensure they're valid.
-
-3. **Handle Errors Properly**: Implement robust error handling with appropriate retry strategies.
-
-4. **Set Realistic Lock Times**: Ensure the lockTime is longer than a job's expected execution time.
-
-5. **Monitor Job Performance**: Keep track of job durations to optimize processing.
-
-6. **Organize by Domain**: Group related jobs in domain-specific controller classes.
-
-7. **Test Jobs Thoroughly**: Write unit tests for job logic to ensure reliability.
-
-8. **Check Job Status**: Implement health checks to monitor job processing.
+`onError` can return a retry with `runAt` or `runIn`. Dismissing a failure lets a recurrent job resume its schedule. A failed event can run again after lock expiry. Use `onMaxTriesReached` to alert on exhausted events. During shutdown, await `workers.stop()` before closing MongoDB. See [Rust jobs](/async/jobs) for a mixed deployment.
