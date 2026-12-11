@@ -1,48 +1,30 @@
 ---
-title: 'Deploying'
-description: 'How to deploy your Orionjs application'
+title: "Deploy a TypeScript service"
+description: "Choose a runtime, build when needed and check a production process."
 ---
 
-Orionjs comes with a built-in CLI tool that helps you start your application in production mode.
+Install the versions in the lockfile and use the same runtime you tested locally. The commands below assume `@orion-js/core@4` is installed and the entry point is `app/index.ts`. A production-only install that omits the CLI cannot run `orion prod`.
 
-## Deploying with Bun (Default)
+## Run with Bun
 
-Bun runs TypeScript directly, so no build step is needed.
+```bash
+bun install --frozen-lockfile
+NODE_ENV=production bunx orion prod
+```
 
-1. **Install dependencies**
-   ```bash
-   bun install
-   ```
+Bun executes the TypeScript entry point directly. Set the port in your server configuration. The [quickstart](/v4/overview/quickstart) passes 3010 explicitly. Replace that literal with `Number(process.env.PORT ?? 3010)` when the platform assigns a port.
 
-2. **Start the server**
-   ```bash
-   bunx orion prod
-   ```
-   This will run `bun ./app/index.ts` directly in production mode.
+## Run with Node.js
 
-## Deploying with Node.js
+Install `tsx` in the runtime image. `bunx orion prod --node` builds before starting Node. If CI already produces an artifact, separate the two steps.
 
-When deploying with Node.js, the CLI will automatically build your app before starting.
+```bash
+bunx orion build --output ./build
+NODE_ENV=production bunx orion prod --node --path ./build
+```
 
-1. **Install dependencies**
-   ```bash
-   npm install
-   ```
+The path is a directory containing `index.js`. Include runtime dependencies and any files the app opens relative to its working directory.
 
-2. **Start the server**
-   ```bash
-   npx orion prod --node
-   ```
-   This will compile the app with esbuild and then run `node --import=tsx ./build/index.js`.
+## Check the deployment
 
-   If you have a pre-compiled build, you can skip the build step:
-   ```bash
-   npx orion prod --node --path ./build
-   ```
-
-## Environment Variables
-
-Remember that you must set the environment variables needed to load the `.env` file before starting the server:
-
-- `ORION_ENV_SECRET_KEY`: The secret key used to decrypt your environment variables
-- `ORION_ENV_FILE_PATH`: Path to your encrypted environment file
+Inject [configuration](/v4/overview/other-modules/env) before starting the process. Leave the development REPL disabled. Check a known HTTP response, a database read and one representative job. When rolling out workers, compare their partition counts and Pulse groups with the running version. Check [production logs](/v4/overview/other-modules/logger) for startup and index failures.

@@ -1,123 +1,54 @@
 ---
-title: 'Quickstart'
-description: 'Get started quickly with Orionjs by using our example project'
+title: "Run a TypeScript API"
+description: "Build a Bun service that trims a catalog item name and returns field errors."
 ---
 
-This guide will help you set up a new Orionjs project quickly by using our example repository.
-
-## Prerequisites
-
-- [Bun](https://bun.sh/) (v1.0 or later) — the default runtime
-- [MongoDB](https://www.mongodb.com/) (local instance or connection string)
-- Basic knowledge of TypeScript
-
-<Note>
-  Node.js (v22+) is also supported. See [Using Node.js instead of Bun](#using-nodejs-instead-of-bun) below.
-</Note>
-
-## Using the Example Project
-
-The fastest way to get started with Orionjs is to use our example project. It provides a fully functioning application that demonstrates the core features and best practices.
+Install [Bun](https://bun.sh/) and use a new directory. This example needs no database, config file or global CLI.
 
 ```bash
-# Clone the starter repository
-git clone https://github.com/orionjs/orionjs-services-starter
-
-# Navigate to the project directory
-cd orionjs-services-starter
-
-# Install dependencies
-bun install
+mkdir catalog-v4
+cd catalog-v4
+bun init -y
+bun add @orion-js/http@4 @orion-js/schema@4
+mkdir -p app
 ```
 
-## Project Structure
+## Register a route
 
-The example project follows the standard Orionjs structure:
+Save this file as `app/index.ts`. The HTTP package selects its JSON parser when you supply `bodyParams`. Orion cleans and validates the body before calling `resolve`.
 
+```typescript app/index.ts
+import {createRoute, registerRoute, startServer} from '@orion-js/http'
+
+const preview = createRoute({
+  method: 'post',
+  path: '/items/preview',
+  bodyParams: {
+    name: {type: String, max: 80},
+  },
+  async resolve(req) {
+    if (!req) throw new Error('Missing request')
+    return {body: {name: req.body.name}}
+  },
+})
+
+registerRoute(preview)
+startServer(3010)
 ```
-example/
-├── app/                # Main application code
-│   ├── config/         # Application configuration
-│   ├── exampleComponent/ # Example component implementation
-│   ├── env.d.ts        # Environment type definitions
-│   └── index.ts        # Application entry point
-├── .env.local.yml      # Environment variables
-├── package.json        # Project dependencies
-├── start.sh            # Start script for local development
-└── tsconfig.json       # TypeScript configuration
-```
 
-For a more detailed explanation of the project structure, check out our [Project Structure](/v4/overview/project-structure) guide.
-
-## Running the Application
-
-Before running the application, make sure you have MongoDB running. The example project is configured to connect to `mongodb://localhost:3003/example` by default.
-
-You can start the application in development mode using:
+Start it with `bun app/index.ts`. Leave the process running while you send requests from another terminal.
 
 ```bash
-# Using the provided start script
-./start.sh
-
-# Or manually
-export ORION_ENV_SECRET_KEY=pk+uJ3wTEZxuDWKF6zdeypUzQQNkKE3i+bnfHe6g+RU=
-export ORION_ENV_FILE_PATH=.env.local.yml
-export PORT=3010
-bunx orion dev
+curl -i http://localhost:3010/items/preview \
+  -H 'Content-Type: application/json' -d '{"name":"  Notebook  "}'
+curl -i http://localhost:3010/items/preview \
+  -H 'Content-Type: application/json' -d '{}'
 ```
 
-The application will start with Bun's built-in watch mode. Any file changes will automatically restart the server. You can access it at `http://localhost:3010`.
+The first response contains `{"name":"Notebook"}`. In the second, look for `validationErrors.name` with the value `required`. If the first request also fails, check the content type and the spelling of `name`.
 
-## Using Node.js Instead of Bun
+## Make changes while the app runs
 
-If you prefer to use Node.js, pass the `--node` flag to any CLI command:
+Stop the process with Ctrl+C. For automatic restarts, use `bun --watch app/index.ts`. In an existing project with `@orion-js/core@4`, use [`bunx orion dev`](/v4/overview/other-modules/cli) or [Node with tsx](/v4/guides/bun).
 
-```bash
-# Dev mode with Node.js (uses tsx watch)
-bunx orion dev --node
-
-# Production mode with Node.js
-bunx orion prod --node
-```
-
-When using Node.js you'll also need [tsx](https://tsx.is/) installed in your project.
-
-## Key Features of the Example
-
-The example project demonstrates several key features of Orionjs:
-
-- Component-based architecture
-- Configuration management
-- Environment variable handling
-- TypeScript integration
-- Project structure best practices
-
-## Learning from the Example
-
-We recommend exploring the example code to understand:
-
-1. How components are organized and structured
-2. Configuration patterns for different environments
-3. The integration between different Orionjs modules
-4. How to set up and manage environment variables securely
-
-## Customizing the Example
-
-After getting the example running, you can start customizing it:
-
-1. Create your own components following the same structure
-2. Add or modify HTTP controllers for REST endpoints
-3. Implement GraphQL resolvers and models
-4. Set up background jobs or event-driven features with Echoes
-5. Configure database connections for your specific needs
-
-## Next Steps
-
-After exploring the example project, check out our other documentation sections to learn more about specific aspects of Orionjs:
-
-- [Controllers](/v4/overview/essentials/controllers)
-- [Models and Schemas](/v4/overview/essentials/schema/intro)
-- [Services](/v4/overview/essentials/services)
-- [GraphQL](/v4/overview/controllers/resolvers)
-
-Happy coding with Orionjs!
+To keep adding operations, [move the route into a component](/v4/overview/project-structure) or [add a MongoDB collection](/v4/overview/essentials/mongodb/collections).

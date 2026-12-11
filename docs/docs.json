@@ -44,6 +44,170 @@
     {
       "source": "/guides/rust",
       "destination": "/v4/guides/rust"
+    },
+    {
+      "source": "/guides/bun",
+      "destination": "/v4/guides/bun"
+    },
+    {
+      "source": "/guides/v4",
+      "destination": "/v4/guides/v4"
+    },
+    {
+      "source": "/overview/controllers/echoes",
+      "destination": "/v4/overview/controllers/echoes"
+    },
+    {
+      "source": "/overview/controllers/modelResolvers",
+      "destination": "/v4/overview/controllers/modelResolvers"
+    },
+    {
+      "source": "/overview/controllers/resolvers",
+      "destination": "/v4/overview/controllers/resolvers"
+    },
+    {
+      "source": "/overview/controllers/routes",
+      "destination": "/v4/overview/controllers/routes"
+    },
+    {
+      "source": "/overview/controllers/trpc/intro",
+      "destination": "/v4/overview/controllers/trpc/intro"
+    },
+    {
+      "source": "/overview/controllers/trpc/paginated",
+      "destination": "/v4/overview/controllers/trpc/paginated"
+    },
+    {
+      "source": "/overview/controllers/trpc/procedures",
+      "destination": "/v4/overview/controllers/trpc/procedures"
+    },
+    {
+      "source": "/overview/controllers/trpc/server",
+      "destination": "/v4/overview/controllers/trpc/server"
+    },
+    {
+      "source": "/overview/deploying",
+      "destination": "/v4/overview/deploying"
+    },
+    {
+      "source": "/overview/essentials/controllers",
+      "destination": "/v4/overview/essentials/controllers"
+    },
+    {
+      "source": "/overview/essentials/mongodb/collections",
+      "destination": "/v4/overview/essentials/mongodb/collections"
+    },
+    {
+      "source": "/overview/essentials/mongodb/connections",
+      "destination": "/v4/overview/essentials/mongodb/connections"
+    },
+    {
+      "source": "/overview/essentials/mongodb/dataloader",
+      "destination": "/v4/overview/essentials/mongodb/dataloader"
+    },
+    {
+      "source": "/overview/essentials/mongodb/indexes",
+      "destination": "/v4/overview/essentials/mongodb/indexes"
+    },
+    {
+      "source": "/overview/essentials/mongodb/intro",
+      "destination": "/v4/overview/essentials/mongodb/intro"
+    },
+    {
+      "source": "/overview/essentials/mongodb/operations",
+      "destination": "/v4/overview/essentials/mongodb/operations"
+    },
+    {
+      "source": "/overview/essentials/mongodb/searchTokens",
+      "destination": "/v4/overview/essentials/mongodb/searchTokens"
+    },
+    {
+      "source": "/overview/essentials/mongodb/transactions",
+      "destination": "/v4/overview/essentials/mongodb/transactions"
+    },
+    {
+      "source": "/overview/essentials/repositories",
+      "destination": "/v4/overview/essentials/repositories"
+    },
+    {
+      "source": "/overview/essentials/schema/advanced",
+      "destination": "/v4/overview/essentials/schema/advanced"
+    },
+    {
+      "source": "/overview/essentials/schema/graphql",
+      "destination": "/v4/overview/essentials/schema/graphql"
+    },
+    {
+      "source": "/overview/essentials/schema/intro",
+      "destination": "/v4/overview/essentials/schema/intro"
+    },
+    {
+      "source": "/overview/essentials/schema/mongodb",
+      "destination": "/v4/overview/essentials/schema/mongodb"
+    },
+    {
+      "source": "/overview/essentials/schema/properties",
+      "destination": "/v4/overview/essentials/schema/properties"
+    },
+    {
+      "source": "/overview/essentials/schema/serialization",
+      "destination": "/v4/overview/essentials/schema/serialization"
+    },
+    {
+      "source": "/overview/essentials/schema/types",
+      "destination": "/v4/overview/essentials/schema/types"
+    },
+    {
+      "source": "/overview/essentials/schema/validation",
+      "destination": "/v4/overview/essentials/schema/validation"
+    },
+    {
+      "source": "/overview/essentials/services",
+      "destination": "/v4/overview/essentials/services"
+    },
+    {
+      "source": "/overview/other-modules/cli",
+      "destination": "/v4/overview/other-modules/cli"
+    },
+    {
+      "source": "/overview/other-modules/crypto",
+      "destination": "/v4/overview/other-modules/crypto"
+    },
+    {
+      "source": "/overview/other-modules/file-manager",
+      "destination": "/v4/overview/other-modules/file-manager"
+    },
+    {
+      "source": "/overview/other-modules/helpers",
+      "destination": "/v4/overview/other-modules/helpers"
+    },
+    {
+      "source": "/overview/other-modules/logger",
+      "destination": "/v4/overview/other-modules/logger"
+    },
+    {
+      "source": "/overview/other-modules/migrations",
+      "destination": "/v4/overview/other-modules/migrations"
+    },
+    {
+      "source": "/overview/other-modules/pulse/api-reference",
+      "destination": "/v4/overview/other-modules/pulse/api-reference"
+    },
+    {
+      "source": "/overview/other-modules/pulse/publishing",
+      "destination": "/v4/overview/other-modules/pulse/publishing"
+    },
+    {
+      "source": "/overview/other-modules/vectors",
+      "destination": "/v4/overview/other-modules/vectors"
+    },
+    {
+      "source": "/overview/project-structure",
+      "destination": "/v4/overview/project-structure"
+    },
+    {
+      "source": "/testing",
+      "destination": "/v4/testing"
     }
   ],
   "navigation": {
@@ -56,12 +220,12 @@
             "tab": "Documentation",
             "groups": [
               {
-                "group": "Get Started",
+                "group": "Get started",
                 "pages": ["overview/introduction", "overview/quickstart", "overview/architecture"]
               },
               {
-                "group": "HTTP & Core",
-                "pages": ["http/routes", "http/errors", "http/validation", "http/auth"]
+                "group": "HTTP",
+                "pages": ["http/routes", "http/validation", "http/errors", "http/auth"]
               },
               {
                 "group": "GraphQL",
@@ -72,16 +236,16 @@
                 ]
               },
               {
-                "group": "Data & Configuration",
+                "group": "Data and configuration",
                 "pages": ["data/mongodb", "data/env", "data/logging"]
               },
               {
-                "group": "Background & Messaging",
+                "group": "Jobs and messaging",
                 "pages": ["async/jobs", "async/pulse", "async/echoes"]
               },
               {
-                "group": "Guides",
-                "pages": ["guides/testing", "guides/migrating-from-v4", "guides/deploying"]
+                "group": "Test, deploy and migrate",
+                "pages": ["guides/testing", "guides/deploying", "guides/migrating-from-v4"]
               }
             ]
           },
@@ -109,53 +273,39 @@
         "version": "v4",
         "tabs": [
           {
-            "tab": "Overview",
+            "tab": "Documentation",
             "groups": [
               {
-                "group": "Get Started",
+                "group": "Get started",
                 "pages": [
                   "v4/overview/introduction",
                   "v4/overview/quickstart",
-                  "v4/overview/project-structure",
-                  "v4/overview/deploying"
+                  "v4/overview/project-structure"
                 ]
               },
               {
-                "group": "Essentials",
+                "group": "Application structure",
                 "pages": [
-                  "v4/overview/essentials/services",
-                  "v4/overview/essentials/repositories",
                   "v4/overview/essentials/controllers",
-                  {
-                    "group": "Schemas",
-                    "pages": [
-                      "v4/overview/essentials/schema/intro",
-                      "v4/overview/essentials/schema/properties",
-                      "v4/overview/essentials/schema/validation",
-                      "v4/overview/essentials/schema/advanced",
-                      "v4/overview/essentials/schema/serialization",
-                      "v4/overview/essentials/schema/types",
-                      "v4/overview/essentials/schema/graphql",
-                      "v4/overview/essentials/schema/mongodb"
-                    ]
-                  },
-                  {
-                    "group": "Mongodb",
-                    "pages": [
-                      "v4/overview/essentials/mongodb/intro",
-                      "v4/overview/essentials/mongodb/collections",
-                      "v4/overview/essentials/mongodb/operations",
-                      "v4/overview/essentials/mongodb/dataloader",
-                      "v4/overview/essentials/mongodb/indexes",
-                      "v4/overview/essentials/mongodb/transactions",
-                      "v4/overview/essentials/mongodb/connections",
-                      "v4/overview/essentials/mongodb/searchTokens"
-                    ]
-                  }
+                  "v4/overview/essentials/services",
+                  "v4/overview/essentials/repositories"
                 ]
               },
               {
-                "group": "Controllers",
+                "group": "Schemas",
+                "pages": [
+                  "v4/overview/essentials/schema/intro",
+                  "v4/overview/essentials/schema/properties",
+                  "v4/overview/essentials/schema/validation",
+                  "v4/overview/essentials/schema/advanced",
+                  "v4/overview/essentials/schema/serialization",
+                  "v4/overview/essentials/schema/types",
+                  "v4/overview/essentials/schema/graphql",
+                  "v4/overview/essentials/schema/mongodb"
+                ]
+              },
+              {
+                "group": "HTTP, GraphQL and tRPC",
                 "pages": [
                   "v4/overview/controllers/routes",
                   "v4/overview/controllers/resolvers",
@@ -168,20 +318,27 @@
                       "v4/overview/controllers/trpc/server",
                       "v4/overview/controllers/trpc/paginated"
                     ]
-                  },
-                  "v4/overview/controllers/jobs",
-                  "v4/overview/controllers/echoes"
+                  }
                 ]
               },
               {
-                "group": "Other Modules",
+                "group": "MongoDB",
                 "pages": [
-                  "v4/overview/other-modules/cli",
-                  "v4/overview/other-modules/env",
-                  "v4/overview/other-modules/crypto",
-                  "v4/overview/other-modules/file-manager",
-                  "v4/overview/other-modules/helpers",
-                  "v4/overview/other-modules/logger",
+                  "v4/overview/essentials/mongodb/intro",
+                  "v4/overview/essentials/mongodb/connections",
+                  "v4/overview/essentials/mongodb/collections",
+                  "v4/overview/essentials/mongodb/operations",
+                  "v4/overview/essentials/mongodb/dataloader",
+                  "v4/overview/essentials/mongodb/indexes",
+                  "v4/overview/essentials/mongodb/transactions",
+                  "v4/overview/essentials/mongodb/searchTokens"
+                ]
+              },
+              {
+                "group": "Jobs and messaging",
+                "pages": [
+                  "v4/overview/controllers/jobs",
+                  "v4/overview/controllers/echoes",
                   "v4/overview/other-modules/migrations",
                   {
                     "group": "Pulse",
@@ -192,7 +349,18 @@
                       "v4/overview/other-modules/pulse/reliability",
                       "v4/overview/other-modules/pulse/api-reference"
                     ]
-                  },
+                  }
+                ]
+              },
+              {
+                "group": "Configuration and tools",
+                "pages": [
+                  "v4/overview/other-modules/cli",
+                  "v4/overview/other-modules/env",
+                  "v4/overview/other-modules/crypto",
+                  "v4/overview/other-modules/file-manager",
+                  "v4/overview/other-modules/helpers",
+                  "v4/overview/other-modules/logger",
                   "v4/overview/other-modules/vectors"
                 ]
               }
@@ -200,7 +368,14 @@
           },
           {
             "tab": "Guides",
-            "pages": ["v4/guides/bun", "v4/guides/repl", "v4/guides/rust", "v4/guides/v4"]
+            "pages": [
+              "v4/guides/bun",
+              "v4/testing",
+              "v4/guides/repl",
+              "v4/overview/deploying",
+              "v4/guides/v4",
+              "v4/guides/rust"
+            ]
           },
           {
             "tab": "Blog",

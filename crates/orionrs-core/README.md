@@ -1,7 +1,7 @@
 # orionrs-core
 
-The base of [orionrs](https://crates.io/crates/orionrs): the error type, which answers with the same HTTP responses as `@orion-js/http`, `Validator`, which reports errors like `@orion-js/schema`, and the `Json`/`Path`/`Query`/`QsQuery` extractors.
+Decode HTTP requests and return errors that Orionjs clients can display. Applications using [orionrs](https://crates.io/crates/orionrs) already have these types through the prelude.
 
-You'll usually depend on `orionrs` instead, which re-exports all of this.
+Use `Path` for route parameters, `Query` for flat query strings, `QsQuery` for nested parameters and `Json` for a JSON body. After decoding, use `Validator` to collect errors for multiple fields. Calling `finish()` returns a validation error with the field paths and labels a form needs.
 
-See the [Orion v5 guide](https://orionrs.dev/guides/v5).
+[Request extractors](https://orionrs.dev/http/routes) · [Validation rules](https://orionrs.dev/http/validation) · [HTTP error bodies](https://orionrs.dev/http/errors)

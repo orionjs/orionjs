@@ -1,200 +1,39 @@
 ---
-title: 'Helpers'
-description: 'Utility functions and error classes to simplify common tasks'
+title: "Helpers and public errors"
+description: "Group records, choose an ID format and return an error a client can recognize."
 ---
 
-The `@orion-js/helpers` package provides a collection of utility functions and error classes to simplify common tasks in OrionJS applications.
-
-## Installation
-
-```bash
-pnpm add @orion-js/helpers
-```
-
-## Utility Functions
-
-### Sleep
-
-Creates a Promise-based timeout for delaying execution.
+Install `bun add @orion-js/helpers@4`. The map helpers are useful when a request already loaded the records it needs.
 
 ```typescript
-import { sleep } from '@orion-js/helpers'
+import {createMap, createMapArray} from '@orion-js/helpers'
 
-// Wait for 1 second
-await sleep(1000)
-```
-
-### Retries
-
-Execute a function with automatic retries on failure.
-
-```typescript
-import { executeWithRetries } from '@orion-js/helpers'
-
-// Execute a function with 3 retries and 200ms timeout between attempts
-const result = await executeWithRetries(async () => {
-  // Your async function that might fail
-  return await fetchData()
-}, 3, 200)
-```
-
-### Generate ID
-
-Creates random IDs with configurable length and character set.
-
-```typescript
-import { generateId } from '@orion-js/helpers'
-
-// Default 17-character ID using alphanumeric characters
-const id = generateId()
-
-// Custom length ID
-const shortId = generateId(8)
-
-// Custom character set
-const numericId = generateId(10, '0123456789')
-```
-
-### Generate UUID
-
-Creates a standard UUID.
-
-```typescript
-import { generateUUID } from '@orion-js/helpers'
-
-const uuid = generateUUID()
-```
-
-### Hash Object
-
-Creates a deterministic hash of an object.
-
-```typescript
-import { hashObject } from '@orion-js/helpers'
-
-const hash = hashObject({ key: 'value' })
-```
-
-### Create Map
-
-Creates a map from an array of objects using a key.
-
-```typescript
-import { createMap } from '@orion-js/helpers'
-
-const users = [
-  { id: 1, name: 'John' },
-  { id: 2, name: 'Jane' }
+const rows = [
+  {_id: 'a1', category: 'paper'},
+  {_id: 'a2', category: 'paper'},
 ]
-
-// Creates: { 1: { id: 1, name: 'John' }, 2: { id: 2, name: 'Jane' } }
-const userMap = createMap(users, 'id')
+const byId = createMap(rows)
+const byCategory = createMapArray(rows, 'category')
+console.log(byId.a1.category, byCategory.paper.length) // paper 2
 ```
 
-### Create Map Array
+`createMap` defaults to `_id` and keeps the last value for a duplicate key. `createMapArray` keeps every record in that group. For related rows that still need to be fetched, use [a loader](/v4/overview/essentials/mongodb/dataloader).
 
-Creates a map of arrays from an array of objects using a key.
+## Choose an identifier
 
-```typescript
-import { createMapArray } from '@orion-js/helpers'
+`generateId()` creates a random string. `generateUUID()` produces a UUID. For a collection with a typed prefix, use its [ID generator](/v4/overview/essentials/mongodb/collections). `hashObject` creates a deterministic value for equivalent objects, useful for cache identifiers shared across services. Keep authorization independent of a cache key.
 
-const posts = [
-  { userId: 1, text: 'Post 1' },
-  { userId: 1, text: 'Post 2' },
-  { userId: 2, text: 'Post 3' }
-]
-
-// Creates: { 1: [{ userId: 1, text: 'Post 1' }, { userId: 1, text: 'Post 2' }], 2: [{ userId: 2, text: 'Post 3' }] }
-const postsByUser = createMapArray(posts, 'userId')
-```
-
-### Compose Middlewares
-
-Composes multiple middleware functions into a single middleware function, similar to Koa's middleware composition.
+## Report a failed operation
 
 ```typescript
-import { composeMiddlewares } from '@orion-js/helpers'
+import {UserError, PermissionsError} from '@orion-js/helpers'
+import {ValidationError} from '@orion-js/schema'
 
-const middleware1 = async (ctx, next) => {
-  // Do something before
-  await next()
-  // Do something after
-}
-
-const middleware2 = async (ctx, next) => {
-  // Another middleware
-  await next()
-}
-
-const composedMiddleware = composeMiddlewares([middleware1, middleware2])
-
-// Use the composed middleware
-await composedMiddleware(context)
-```
-
-## Error Classes
-
-### OrionError
-
-Base error class for all Orion errors.
-
-```typescript
-import { OrionError } from '@orion-js/helpers'
-
-throw new OrionError('Something went wrong')
-```
-
-### UserError
-
-Error meant to be displayed to users.
-
-```typescript
-import { UserError } from '@orion-js/helpers'
-
-// Basic usage
-throw new UserError('Invalid input')
-
-// With error code
-throw new UserError('invalid_input', 'Please provide a valid email')
-
-// With extra data
-throw new UserError('invalid_input', 'Please provide a valid email', { field: 'email' })
-```
-
-### PermissionsError
-
-Error thrown when a user doesn't have the required permissions.
-
-```typescript
-import { PermissionsError } from '@orion-js/helpers'
-
-throw new PermissionsError('You do not have permission to delete this item')
-```
-
-## Error Handling
-
-All error classes provide helpful methods to access error information:
-
-```typescript
-try {
-  // ...
-} catch (error) {
-  if (error.isOrionError) {
-    // Get standardized error information
-    const info = error.getInfo()
-    console.log(info.error) // Error code
-    console.log(info.message) // Error message
-    console.log(info.extra) // Extra data
-    
-    if (error.isUserError) {
-      // Can be shown to the user
-    }
-    
-    if (error.isPermissionsError) {
-      // Handle permissions issues
-    }
-  }
+export function checkRename(canEdit: boolean, archived: boolean, name: string) {
+  if (!canEdit) throw new PermissionsError('editCatalog')
+  if (archived) throw new UserError('itemArchived', 'Restore the item first')
+  if (!name.trim()) throw new ValidationError({name: 'required'})
 }
 ```
 
-
+Use `isOrionError`, `isUserError` and `isPermissionsError` when handling a particular failure. Rethrow unrecognized errors so the request handler can record them. Only put information the client may see in `UserError` messages and extra data.

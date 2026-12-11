@@ -1,5 +1,9 @@
 # orionrs-echoes
 
-Orionjs echoes in Rust: event echoes over Pulse and request echoes over the echoes HTTP protocol. Same wire format as `@orion-js/echoes`, so orionrs and Orionjs services call each other. A `Requester` calls the request echoes of other services, Orionjs or orionrs, like `request()` in JS.
+Call a service over HTTP or publish an event through Pulse. Rust and TypeScript services can share the same method names, payloads and responses with `@orion-js/echoes`.
 
-See the [Orion v5 guide](https://orionrs.dev/guides/v5).
+For a request, define an `EchoRequest` with a response type and register its handler on `Echoes`. The caller uses `Requester`. Configure the same `ECHOES_PASSWORD` on both services and set a timeout appropriate for the operation.
+
+For an event, agree on the topic and serialized field names. Give each independent consumer a stable Pulse group and make its handler safe to retry.
+
+[Request and event examples](https://orionrs.dev/async/echoes) · [Pulse consumer groups](https://orionrs.dev/async/pulse)

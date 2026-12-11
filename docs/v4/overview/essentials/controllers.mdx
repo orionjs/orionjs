@@ -1,59 +1,29 @@
 ---
-title: 'Controllers'
-description: 'Controllers are used to define the controllers for the application'
+title: "Controllers"
+description: "Choose an entry point and register its decorated class with the right server."
 ---
 
-Controllers in Orionjs are the entry points for all code execution in your application. They act as the interface between external systems and your application's business logic, implemented in services.
+A controller translates an incoming operation into a service call. Keep the caller, input and response local to the operation. A controller instance can serve multiple simultaneous requests.
 
-## What Are Controllers?
+| Incoming work | Class and field decorators | Registration |
+| --- | --- | --- |
+| [HTTP request](/v4/overview/controllers/routes) | `@Routes()` and `@Route()` | `registerRoutes` |
+| [GraphQL operation](/v4/overview/controllers/resolvers) | `@Resolvers()` and `@Query()` or `@Mutation()` | `startGraphQL` |
+| [Computed field](/v4/overview/controllers/modelResolvers) | `@ModelResolvers(schema)` and `@ModelResolver()` | `modelResolvers` map |
+| [tRPC call](/v4/overview/controllers/trpc/procedures) | `@Procedures()` and `@TQuery()` or `@TMutation()` | `registerTRPCRoute` |
+| [Scheduled execution](/v4/overview/controllers/jobs) | `@Jobs()` and `@EventJob()` or `@RecurrentJob()` | `startWorkers` |
+| [Service message](/v4/overview/controllers/echoes) | `@Echoes()` and `@EchoRequest()` or `@EchoEvent()` | `startService` |
 
-Controllers handle incoming requests from different sources, process them, and then delegate the business logic to services. They:
+## Trace a registration
 
-- Accept input from various sources (HTTP, GraphQL, scheduled jobs, etc.)
-- Validate and transform the input as needed
-- Call the appropriate services to execute business logic
-- Return responses in the appropriate format
+```typescript
+import {component, mergeComponents} from '@orion-js/components'
+import {registerRoutes} from '@orion-js/http'
+import ItemRoutes from './controllers/http/ItemRoutes'
 
-## Types of Controllers
-
-Orionjs supports several types of controllers, each serving a specific purpose:
-
-### HTTP Controllers (Routes)
-
-Handle HTTP requests through REST endpoints. They define routes, methods, authentication, and validation for web API endpoints.
-
-### GraphQL Controllers
-
-Manage GraphQL operations through resolvers. There are three subtypes:
-- **Query Resolvers**: Handle data fetching operations
-- **Mutation Resolvers**: Handle data modification operations
-- **Model Resolvers**: Define how GraphQL types resolve their fields
-
-### Job Controllers
-
-Execute scheduled or on-demand background tasks. These can be:
-- **Scheduled Jobs**: Run at specific times or intervals
-- **Event-Triggered Jobs**: Run in response to specific events
-
-### Echo Controllers
-
-Handle event-based communication between different parts of your application or between different services in a microservices architecture.
-
-## Controller Organization
-
-Controllers are organized within component directories:
-
-```
-exampleComponent/
-├── controllers/
-│   ├── echoes/     # Echo controllers
-│   ├── routes/     # HTTP controllers
-│   ├── jobs/       # Job controllers
-│   ├── resolvers/  # GraphQL query/mutation resolvers
-│   └── modelResolvers/ # GraphQL model resolvers
+const catalog = component({routes: [ItemRoutes]})
+const controllers = mergeComponents([catalog])
+registerRoutes(controllers.routes)
 ```
 
-This organization helps maintain a clean separation of concerns and keeps related functionality grouped together.
-
-Controllers are designed to be thin layers that focus on handling requests and delegating to services, where the actual business logic resides. This separation makes your code more maintainable and testable.
-
+The class decorator records which fields to collect. The field decorator identifies the operation. The application chooses when to start listening. If two components export the same operation name, give them distinct names before merging.

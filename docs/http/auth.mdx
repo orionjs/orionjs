@@ -1,111 +1,73 @@
 ---
-title: 'Authentication (JWT)'
-description: 'Verify single- and multi-issuer JWTs with the Jwt extractor and JwtConfig'
+title: "JWT authentication"
+description: "Require a signed token on selected routes and distinguish a missing token from a failed check."
 ---
 
-Orionrs provides built-in JWT verification through `Jwt<Claims>` and `JwtConfig`, powered by `orionrs::jsonwebtoken` (v11 with pure-Rust cryptography).
+Configuring a verifier on `App` makes it available to handlers. Each handler decides whether it requires a caller. Set `jwt_secret` in the [env file](/data/env) or supply `JWT_SECRET` through your deployment's secret store for HS256.
 
-## Quick setup from environment
-
-If your env file defines `jwt_secret` (or process env defines `JWT_SECRET`), `App` automatically configures HS256 verification via `JwtConfig::from_env(env())`. You can extract verified claims directly in any route handler:
+## Require a caller or allow guests
 
 ```rust
 use orionrs::prelude::*;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Deserialize)]
 struct Claims {
     sub: String,
     #[serde(default)]
     roles: Vec<String>,
 }
 
-async fn profile(Jwt(claims): Jwt<Claims>) -> Result<Json<serde_json::Value>> {
-    Ok(Json(serde_json::json!({ "userId": claims.sub })))
+async fn account(Jwt(claims): Jwt<Claims>) -> Result<Json<String>> {
+    if !claims.roles.iter().any(|role| role == "editor") {
+        return Err(Error::permissions("editCatalog"));
+    }
+    Ok(Json(claims.sub))
 }
 
-async fn catalog(viewer: Option<Jwt<Claims>>) -> Result<Json<serde_json::Value>> {
-    let user_id = viewer.map(|Jwt(c)| c.sub);
-    Ok(Json(serde_json::json!({ "userId": user_id })))
+async fn viewer(caller: Option<Jwt<Claims>>) -> Json<Option<String>> {
+    Json(caller.map(|Jwt(claims)| claims.sub))
+}
+
+fn accounts() -> Router {
+    Router::new()
+        .route("/account", get(account))
+        .route("/viewer", get(viewer))
 }
 ```
 
-- **`Jwt<Claims>`**: Requires a valid token. Missing or invalid tokens return HTTP `401` (`AuthError`).
-- **`Option<Jwt<Claims>>`**: Authentication is optional. Missing tokens yield `None`, while **present but invalid or expired tokens still return HTTP `401`**.
+With a verifier installed, the two routes behave as follows.
 
-## Custom `JwtConfig` (RS256, multi-issuer, custom headers)
+| Request | `/account` | `/viewer` |
+| --- | --- | --- |
+| No recognized bearer token | 401, `Missing token` | 200, `null` |
+| Expired or incorrectly signed bearer token | 401 | 401 |
+| Verified subject without the editor role | 400, `PermissionsError` | 200, subject |
+| Verified editor | 200, subject | 200, subject |
 
-Pass an explicit `JwtConfig` to `App::jwt(config)` when you need RS256 public keys, multiple issuers, issuer/audience validation, a custom header, or error prefixes:
+The default header accepts `Authorization: Bearer <token>` or a lowercase `bearer` prefix. A different scheme counts as missing. If the app has no verifier, an Authorization header on a route using either extractor causes an internal configuration error.
+
+## Check issuer and audience
+
+Pass an explicit config to `App::jwt` to override automatic configuration. Use the key and validation rules supplied by your issuer.
 
 ```rust
-use orionrs::jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use orionrs::prelude::*;
+use orionrs::JwtConfig;
+use orionrs::jsonwebtoken::{Algorithm, DecodingKey, Validation, errors::Error};
 
-let mut services_validation = Validation::new(Algorithm::HS256);
-services_validation.set_issuer(&["services"]);
-
-let config = JwtConfig::new(
-    DecodingKey::from_secret(service_secret.as_bytes()),
-    services_validation,
-)
-.key(
-    DecodingKey::from_rsa_pem(public_key_pem.as_bytes()).internal()?,
-    Validation::new(Algorithm::RS256),
-)
-.error_prefix("JWT Session Error: ")
-.header("x-orion-jwt");
-
-App::new().jwt(config).routes(routes).run().await?;
-```
-
-### `JwtConfig` methods
-
-| Method | Behavior |
-| --- | --- |
-| `JwtConfig::hs256(secret)` | Single HS256 key. An empty secret is stored as an unusable key that refuses every token (never accepts empty-secret signatures). |
-| `JwtConfig::new(key, validation)` | Creates a config with a custom `DecodingKey` and `Validation`. |
-| `JwtConfig::from_env(env)` | Reads `jwt_secret` / `JWT_SECRET` and returns `Option<JwtConfig>`. |
-| `.key(key, validation)` | Appends another key. Tokens are checked in order against every key whose `validation.algorithms` accepts the token header's `alg`; the first key that succeeds wins. |
-| `.error_prefix(prefix)` | Prepends `prefix` to `401` error messages produced by the **most recently added** key. |
-| `.header(name)` | Reads the token from a custom header instead of `Authorization`. |
-| `config.verify::<Claims>(headers)` | Verifies headers directly (for Tower middleware). Returns `Ok(None)` if no token is present, `Ok(Some(claims))` if valid, or `Err(Error::Auth / Error::Internal)`. |
-| `config.decode::<Claims>(token)` | Verifies a raw token string directly (for WebSocket `connectionParams` in GraphQL subscriptions). |
-
-<Note>
-  With the default `Authorization` header, a `Bearer ` (or `bearer `) prefix is required. When using a custom `.header("x-orion-jwt")`, the `Bearer ` prefix is optional.
-</Note>
-
-### Small RSA keys
-
-`orionrs::jsonwebtoken` uses pure-Rust crypto (`rust_crypto`), which supports legacy RSA keys smaller than 2048 bits (including 1024-bit and 1023-bit local development keys) without OpenSSL issues.
-
-### Multi-issuer claims
-
-When accepting tokens from multiple issuers with different claim shapes, model `Claims` with optional fields or `#[serde(untagged)]`:
-
-```rust
-#[derive(Clone, Deserialize)]
-#[serde(untagged)]
-enum Claims {
-    User { sub: String, email: String },
-    Service { iss: String, service: String },
+fn verifier(public_key: &[u8]) -> Result<JwtConfig, Error> {
+    let mut rules = Validation::new(Algorithm::RS256);
+    rules.set_issuer(&["https://accounts.example.org"]);
+    rules.set_audience(&["catalog"]);
+    rules.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+    Ok(JwtConfig::new(DecodingKey::from_rsa_pem(public_key)?, rules))
 }
 ```
 
-## Error messages & status codes
+Each `.key(key, rules)` adds another verifier. The config tries matching algorithms in registration order and stops at the first success. `.error_prefix(text)` affects the last key added. A custom `.header("x-orion-jwt")` also accepts a raw token. An empty HS256 secret cannot verify tokens.
 
-Invalid tokens return HTTP `401` (`Error::Auth`) with the exact message strings produced by Node's `jsonwebtoken` package, so existing clients that trigger token refreshes on `"jwt expired"` continue to work:
+## Reuse the verifier
 
-| Cause | Error message (with optional `.error_prefix(...)`) |
-| --- | --- |
-| Missing token on `Jwt<Claims>` | `Missing token` |
-| Expired signature (`exp`) | `jwt expired` |
-| Not yet valid (`nbf`) | `jwt not active` |
-| Bad signature | `invalid signature` |
-| Algorithm mismatch / missing | `invalid algorithm` |
-| Issuer mismatch (`iss`) | `jwt issuer invalid` |
-| Audience mismatch (`aud`) | `jwt audience invalid` |
-| Subject mismatch (`sub`) | `jwt subject invalid` |
-| Other malformed token | `jwt malformed` |
+Use `config.verify::<Claims>(headers)` in middleware. It returns `Ok(None)` for an absent token. Use `config.decode::<Claims>(token)` for a raw token such as a [WebSocket connection parameter](/graphql/subscriptions). Check permissions again for the specific resource a caller requests.
 
-If `Jwt<Claims>` is used without `App::jwt(...)` (and without `JWT_SECRET`), requests carrying an `Authorization` header fail with HTTP `500` (`"Jwt extractor used without App::jwt(...)"`) to prevent silently misconfigured deployments.
+For clients that recognize Node error messages, expired tokens yield `jwt expired`, bad signatures yield `invalid signature` and malformed tokens yield `jwt malformed`. These responses have status 401 and error code `AuthError`.

@@ -1,40 +1,26 @@
-# Frontend tRPC + SuperJSON Example
+# Call backend-base from a tRPC client
 
-This example uses the `AppRouter` type from `../app/index.ts` and configures the client transformer with `superjson`.
+This example imports the `AppRouter` type from [the backend](../app/index.ts). The runtime client uses an HTTP batch link with the same SuperJSON transformer as the server.
 
-## Run
+## Check the client locally
 
-1. Start backend-base on port `3010`.
-2. Install deps for this example:
+From this directory, install the client dependencies and run the configuration check.
 
 ```bash
-bun install
+bun install --ignore-scripts
+TRPC_DRY_RUN=1 bun run dev
 ```
 
-3. Run the client:
+Expect `tRPC client configured with SuperJSON`. The dry run makes no requests. With the backend dependencies installed, run `bun run check` to type-check calls against the router.
+
+## Create and list examples
+
+Start backend-base with a development database. The next command creates a record, then queries the list and prints its length.
 
 ```bash
 bun run dev
 ```
 
-To validate config without hitting the backend:
+The default endpoint is `http://localhost:3010/trpc`. To change it, set `TRPC_URL` to the full URL, including the router path. If calls reach the server but values decode incorrectly, compare the transformer in [client.ts](client.ts) with the server configuration.
 
-```bash
-TRPC_DRY_RUN=1 bun run dev
-```
-
-## Key part
-
-```ts
-const transformer = {
-  serialize: superjson.serialize,
-  deserialize: superjson.deserialize,
-}
-
-httpBatchLink({
-  url: 'http://localhost:3010/trpc',
-  transformer,
-})
-```
-
-The transformer must match the backend `initTRPC.create({transformer})` config.
+[Orionjs tRPC guide](https://orionrs.dev/v4/overview/controllers/trpc/intro)

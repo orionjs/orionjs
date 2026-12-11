@@ -1,37 +1,29 @@
 ---
-title: 'Introduction'
-description: 'What is Orionjs'
+title: "Orionjs for TypeScript"
+description: "Find your way through a v4 service and decide where a change belongs."
 ---
 
-Orionjs is a TypeScript framework designed with simplicity in mind. It consists primarily of controllers, which initiate operations within your application, and services, which handle the core logic.
+These pages cover the `@orion-js/*` 4.x packages for Bun and Node.js. Pin the major version when installing packages into a v4 app. For a Rust service, start with [Orionrs v5](/overview/introduction) or the [migration guide](/guides/migrating-from-v4).
 
-Starting with v4.3, Orionjs uses **Bun** as its default runtime, giving you faster startup times, native TypeScript execution, and a built-in watch mode. Node.js is still fully supported via the `--node` flag.
+<CardGroup cols={2}>
+  <Card title="Start a TypeScript API" icon="terminal" href="/v4/overview/quickstart">
+    Serve one JSON endpoint and test a field error without MongoDB.
+  </Card>
+  <Card title="Explore a full application" icon="folder" href="/v4/overview/project-structure">
+    Trace a GraphQL request through a component to the database.
+  </Card>
+</CardGroup>
 
-We are developing Orionjs to be optimized for seamless AI-generated code.
+## Follow an item through the application
 
-Orionjs was born with the vision of being a framework that is focused on looking for simplicity when developing and being friendly for the developer.
+A customer renames an item. A [controller](/v4/overview/essentials/controllers) accepts the input, a [schema](/v4/overview/essentials/schema/intro) defines the fields and a [service](/v4/overview/essentials/services) checks whether this user may make the change. A [repository](/v4/overview/essentials/repositories) writes the permitted fields to MongoDB.
 
-The framework is actively used at scale and maintained by [Justo](https://getjusto.com) in Chile.
+If the search index needs a refresh, schedule a [job](/v4/overview/controllers/jobs). If several services need the change, send a [Pulse event](/v4/overview/other-modules/pulse/introduction). An [Echoes request](/v4/overview/controllers/echoes) fits a caller that needs an immediate answer from another service.
 
-## Core Concepts
+## Choose an interface
 
-Orionjs is built around several key concepts that work together to create a clean, maintainable architecture:
+- [GraphQL](/v4/overview/controllers/resolvers) lets clients select response fields and subscribe to updates.
+- [HTTP](/v4/overview/controllers/routes) lets you control paths, response status and headers.
+- [tRPC](/v4/overview/controllers/trpc/intro) shares the router type with a TypeScript client.
 
-### Controllers
-Controllers are the starting point of all code executions. Orionjs supports multiple types of controllers:
-- **HTTP controllers**: Handle HTTP requests
-- **GraphQL controllers**: Handle GraphQL requests (queries, mutations, subscriptions, and model resolvers)
-- **Jobs controllers**: Execute scheduled or queued jobs
-- **Echoes controllers**: Facilitate communication between services
-
-### Repositories
-Repositories serve as the data access layer. They are responsible for fetching data from databases or other external sources, keeping your data access logic separate from business logic.
-
-### Services
-Services contain the business logic of your application. Controllers invoke functions in services, which implement the core functionality of your application.
-
-### Schemas
-Schemas define your data models. They enable code reusability by providing a way to validate data, create database models, generate GraphQL schemas, and define TypeScript interfaces.
-
-### Components
-Components are the building blocks of your application. An app can have many components, each containing its own controllers, repositories, services, and schemas.
+The same service method can sit behind all three. Test its rules once, then [test each public response](/v4/testing).

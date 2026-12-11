@@ -1,205 +1,40 @@
 ---
-title: 'Paginated Queries'
-description: 'Creating paginated table queries with tRPC'
+title: "Paginated tRPC queries"
+description: "Fetch a page, count matching records and expose the sort options separately."
 ---
 
-The `createTPaginatedQuery` function creates a sub-router with three separate procedures for paginated tables: `getItems`, `getCount`, and `getDescription`. Each procedure has its own typed input and output.
-
-## Basic Usage
+A table can fetch rows before it needs an exact count. `createTPaginatedQuery` gives it three procedures. The server receives `skip`, `limit` and a MongoDB sort object for the row query.
 
 ```typescript
-import {Procedures, TPaginatedQuery, createTPaginatedQuery} from '@orion-js/trpc'
-import {Inject} from '@orion-js/services'
-import {UsersRepo} from 'app/users/repos/UsersRepo'
+import {createTPaginatedQuery} from '@orion-js/trpc'
+import {items} from './items'
+import {ItemSchema} from './item'
 
-@Procedures()
-export class UserProcedures {
-  @Inject(() => UsersRepo)
-  private usersRepo: UsersRepo
-
-  @TPaginatedQuery()
-  listUsers = createTPaginatedQuery({
-    params: {
-      search: {type: String, optional: true},
-    },
-    allowedSorts: ['name', 'createdAt'],
-    defaultSortBy: 'createdAt',
-    defaultSortType: 'desc',
-    getItems: async ({skip, limit, sort}, {search}, viewer) => {
-      const query = search ? {name: {$regex: search, $options: 'i'}} : {}
-      return this.usersRepo.find(query).skip(skip).limit(limit).sort(sort).toArray()
-    },
-    getCount: async ({search}, viewer) => {
-      const query = search ? {name: {$regex: search, $options: 'i'}} : {}
-      return this.usersRepo.countDocuments(query)
-    },
-  })
-}
-```
-
-## Pagination Parameters
-
-The `getItems` function receives pagination parameters as its first argument, ready to use with MongoDB:
-
-```typescript
-interface PaginationParams {
-  skip: number                    // Calculated from page and limit
-  limit: number                   // Items per page
-  sort: {[key: string]: 1 | -1}   // Sort object for MongoDB
-}
-```
-
-Example:
-```typescript
-getItems: async ({skip, limit, sort}, params, viewer) => {
-  // Use directly with MongoDB
-  return collection.find(query).skip(skip).limit(limit).sort(sort).toArray()
-}
-```
-
-## Procedures
-
-Each `createTPaginatedQuery` returns three separate tRPC procedures, accessible as nested routes:
-
-### getItems
-
-Returns the paginated items. Input includes pagination fields and custom params.
-
-```typescript
-const result = await caller.listUsers.getItems({
-  page: 1,
-  limit: 10,
-  sortBy: 'name',
-  sortType: 'asc',
-  params: {search: 'john'},
-})
-// Returns: { items: User[] }
-```
-
-### getCount
-
-Returns the total count (for calculating total pages on the client). Input includes only custom params.
-
-```typescript
-const result = await caller.listUsers.getCount({
-  params: {search: 'john'},
-})
-// Returns: { totalCount: number }
-```
-
-### getDescription
-
-Returns the sorting configuration. Takes no input.
-
-```typescript
-const result = await caller.listUsers.getDescription()
-// Returns: { allowedSorts: string[], defaultSortBy?: string, defaultSortType?: 'asc' | 'desc' }
-```
-
-## Options
-
-| Option | Type | Description |
-|--------|------|-------------|
-| `params` | Schema | Custom input params schema (optional) |
-| `returns` | Schema | Output item schema for cleaning (optional) |
-| `getItems` | Function | `(paginationParams, params, viewer) => items[]` - Returns the paginated items |
-| `getCount` | Function | `(params, viewer) => number` - Returns the total count for the query |
-| `allowedSorts` | string[] | List of allowed sort fields (optional) |
-| `defaultSortBy` | string | Default sort field (optional) |
-| `defaultSortType` | 'asc' \| 'desc' | Default sort direction (optional) |
-| `defaultLimit` | number | Default page size (default: 20) |
-| `maxLimit` | number | Maximum allowed page size (default: 200) |
-
-## Pagination Fields
-
-The following fields are available in the `getItems` input:
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `page` | integer | 1 | Page number (min: 1) |
-| `limit` | integer | 20 | Items per page (min: 0, max: 200) |
-| `sortBy` | string | - | Sort field (only if `allowedSorts` is configured) |
-| `sortType` | 'asc' \| 'desc' | - | Sort direction |
-
-## Type Inference
-
-Item types are automatically inferred from the `getItems` return type - no manual type annotations needed:
-
-```typescript
-interface User {
-  id: string
-  name: string
-  email: string
-}
-
-@TPaginatedQuery()
-listUsers = createTPaginatedQuery({
-  getItems: async ({skip, limit, sort}) => {
-    // Return type User[] is inferred automatically
-    const users: User[] = await this.usersRepo.find({}).skip(skip).limit(limit).sort(sort).toArray()
-    return users
+export const browse = createTPaginatedQuery({
+  params: {name: {type: String, optional: true}},
+  returns: ItemSchema,
+  allowedSorts: ['name', 'createdAt'],
+  defaultSortBy: 'createdAt',
+  defaultSortType: 'desc',
+  defaultLimit: 20,
+  maxLimit: 50,
+  async getItems({skip, limit, sort}, {name}) {
+    if (!limit) throw new Error('Choose a positive page size')
+    const filter = name ? {name} : {}
+    return items.find(filter).sort(sort).skip(skip).limit(limit).toArray()
   },
-  getCount: async () => this.usersRepo.countDocuments({}),
-})
-```
-
-For proper type inference with `InferRouterOutputs`, use the custom `InferRouterOutputs` type from `@orion-js/trpc`:
-
-```typescript
-import {InferRouterOutputs} from '@orion-js/trpc'
-
-type RouterOutputs = InferRouterOutputs<typeof router>
-type ListUsersOutput = RouterOutputs['listUsers']
-// ListUsersOutput.getItems.items is correctly typed as User[]
-// ListUsersOutput.getCount.totalCount is number
-// ListUsersOutput.getDescription.allowedSorts is string[]
-```
-
-## Schema Cleaning
-
-If you provide a `returns` schema, items will be cleaned/filtered according to that schema:
-
-```typescript
-@TPaginatedQuery()
-listUsers = createTPaginatedQuery({
-  returns: {id: {type: 'ID'}, name: {type: String}},
-  getItems: async ({skip, limit, sort}) => {
-    return this.usersRepo.find({}).skip(skip).limit(limit).sort(sort).toArray()
+  async getCount({name}) {
+    return items.countDocuments(name ? {name} : {})
   },
-  getCount: async () => this.usersRepo.countDocuments({}),
 })
-// Only 'id' and 'name' fields will be returned, extra fields are stripped
 ```
 
-## Client Usage Example
+Use the [items collection](/v4/overview/essentials/mongodb/collections). Register `browse` in `t.router({browse})` or as a `@TPaginatedQuery()` field in a procedure class.
 
-```typescript
-// In your paginated table component
-const [page, setPage] = useState(1)
-const [sortBy, setSortBy] = useState<string>()
-const [sortType, setSortType] = useState<'asc' | 'desc'>()
+| Client method | Input | Result |
+| --- | --- | --- |
+| `browse.getItems.query` | `{page: 2, limit: 20, params: {}}` | `{items}` for rows 21 through 40 |
+| `browse.getCount.query` | `{params: {}}` | `{totalCount}` across all matching rows |
+| `browse.getDescription.query` | No arguments | Allowed sorts and default sort |
 
-// Fetch items
-const {data: itemsResult} = trpc.listUsers.getItems.useQuery({
-  page,
-  limit: 10,
-  sortBy,
-  sortType,
-  params: {},
-})
-
-// Fetch count for pagination
-const {data: countResult} = trpc.listUsers.getCount.useQuery({
-  params: {},
-})
-
-// Fetch description for sort options
-const {data: descriptionResult} = trpc.listUsers.getDescription.useQuery()
-
-// Access data directly - each procedure has its own specific return type
-const items = itemsResult?.items ?? []
-const totalCount = countResult?.totalCount ?? 0
-const allowedSorts = descriptionResult?.allowedSorts ?? []
-
-const totalPages = Math.ceil(totalCount / 10)
-```
+The built-in schema accepts a zero limit, which MongoDB treats as unbounded. This example requires a positive size. Keep user filters inside `params` and pagination fields beside it. Apply the same viewer restrictions to both reads. A count can disclose the existence of records even when the row query excludes them.

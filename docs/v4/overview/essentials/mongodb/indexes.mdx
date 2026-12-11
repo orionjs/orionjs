@@ -1,144 +1,30 @@
 ---
-title: 'Indexes'
-description: 'Working with MongoDB indexes in Orionjs'
+title: "Manage indexes"
+description: "Match an index to a query and review automatic changes on shared collections."
 ---
 
-Indexes are a crucial part of database performance optimization. Orionjs provides a clean, declarative way to define and manage MongoDB indexes.
-
-## Defining Indexes
-
-Indexes are defined as part of the collection configuration:
+The [catalog list](/v4/overview/essentials/mongodb/operations) sorts by creation date and uses `_id` as a tie breaker. Declare the keys in that order. A separate unique key can enforce a business rule.
 
 ```typescript
-import {Repository} from '@orion-js/services'
-import {createCollection, typedId} from '@orion-js/mongodb'
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
+import {createCollection} from '@orion-js/mongodb'
 
-const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: typedId('user')},
-  email: {type: String},
-  firstName: {type: String},
-  lastName: {type: String},
-  createdAt: {type: Date}
+const labels = createCollection({
+  name: 'labels',
+  indexes: [
+    {keys: {createdAt: -1, _id: -1}},
+    {keys: {sku: 1}, unique: true, partialFilterExpression: {sku: {$type: 'string'}}},
+  ],
 })
-
-type UserType = InferSchemaType<typeof UserSchema>
-
-@Repository()
-export class UserRepository {
-  users = createCollection({
-    name: 'users',
-    schema: UserSchema,
-    indexes: [
-      {
-        keys: {email: 1},
-        options: {unique: true}
-      },
-      {
-        keys: {createdAt: -1}
-      },
-      {
-        keys: {firstName: 1, lastName: 1}
-      }
-    ]
-  })
-  
-  // Repository methods...
-}
 ```
 
-## Index Types
+The unique constraint covers only documents whose SKU is a string. Check existing data for duplicates before building it. Put options beside `keys`. Older declarations may wrap them in `options`. Flat values take precedence.
 
-### Single Field Index
+## Review startup behavior
 
-```typescript
-{
-  keys: {fieldName: 1}  // 1 for ascending, -1 for descending
-}
-```
+By default, declaring a collection starts index setup. If MongoDB reports a conflicting definition, Orion can drop the conflicting index and try to create the declared one. Rebuilding a large index can affect other services using that collection.
 
-### Compound Index
+Set `DONT_CREATE_INDEXES_AUTOMATICALLY=1` before importing collection modules when a separate deployment step owns indexes. In that step, call `await labels.createIndexes()` and inspect warnings. Use the driver's `indexes()` to verify the result.
 
-```typescript
-{
-  keys: {
-    firstName: 1,
-    lastName: 1
-  }
-}
-```
+## Investigate a warning
 
-### Unique Index
-
-```typescript
-{
-  keys: {email: 1},
-  options: {unique: true}
-}
-```
-
-### TTL Index (Time-To-Live)
-
-```typescript
-{
-  keys: {createdAt: 1},
-  options: {
-    expireAfterSeconds: 86400  // Documents will be deleted after 24 hours
-  }
-}
-```
-
-### Text Index
-
-```typescript
-{
-  keys: {description: 'text', title: 'text'},
-  options: {
-    weights: {
-      title: 10,      // Title fields are more important
-      description: 5  // Description fields are less important
-    },
-    name: 'TextIndex' // Custom name for the index
-  }
-}
-```
-
-### Geospatial Index
-
-```typescript
-{
-  keys: {location: '2dsphere'}
-}
-```
-
-## Index Options
-
-The `options` object can include the following properties:
-
-```typescript
-{
-  unique: boolean,        // Whether the index should be unique
-  sparse: boolean,        // Only index documents that have the indexed field
-  expireAfterSeconds: number, // Time to live for indexed documents
-  name: string,           // Custom name for the index
-  background: boolean,    // Create the index in the background
-  partialFilterExpression: object, // Filter expression for partial indexes
-  collation: object,      // Language-specific collation rules
-  // ... other MongoDB index options
-}
-```
-
-## Partial Indexes
-
-Partial indexes only index documents that meet a specified filter expression:
-
-```typescript
-{
-  keys: {email: 1},
-  options: {
-    unique: true,
-    partialFilterExpression: {
-      status: 'active'  // Only index active users' emails
-    }
-  }
-}
+Orion compares database indexes with declarations from registered collections. Another service may depend on an index missing from this process. Check query plans and ownership before removing anything. `deleteUnusedIndexes` performs deletions, so keep it out of routine startup.

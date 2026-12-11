@@ -1,138 +1,38 @@
 ---
-title: 'Advanced Schema Usage'
-description: 'Advanced techniques for working with schemas in Orionjs'
+title: "Nested schemas and custom rules"
+description: "Compose a list of objects and validate relationships between fields."
 ---
 
-This guide covers advanced aspects of working with Orionjs schemas, including composition, inheritance, and complex validation.
-
-## Schema Composition
-
-You can compose schemas together to create more complex structures:
+A label order needs at least one line. Each line has a name and a positive quantity. Use a named schema for the element and declare the list with a single element type.
 
 ```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
+import {cleanAndValidate, schemaWithName, ValidationError} from '@orion-js/schema'
 
-// Base schemas
-export const AddressSchema = schemaWithName('AddressSchema', {
-  street: {type: String},
-  city: {type: String},
-  zipCode: {type: String}
+const Line = schemaWithName('LabelLine', {
+  name: {type: String, max: 80},
+  copies: {type: 'integer', min: 1},
 })
 
-export const NameSchema = schemaWithName('NameSchema', {
-  firstName: {type: String},
-  lastName: {type: String}
-})
-
-// Composed schema
-export const UserSchema = schemaWithName('UserSchema', {
-  _id: {type: String},
-  
-  // Embed the name schema
-  name: {type: NameSchema},
-  
-  // Embed the address schema
-  address: {type: AddressSchema, optional: true},
-  
-  email: {type: String}
-})
-
-export type UserType = InferSchemaType<typeof UserSchema>
-```
-
-## Arrays of Complex Types
-
-Working with arrays of objects:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-export const TagSchema = schemaWithName('TagSchema', {
-  name: {type: String},
-  color: {type: String, optional: true}
-})
-
-export const PostSchema = schemaWithName('PostSchema', {
-  _id: {type: String},
-  title: {type: String},
-  
-  // Array of primitive values
-  categories: {type: [String]},
-  
-  // Array of complex objects
-  tags: {type: [TagSchema], minLength: 1, maxLength: 10}
-})
-
-export type PostType = InferSchemaType<typeof PostSchema>
-```
-
-## Conditional Validation
-
-You can implement conditional validation based on other field values:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-export const PaymentSchema = schemaWithName('PaymentSchema', {
-  method: {
-    type: String,
-    allowedValues: ['credit_card', 'bank_transfer', 'paypal']
-  },
-  
-  // Credit card details, required only when method is 'credit_card'
-  cardNumber: {
+const Order = schemaWithName('LabelOrder', {
+  lines: {type: [Line], min: 1},
+  reference: {
     type: String,
     optional: true,
-    validate: (value, {doc}) => {
-      if (doc.method === 'credit_card' && !value) {
-        return 'required-for-credit-card'
-      }
-      if (value && !/^\d{16}$/.test(value)) {
-        return 'invalid-card-number'
-      }
-    }
+    validate: (value?: string) => {
+      if (value != null && !value.startsWith('PO-')) return 'invalidReference'
+    },
   },
-  
-  // PayPal email, required only when method is 'paypal'
-  paypalEmail: {
-    type: String,
-    optional: true,
-    validate: (value, {doc}) => {
-      if (doc.method === 'paypal' && !value) {
-        return 'required-for-paypal'
-      }
-    }
-  }
 })
 
-export type PaymentType = InferSchemaType<typeof PaymentSchema>
+const order = await cleanAndValidate(Order, {
+  lines: [{name: 'Notebook', copies: 2}],
+})
+const count = order.lines.reduce((sum, line) => sum + line.copies, 0)
+if (count > 100) throw new ValidationError({lines: 'tooManyLabels'})
 ```
 
-## Custom Types with Transformation
+## Pick the scope of the rule
 
-Creating a custom type with validation and transformation:
+A custom validator can receive an omitted field, so guard the optional reference before calling a string method. A negative quantity belongs to `lines.0.copies`. The combined order limit belongs to `lines`, so check it after every line has passed validation. A limit that depends on the caller's plan belongs in the [service](/v4/overview/essentials/services).
 
-```typescript
-import {schemaWithName, InferSchemaType, createType} from '@orion-js/schema'
-
-// Custom type for phone numbers
-const PhoneNumberType = createType({
-  name: 'phoneNumber',
-  validate(value) {
-    if (!/^\+?[0-9\s-()]+$/.test(value)) {
-      return 'invalid-phone-format'
-    }
-  },
-  clean(value) {
-    // Remove non-digit characters
-    return value.replace(/[^0-9+]/g, '')
-  }
-})
-
-export const ContactSchema = schemaWithName('ContactSchema', {
-  name: {type: String},
-  phone: {type: PhoneNumberType}
-})
-
-export type ContactType = InferSchemaType<typeof ContactSchema>
-```
+For a reusable field with its own transformation, define a `FieldType<T>` with a stable `name`, a `clean` function and a `validate` function. See [field types](/v4/overview/essentials/schema/types). When sharing field definitions across schemas, avoid mutating a shared nested field after registration.

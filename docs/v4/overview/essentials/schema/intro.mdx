@@ -1,196 +1,30 @@
 ---
-title: 'Introduction'
-description: 'Schemas define data structures with type safety and automatic integration'
+title: "Define a schema"
+description: "Describe an input once and derive the TypeScript type used by the service."
 ---
 
-The schema package in Orionjs provides a powerful type-safe way to define data structures in your application. Schemas serve two main purposes:
-
-1. **Define data structures**: Schemas describe the structure, types, and validation rules for your data models.
-2. **Automatic integration**: Schemas automatically integrate with GraphQL for API generation and MongoDB for document validation.
-
-## Structure and Naming
-
-- Use `schemaWithName()` function from `@orion-js/schema`
-- Follow naming conventions: `{EntityName}Schema` for the schema, `{EntityName}` for the type
-- Keep schemas focused on a single entity or concept
-- Put schemas in `app/{component}/schemas/{EntityName}/index.ts`
-- Prefer `createEnum` for enum types
-- Avoid big entities; split them into smaller ones and use composition
-- Use `typedId()` for MongoDB document IDs
-- Schema validation errors should be camelCase (e.g., `priceMustBePositive`)
-
-## Basic Usage
+Install `bun add @orion-js/schema@4`. A schema is an object whose keys are field names. Each field has a `type` and may have validation or cleaning rules. Use `schemaWithName` when GraphQL needs a stable type name.
 
 ```typescript
-import {schemaWithName, InferSchemaType, createEnum} from '@orion-js/schema'
-import {typedId} from '@orion-js/mongodb'
+import {cleanAndValidate, type InferSchemaType, schemaWithName} from '@orion-js/schema'
 
-// Create a type-safe enum for product status
-export const ProductStatusEnum = createEnum('ProductStatusEnum', [
-  'draft',
-  'active',
-  'discontinued'
-] as const)
-
-// Create a typed ID for products
-export const typedProductId = typedId('prd')
-export type ProductId = typeof typedProductId.__tsFieldType
-
-export const ProductSchema = schemaWithName('Product', {
-  _id: {type: typedProductId},
-  name: {type: String, label: 'Product Name', min: 3, max: 100},
-  description: {type: String, optional: true},
-  status: {type: ProductStatusEnum, defaultValue: 'draft'},
-  price: {
-    type: Number,
-    validate: (value) => {
-      if (value < 0) return 'priceMustBePositive'
-    }
-  },
-  createdAt: {type: Date, defaultValue: () => new Date()}
+export const DraftSchema = schemaWithName('ItemDraft', {
+  name: {type: String, max: 80, label: 'Item name'},
+  notes: {type: String, optional: true},
 })
 
-// Infer the TypeScript type from your schema
-export type Product = InferSchemaType<typeof ProductSchema>
+export type Draft = InferSchemaType<typeof DraftSchema>
 
-// The type will be inferred as:
-// type Product = {
-//   _id: `prd-${string}`;
-//   name: string;
-//   description?: string;
-//   status: "draft" | "active" | "discontinued";
-//   price: number;
-//   createdAt: Date;
-// }
-```
-
-## Nested Schemas
-
-Create nested schemas for complex data structures:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-// Create a nested schema for product variants
-export const ProductVariantSchema = schemaWithName('ProductVariant', {
-  name: {type: String, label: 'Variant Name', min: 2},
-  price: {type: Number, min: 0},
-  sku: {type: String, optional: true}
-})
-
-export type ProductVariant = InferSchemaType<typeof ProductVariantSchema>
-
-export const ProductSchema = schemaWithName('Product', {
-  _id: {type: typedProductId},
-  name: {type: String},
-  variants: {type: [ProductVariantSchema], optional: true},
-  tags: {type: [String], optional: true}
-})
-
-export type Product = InferSchemaType<typeof ProductSchema>
-```
-
-## Integration with GraphQL
-
-Schemas defined with `schemaWithName` are automatically converted to GraphQL types when used in your API:
-
-```typescript
-import {Query, Resolvers, createQuery} from '@orion-js/graphql'
-import {ProductSchema} from '../schemas/Product'
-
-@Resolvers()
-export class ProductResolvers {
-  @Query()
-  product = createQuery({
-    params: {
-      productId: {type: typedProductId}
-    },
-    returns: ProductSchema,
-    resolve: async (params) => {
-      return product
-    }
-  })
+export async function preview(draft: Draft) {
+  const item = await cleanAndValidate(DraftSchema, draft)
+  return {name: item.name}
 }
 ```
 
-When the above resolver is registered, Orionjs automatically:
-- Creates a GraphQL type for `ProductSchema`
-- Sets up the appropriate field types based on your schema definition
-- Handles type conversions between your application and GraphQL
+`await preview({name: '  Notebook '})` returns an object with `name` set to `"Notebook"`. A missing name fails validation. TypeScript checks your own code while the program runs these checks on real values.
 
-## Integration with MongoDB
+## Separate input and storage
 
-When using schemas with MongoDB collections, Orionjs automatically validates documents:
+A caller can supply a name. The database should assign the ID and the service should choose the creation time. Keep those fields out of the draft. See the [stored item](/v4/overview/essentials/schema/mongodb) for the full document.
 
-```typescript
-import {createCollection} from '@orion-js/mongodb'
-import {ProductSchema} from '../schemas/Product'
-
-const Products = createCollection({
-  name: 'store.products',
-  schema: ProductSchema
-})
-
-// Document will be automatically validated against ProductSchema
-await Products.insertOne({
-  name: 'Widget',
-  price: 29.99,
-  createdAt: new Date()
-})
-```
-
-## Common Schema Types
-
-```typescript
-export const TypeExamplesSchema = schemaWithName('TypeExamples', {
-  stringField: {type: String},          // Text values
-  numberField: {type: Number},          // Numeric values (integers or floats)
-  integerField: {type: 'integer'},      // Force whole numbers only
-  booleanField: {type: Boolean},        // true/false values
-  dateField: {type: Date},              // Date and time values
-  emailField: {type: 'email'},          // Email with automatic validation
-  dynamicField: {type: 'blackbox'},     // Any object without specific schema
-  stringArrayField: {type: [String]}    // Array of strings
-})
-```
-
-## Property Options
-
-Properties can be configured with the following options:
-
-```typescript
-{
-  // Core options
-  type: String,                           // Required type definition
-  label: 'Human-readable label',          // For UI and error messages
-  description: 'Field description',       // For documentation
-  optional: true,                         // Make field optional (default: false)
-  private: true,                          // Hide from GraphQL API
-
-  // Validation options
-  min: 0,                                 // Min value/length
-  max: 100,                               // Max value/length
-  allowedValues: ['small', 'medium'],     // Restrict to allowed values
-
-  // Default and transformation
-  defaultValue: 'draft',                  // Static default
-  defaultValue: () => new Date(),         // Dynamic default
-  clean: (value) => value.trim(),         // Transform before validation
-
-  // Custom validation
-  validate: (value) => {
-    if (someCondition) return 'errorCode' // camelCase error codes
-  }
-}
-```
-
-## Next Steps
-
-Explore more about schemas:
-
-- [Schema Types](./types) - Learn about all available data types for schema fields
-- [Property Options](./properties) - Learn about all available options for schema properties
-- [Schema Validation](./validation) - Understand how validation works and how to create custom validators
-- [Advanced Schema Usage](./advanced) - Discover nested schemas, arrays, and schema inheritance
-- [Schema Serialization](./serialization) - Learn how schemas are serialized for client-side validation
-- [GraphQL Integration](./graphql) - Understand how schemas integrate with GraphQL
+Use [field options](/v4/overview/essentials/schema/properties) to set bounds, [nested schemas](/v4/overview/essentials/schema/advanced) for objects and lists, and [validation](/v4/overview/essentials/schema/validation) to return field errors. `schemaWithName` attaches metadata to the supplied object, so create distinct objects when defining distinct named types.

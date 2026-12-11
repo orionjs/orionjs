@@ -1,64 +1,42 @@
-# Orionjs Crypto
+# @orion-js/crypto
 
-This project provides utility functions for symmetric and asymmetric encryption, decryption, signing, and hashing. It uses the crypto and bcryptjs libraries for cryptographic operations.
+Install `bun add @orion-js/crypto`. Choose the operation based on what the reader of the data must be able to do. For application configuration, use [orion-env](https://orionrs.dev/v4/overview/other-modules/env) and its key rotation command.
 
-## Symmetric Encryption
+## Check a user password
 
-The symmetric encryption module provides functions for generating passwords and for encrypting and decrypting text. This can be used for securely storing sensitive data like user passwords.
+```typescript
+import {hashWithSalt} from '@orion-js/crypto'
 
-```ts
-import {symmetric} from './src/utils/symmetric'
+export function register(password: string) {
+  return hashWithSalt.hash(password)
+}
 
-const password = symmetric.generatePassword()
-const encrypted = symmetric.encrypt('hello world', password)
-const decrypted = symmetric.decrypt(encrypted, password)
+export function matches(password: string, stored: string) {
+  return hashWithSalt.compare(password, stored)
+}
 ```
 
-## Asymmetric Encryption
+Store the encoded bcrypt result. Compare against it when authenticating. Each fresh hash uses a salt, so comparing two generated hashes is unreliable. These helpers run synchronously and default to ten rounds. Account for CPU time under load.
 
-The asymmetric encryption module provides functions for generating key pairs, and for encrypting and decrypting messages. This can be used for secure communication between two parties.
+## Verify a message
 
-```ts
-import {asymmetric} from './src/utils/asymmetric'
+```typescript
+import {sign} from '@orion-js/crypto'
 
-const {encryptKey, decryptKey} = asymmetric.generateKeys()
-const encrypted = asymmetric.encrypt(encryptKey, 'hello')
-const decrypted = asymmetric.decrypt(decryptKey, encrypted)
+export function verifyMessage(payload: string, signature: string, key: string) {
+  return sign.verify(payload, signature, key)
+}
 ```
 
-## Signing
+The sender uses `sign.sign(payload, key)` for an HMAC-SHA256 signature. Both parties must use exactly the same string. Reformatting JSON can change the signature. A valid signature alone cannot tell you whether the message is fresh.
 
-The signing module provides functions for signing a payload and for verifying a signed payload. This can be used to ensure the integrity and authenticity of data.
+## Read an existing format
 
-```ts
-import {sign} from './src/utils/sign'
+| API | Purpose |
+| --- | --- |
+| `hash.hash(text)` and `hash.compare(text, digest)` | Deterministic SHA-256 digest encoded as Base64 for content comparison |
+| `symmetric.encrypt(text, key)` and `symmetric.decrypt(ciphertext, key)` | Shared-key AES-256-CTR. `symmetric.generatePassword()` creates a key. CTR alone provides no integrity check. |
+| `asymmetric.generateKeys()` | Generates separate `encryptKey` and `decryptKey` values |
+| `asymmetric.encrypt(encryptKey, message)` and `asymmetric.decrypt(decryptKey, ciphertext)` | Public-key encryption and private-key decryption |
 
-const secret = 'my_secret'
-const payload = 'hello world'
-const checksum = sign.sign(payload, secret)
-const isValid = sign.verify(payload, checksum, secret)
-```
-
-## Hashing
-
-The hashing module provides functions for creating a hash from a text and for comparing a text with a hash. This can be used for storing sensitive data like passwords in a secure way.
-
-```ts
-import {hash} from './src/utils/hash'
-
-const text = 'hello world'
-const hashed = hash.hash(text)
-const isSame = hash.compare(text, hashed)
-```
-
-## Hashing with Salt
-
-The hashing with salt module provides functions for creating a hash from a password with a salt and for comparing a password with a hash. This can be used for storing user passwords in a secure way.
-
-```ts
-import {hashWithSalt} from './src/utils/hashWithSalt'
-
-const password = 'password'
-const hashed = hashWithSalt.hash(password)
-const isSame = hashWithSalt.compare(password, hashed)
-```
+Keep keys out of source files and logs. Test a round trip and the failure cases before changing the format of stored data.

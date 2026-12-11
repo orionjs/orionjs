@@ -1,163 +1,50 @@
 ---
-title: 'Schema Types'
-description: 'Available data types for Orionjs schemas'
+title: "Field types and enums"
+description: "Map strings, numbers, dates, IDs and nested values to TypeScript and GraphQL."
 ---
 
-Orionjs supports a variety of data types for schema definitions. This guide explains all available types and how to use them.
+Use constructors for common scalar types and string names for specialized rules. An array contains one element definition, such as `[String]` or `[LineSchema]`.
 
-## Basic Types
+| Definition | What to expect |
+| --- | --- |
+| `String` or `'string'` | Trimmed by default during cleaning |
+| `'email'` | Lowercased during cleaning and checked for email format |
+| `Number` or `'number'` | Numeric value, including fractions |
+| `'integer'` | Whole number. The GraphQL integration uses BigInt. |
+| `Boolean`, `Date` | Boolean or date value |
+| `'ID'` | Identifier. For a collection prefix use `typedId` from `@orion-js/mongodb`. |
+| `'blackbox'` | An object whose children have no field schema |
+| `'any'` | A value without a specific field type |
+| `AddressSchema` or `[AddressSchema]` | A nested object or list of objects |
 
-The most common types are directly mapped from JavaScript/TypeScript types:
+## Give a finite set a name
 
 ```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
+import {createEnum, type InferSchemaType, schemaWithName} from '@orion-js/schema'
 
-export const BasicTypesExample = schemaWithName('BasicTypesExample', {
-  stringField: {type: String},        // Text values
-  
-  numberField: {type: Number},        // Numeric values (integers or floats)
-  
-  booleanField: {type: Boolean},      // true/false values
-  
-  dateField: {type: Date}             // Date and time values
+const Finish = createEnum('Finish', ['matte', 'gloss'] as const)
+export const Cover = schemaWithName('Cover', {
+  finish: {type: Finish},
+  colors: {type: [String], optional: true},
 })
-
-export type BasicTypesExampleType = InferSchemaType<typeof BasicTypesExample>
+export type CoverInput = InferSchemaType<typeof Cover>
 ```
 
-## Special Types
+The literal tuple keeps each enum member in the inferred type. Use `allowedValues` on a string for a restriction that needs no separate GraphQL enum.
 
-Orionjs supports special types for common use cases:
+## Reuse a custom field
 
 ```typescript
-export const SpecialTypesExample = schemaWithName('SpecialTypesExample', {
-  idField: {type: 'ID'},        // String or number ID (typically for database IDs)
-  
-  emailField: {type: 'email'},  // Email with automatic format validation
-  
-  integerField: {type: 'integer'},   // Ensures whole numbers only
-  
-  blackboxField: {type: 'blackbox'}  // Any object without specific schema
-})
+import type {FieldType} from '@orion-js/schema'
+import {fieldTypes} from '@orion-js/schema'
 
-export type SpecialTypesExampleType = InferSchemaType<typeof SpecialTypesExample>
+const sku: FieldType<string> = {
+  ...fieldTypes.string,
+  name: 'sku',
+  clean: value => typeof value === 'string' ? value.trim().toUpperCase() : value,
+  validate: value => typeof value === 'string' && /^[A-Z]{2}-[0-9]+$/.test(value)
+    ? undefined : 'invalidSku',
+}
 ```
 
-## Array Types
-
-Define arrays using TypeScript array syntax or the type option:
-
-```typescript
-export const ArrayExample = schemaWithName('ArrayExample', {
-  stringArray: {type: [String]},      // Array of strings
-  
-  numberArray: {type: [Number]},    // Alternative syntax
-  
-  limitedArray: {
-    type: [String],
-    minLength: 1,            // Minimum array length
-    maxLength: 10            // Maximum array length
-  }
-})
-
-export type ArrayExampleType = InferSchemaType<typeof ArrayExample>
-```
-
-## Nested Schema Types
-
-You can use other schemas as types for nested structures:
-
-```typescript
-import {schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-export const AddressSchema = schemaWithName('AddressSchema', {
-  street: {type: String},
-  city: {type: String}
-})
-
-export type AddressType = InferSchemaType<typeof AddressSchema>
-
-export const UserSchema = schemaWithName('UserSchema', {
-  name: {type: String},
-  
-  // Nested schema
-  address: {type: AddressSchema},
-  
-  // Array of schemas
-  alternateAddresses: {type: [AddressSchema]}
-})
-
-export type UserType = InferSchemaType<typeof UserSchema>
-```
-
-## Enum Types
-
-For fields with a limited set of allowed values, use the `createEnum` function:
-
-```typescript
-import {createEnum, schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-// Create a type-safe enum
-export const StatusEnum = createEnum('StatusEnum', [
-  'pending',
-  'active',
-  'completed'
-] as const)
-
-// Create a numeric enum
-export const FibonacciEnum = createEnum('FibonacciEnum', [1, 2, 3, 5, 8, 13] as const)
-
-export const EnumExample = schemaWithName('EnumExample', {
-  status: {type: StatusEnum},
-  level: {type: FibonacciEnum}
-})
-
-export type EnumExampleType = InferSchemaType<typeof EnumExample>
-```
-
-Using `createEnum` provides type safety throughout your application:
-
-1. TypeScript knows exactly which values are allowed
-2. The schema validation ensures only valid enum values are accepted
-3. GraphQL will expose the enum as a proper GraphQL enum type
-
-## Custom Types
-
-You can create custom types by extending existing ones:
-
-```typescript
-import {createType, schemaWithName, InferSchemaType} from '@orion-js/schema'
-
-// Custom type for phone numbers
-const PhoneNumber = createType({
-  name: 'phoneNumber',
-  validate(value) {
-    const regex = /^\+?[1-9]\d{1,14}$/
-    if (!regex.test(value)) {
-      return 'invalid-phone-number'
-    }
-  },
-  clean(value) {
-    // Remove spaces and dashes
-    return value.replace(/[\s-]/g, '')
-  }
-})
-
-export const ContactSchema = schemaWithName('ContactSchema', {
-  phone: {type: PhoneNumber}
-})
-
-export type ContactType = InferSchemaType<typeof ContactSchema>
-```
-
-## Optional Types
-
-Make any field optional using the optional parameter:
-
-```typescript
-export const OptionalExample = schemaWithName('OptionalExample', {
-  optionalField: {type: String, optional: true}    // Explicit definition
-})
-
-export type OptionalExampleType = InferSchemaType<typeof OptionalExample>
-``` 
+Test a malformed value and a value that needs cleaning. If the field crosses GraphQL, check its generated type and [serialized representation](/v4/overview/essentials/schema/serialization).

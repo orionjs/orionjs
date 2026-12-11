@@ -1,127 +1,38 @@
 ---
-title: 'Vectors'
-description: 'Vector storage provider interface, Local and S3 implementations'
+title: "Store vectors in S3"
+description: "Create a vector store, index embeddings under a namespace and retrieve matching keys."
 ---
 
-# @orion-js/vectors
+Install `bun add @orion-js/vectors@4 @aws-sdk/client-s3vectors`. Version 4.6 exposes `S3VectorProvider`. Use a development AWS account and a region where S3 Vectors is available. Running the example can create cloud resources and incur charges.
 
-The **vectors** module adds vector‐store capabilities to Orionjs with a clean, provider-agnostic interface.
+## Match the embedding dimension
 
-> Since AWS S3 Vectors is still in preview, `LocalVectorProvider` is ideal for development & testing. The `S3VectorProvider` uses the new [`@aws-sdk/client-s3vectors`](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/s3vectors/) client.
+This example uses three numbers to illustrate the shape. Use the actual output dimension of your embedding model. Select an existing development vector bucket or choose a valid bucket name you control.
 
-## Installation
+```typescript
+import {S3VectorProvider} from '@orion-js/vectors'
 
-```bash
-pnpm add @orion-js/vectors
-```
-
-## Core Concepts
-
-### 1. VectorStorageProvider interface
-
-```ts
-interface VectorStorageProvider {
-  defineVectorStore(config: VectorStoreConfig): Promise<void>
-  storeExists(storeName: string): Promise<boolean>
-  indexExists(storeName: string, indexName: string): Promise<boolean>
-  insertVectors(store, index, vectors): Promise<void>
-  queryVectors(store, index, params): Promise<VectorQueryResult[]>
-  deleteVectors(store, index, keys): Promise<void>
-  getIndexInfo(store, index): Promise<VectorIndexConfig>
-  deleteIndex(store, index): Promise<void>
-  deleteStore(store): Promise<void>
-}
-```
-
-### 2. VectorStore & Index
-* **VectorStore** → an S3 Vector bucket (or a folder for local provider).
-* **VectorIndex** → a searchable index inside the store. You define the dimension & distance metric (cosine / euclidean).
-
-```ts
-const storeConfig = {
-  storeName: 'media-embeddings',
-  indexes: [
-    {
-      name: 'movies',
-      dimension: 1024,
-      distanceMetric: 'cosine',
-      nonFilterableMetadataKeys: ['source_text']
-    }
-  ]
-}
-await provider.defineVectorStore(storeConfig)
-```
-
-## Providers
-
-### LocalVectorProvider
-File-system implementation – perfect for unit tests & local dev.
-
-```ts
-import { LocalVectorProvider } from '@orion-js/vectors'
-
-const provider = new LocalVectorProvider({ basePath: './vector-data' })
-```
-
-* Stores JSON files on disk (`.store.json`, `.index.json`, `vectors.json`).
-* Supports cosine & euclidean distance.
-* Same API as cloud provider → easy migration.
-
-### S3VectorProvider *(preview)*
-
-```ts
-import { S3VectorProvider } from '@orion-js/vectors'
-
-const provider = new S3VectorProvider({
-  region: 'us-east-1',
-  // optional credentials if not using IAM role
+const provider = new S3VectorProvider({s3Options: {region: 'us-east-1'}})
+const store = provider.createVectorStore({
+  storeName: 'catalog-embeddings-dev',
+  index: {dimension: 3, distanceMetric: 'cosine'},
 })
-```
 
-It maps operations to the S3 Vectors API:
-
-| Interface Method | AWS API |
-| ---------------- | ------- |
-| defineVectorStore | `CreateVectorBucket`, `CreateVectorIndex` |
-| insertVectors | `PutVectors` |
-| queryVectors | `QueryVectors` |
-| deleteVectors | `DeleteVectors` |
-| getIndexInfo | `DescribeVectorIndex` |
-| deleteIndex | `DeleteVectorIndex` |
-| deleteStore | `DeleteVectorBucket` |
-
-## Example
-
-```ts
-await provider.insertVectors('media-embeddings', 'movies', [
-  {
-    key: 'Star Wars',
-    data: { float32: embedding },
-    metadata: { genre: 'scifi', source_text: originalText }
-  }
+await store.insertVectors('items', [
+  {key: 'a1', vector: [0.1, 0.8, 0.2], metadata: {category: 'paper'}},
 ])
-
-const results = await provider.queryVectors('media-embeddings', 'movies', {
-  queryVector: { float32: queryEmbedding },
-  topK: 3,
-  returnDistance: true,
-  filter: { genre: 'scifi' }
+const result = await store.queryVectors('items', {
+  queryVector: [0.1, 0.8, 0.2],
+  topK: 5,
+  returnMetadata: true,
 })
+console.log(result.vectors.map(match => match.key))
 ```
 
-## Testing
+The namespace `items` identifies the index. The provider starts bucket setup in the background and can create a missing index. Provision the bucket ahead of time if the first write must succeed immediately. If the first write fails, check bucket readiness, the configured region and the application's AWS permissions.
 
-`LocalVectorProvider` is fully covered by unit & integration tests (run with `pnpm --filter @orion-js/vectors test`). To run S3 tests, set AWS creds & region:
+## Interpret the results
 
-```bash
-export AWS_REGION=us-east-1
-export AWS_ACCESS_KEY_ID=...
-export AWS_SECRET_ACCESS_KEY=...
-```
+The wrapper returns keys and metadata. Load current item details from a repository and enforce the viewer's access there. Keep vectors finite and use a nonzero vector for cosine distance. The alternative metric is `euclidean`.
 
----
-
-### Coming Soon
-* Advanced filtering harnessing S3 Vectors metadata expressions.
-* Binary embedding support once S3 Vectors GA.
-* Additional providers (e.g., Pinecone, Weaviate). 
+Use `listVectorKeys` to compare indexed keys with your source records. `deleteVectors` removes selected keys. `deleteNamespace` removes the index. When changing models, populate a new namespace and compare results before switching traffic.

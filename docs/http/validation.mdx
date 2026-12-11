@@ -1,118 +1,66 @@
 ---
-title: 'Validation & JS Helpers'
-description: 'Validate request inputs with Orionrs Validator and JavaScript-compatible helpers'
+title: "Field validation"
+description: "Normalize input, collect multiple field errors and preserve the paths expected by forms."
 ---
 
-In Rust, Serde types already enforce the structural shape of your inputs. `orionrs::Validator` validates domain constraints—required fields, string lengths, ranges, enums, emails, nested objects, and lists—and produces the exact `ValidationError` format expected by clients (`validationErrors` with dotted keys, ordered errors, and field labels).
+Suppose a form submits a draft with a blank title and two tags. A client needs to know which tag failed so it can mark one row. Use Serde to decode the shape, normalize the values, then use `Validator` to record the errors in one pass.
 
-## Basic usage
+## Validate a list and a nested object
 
 ```rust
 use orionrs::prelude::*;
-use orionrs::validation::codes;
 
-struct Location {
-    lat: Option<f64>,
-    lng: Option<f64>,
+struct Dimensions {
+    width: Option<f64>,
 }
 
-fn validate_store(
-    name: Option<&String>,
-    email: Option<&String>,
-    location: Option<&Location>,
-    tags: &[Option<String>],
-) -> Result<()> {
-    let mut validator = Validator::new();
-
-    validator.string("name", name).required().min_len(2).max_len(60);
-    validator.email("email", email).required();
-    validator.required("location", location);
-    validator.nest("location", location, |v, loc| {
-        v.number("lat", loc.lat).required().min(-90).max(90);
-        v.number("lng", loc.lng).required().min(-180).max(180);
+fn check_item(name: Option<&str>, size: Option<&Dimensions>, tags: &[String]) -> Result<()> {
+    let mut check = Validator::new();
+    check.string("name", name.map(orionrs::js::trim)).required().max_len(80);
+    check.label("name", "Item name");
+    check.nest("size", size, |v, value| {
+        v.number("width", value.width).required().min(1);
     });
-    validator.list("tags", Some(tags), |v, tag| {
-        v.string("", tag.as_ref()).required().one_of(["food", "grocery", "pharmacy"]);
+    check.list("tags", Some(tags), |v, tag| {
+        v.string("", Some(tag)).one_of(["paper", "ink"]);
     });
-
-    if !validator.has_error("email") && email_exists(email) {
-        validator.push("email", codes::NOT_UNIQUE);
-    }
-
-    validator.label("name", "Store name");
-    validator.finish()
+    check.finish()
 }
 ```
 
-When validation fails, `validator.finish()` returns `Err(Error::Validation { ... })`, which responds with HTTP `400`:
+With `name = None`, `size = None` and tags `["paper", "metal"]`, the handler returns HTTP 400.
 
 ```json
 {
   "error": "validationError",
   "message": "Validation Error",
-  "validationErrors": {
-    "name": "required",
-    "location.lng": "required",
-    "tags.1": "notAnAllowedValue"
-  },
-  "labels": {
-    "name": "Store name"
-  }
+  "validationErrors": {"name": "required", "tags.1": "notAnAllowedValue"},
+  "labels": {"name": "Item name"}
 }
 ```
 
-## Built-in rules
+The empty key inside `list` points to the element itself. Use a key such as `"type"` to get `tags.1.type`. Inside `nest`, `width` becomes `size.width`. A missing parent skips its children. Call `check.required("size", size)` first if the parent is mandatory.
 
-Every field is **optional** unless `.required()` is chained. Each key keeps only its **first** recorded error.
+## Choose the rule
 
-Rule builders evaluate automatically when **dropped** (at the end of the statement) in `@orion-js/schema` precedence order, regardless of the order you chain methods:
+Each field is optional until you call `required()`. The validator keeps the first error for each key. Builders run when dropped, usually at the end of the statement.
 
-| Builder | Methods | Evaluation order & error codes |
-| --- | --- | --- |
-| `validator.string(key, opt)` | `.required()`, `.min_len(n)`, `.max_len(n)`, `.one_of(iter)` | `None` + required → `required`; UTF-16 length `< min` → `stringTooShort`; UTF-16 length `> max` → `stringTooLong`; not in allowed list → `notAnAllowedValue`; `""` + required → `required` |
-| `validator.email(key, opt)` | `.required()` | `None` or `""` + required → `required`; invalid email format → `notAnEmail` |
-| `validator.number(key, opt)` | `.required()`, `.min(n)`, `.max(n)` | `None` + required → `required`; non-finite (`NaN`/`inf`) → `notANumber`; `< min` → `numberTooSmall`; `> max` → `numberTooBig` |
-| `validator.integer(key, opt)` | `.required()`, `.min(n)`, `.max(n)` | `None` + required → `required`; non-finite or fractional → `notAnInteger`; `< min` → `numberTooSmall`; `> max` → `numberTooBig` |
-| `validator.object(key, opt)` | `.required()` | `None` or `Some(Value::Null)` + required → `required`; non-object JSON value → `notAnObject` |
-| `validator.required(key, opt)` | Returns `bool` (`opt.is_some()`) | `None` → `required` |
+| Builder | Checks and codes in evaluation order for a present value |
+| --- | --- |
+| `string` | `min_len` → `stringTooShort`, `max_len` → `stringTooLong`, `one_of` → `notAnAllowedValue`, then an empty required string → `required` |
+| `email` | Empty required value → `required`, invalid address → `notAnEmail` |
+| `number` | Non-finite → `notANumber`, then `min` and `max` → `numberTooSmall` or `numberTooBig` |
+| `integer` | Fractional or non-finite → `notAnInteger`, then the same bounds as `number` |
+| `object` | Missing or null when required → `required`, other non-objects → `notAnObject` |
 
-<Note>
-  `min_len` and `max_len` count **UTF-16 code units** (`encode_utf16().count()`), matching JavaScript's `String.prototype.length`. Notice also that `""` on a `.required().min_len(2)` field yields `stringTooShort`, matching `@orion-js/schema`.
-</Note>
+Two details matter for JavaScript clients. String lengths count UTF-16 code units, so a single emoji can occupy two units. And `required().min_len(2)` on `""` reports `stringTooShort`. Changing the order of the chained calls keeps that precedence.
 
-`number` and `integer` accept any type implementing `orionrs::validation::JsNumber` (`f64`, `f32`, `i8`–`i64`, `u8`–`u64`, `isize`, `usize`, references to them, and `orionrs_graphql::BigInt`).
+## Add a business rule
 
-## Nested objects and lists
+Use `check.has_error("name")` before running an expensive lookup. If the name is taken, call `check.push("name", orionrs::validation::codes::NOT_UNIQUE)`. A unique database index still needs to handle concurrent writes. Inspect `errors()` or `is_valid()` before `finish()` consumes the validator.
 
-- **`validator.nest(key, value, |v, item| { ... })`** validates fields under `{key}.*` (e.g. `address.street`). Skips automatically if `value` is `None` or `key` already has an error.
-- **`validator.list(key, items, |v, item| { ... })`** validates elements under `{key}.{index}` (e.g. `items.0.name`). Passing `""` as the key inside the closure targets the element itself (`tags.1`). Skips if `items` is `None` or `key` already has an error.
+Validation leaves your input unchanged. Save the cleaned value, as in the [quickstart](/overview/quickstart). For [GraphQL inputs](/graphql/inputs-and-pagination), apply `trim` with `process_with`.
 
-`validator.label(key, label)` respects the current nesting prefix, so calling `v.label("street", "Street")` inside `nest("address", ...)` registers the label for `"address.street"`.
+## Match a JavaScript client
 
-## Custom rules & error codes
-
-- `validator.push(key, code)` records any custom string code or `ValidationCode`.
-- `validator.has_error(key)` checks whether `key` (under the current prefix) already failed, useful for skipping expensive uniqueness queries.
-- `validator.is_valid()` and `validator.errors()` inspect state before calling `finish()`.
-- `validator.push(key, ValidationCode::error("Invalid coupon"))` matches a JS validator returning `new Error(...)`.
-
-Standard error code constants live in `orionrs::validation::codes`:
-
-`REQUIRED`, `NOT_IN_SCHEMA`, `UNKNOWN_FIELD_TYPE`, `NOT_AN_ARRAY`, `NOT_AN_OBJECT`, `NOT_A_STRING`, `NOT_A_DATE`, `NOT_AN_INTEGER`, `NOT_A_NUMBER`, `NOT_AN_ID`, `STRING_TOO_SHORT`, `STRING_TOO_LONG`, `NUMBER_TOO_SMALL`, `NUMBER_TOO_BIG`, `NOT_A_BOOLEAN`, `NOT_AN_EMAIL`, `NOT_UNIQUE`, `NOT_AN_ALLOWED_VALUE`.
-
-## Cleaning inputs before validation
-
-`Validator` never mutates values. Trim strings, lowercase emails, and apply defaults in your handler or domain function before validating. In GraphQL input types, use `#[graphql(process_with = "orionrs_graphql::trim")]` (see [Inputs, Patch & Pagination](/graphql/inputs-and-pagination)).
-
-Put document invariants (for example, requiring a non-empty list) inside your domain create/update functions so HTTP routes, GraphQL mutations, and Echoes handlers all share the same validation logic.
-
-## JavaScript compatibility helpers (`orionrs::js`)
-
-`orionrs::js` provides exact Rust implementations of JavaScript primitives used across Orion protocols:
-
-| Function | Equivalent in JS | Notes |
-| --- | --- | --- |
-| `orionrs::js::trim(s)` | `s.trim()` | Trims full ECMAScript whitespace (including `\u{00A0}`, `\u{2028}`, `\u{2029}`, `\u{FEFF}`). |
-| `orionrs::js::number_to_string(f)` | `Number.prototype.toString()` | Uses `ryu-js`; maps `-0.0` to `"0"`, formats `NaN`, `Infinity`, `-Infinity`, `1e+21`, `1e-7` like V8. |
-| `orionrs::js::string_to_number(s)` | `Number(s)` | Trims first; handles `""` → `0.0`, `0x`/`0o`/`0b`, `Infinity`, scientific notation; returns `NaN` otherwise. |
-| `orionrs::js::hash_object(&value)` | `@orion-js/helpers` `hashObject` | Deterministic SHA-256 hex digest with lexicographically sorted object keys; used by paginated IDs and PubSub channel names. |
+`orionrs::js::trim` follows JavaScript whitespace rules. `string_to_number` treats a blank string as zero, so check for missing input before conversion. `number_to_string` formats numbers as JavaScript does. `hash_object` sorts object keys before hashing, which matters when two services compute the same pagination ID or subscription channel.
