@@ -8,6 +8,7 @@ mod reconciler;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use orionrs_mongo::bson::Bson;
 use orionrs_mongo::mongodb::Database;
 use rand::seq::SliceRandom;
 use tokio::sync::watch;
@@ -53,9 +54,12 @@ pub struct Jobs {
     config: JobsConfig,
     definitions: HashMap<String, JobDefinition>,
     on_max_tries_reached: Option<MaxTriesHandler>,
+    around: Option<AroundHandler>,
 }
 
 pub(crate) type MaxTriesHandler = Arc<dyn Fn(JobToRun) -> BoxFuture<orionrs_core::Result<()>> + Send + Sync>;
+pub(crate) type AroundHandler =
+    Arc<dyn Fn(&str, BoxFuture<orionrs_core::Result<Bson>>) -> BoxFuture<orionrs_core::Result<Bson>> + Send + Sync>;
 
 impl std::fmt::Debug for Jobs {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,6 +78,7 @@ impl Jobs {
             config: JobsConfig::default(),
             definitions: HashMap::new(),
             on_max_tries_reached: None,
+            around: None,
         }
     }
 
@@ -110,6 +115,23 @@ impl Jobs {
         self
     }
 
+    /// Runs around every execution of every job (recurrent and event), in the same tokio task
+    /// that polls the handler. `wrap(name, execution)` must poll and return `execution`.
+    /// Calling `around` more than once composes wrappers so the latest added runs outermost.
+    pub fn around<F>(mut self, wrap: F) -> Self
+    where
+        F: Fn(&str, BoxFuture<orionrs_core::Result<Bson>>) -> BoxFuture<orionrs_core::Result<Bson>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.around = Some(match self.around {
+            Some(inner) => Arc::new(move |name, run| wrap(name, inner(name, run))),
+            None => Arc::new(wrap),
+        });
+        self
+    }
+
     pub fn scheduler(&self) -> Scheduler {
         Scheduler::from_repo(self.repo.clone(), self.config.n_partitions)
     }
@@ -127,6 +149,7 @@ impl Jobs {
             config: self.config,
             jobs: self.definitions,
             on_max_tries_reached: self.on_max_tries_reached,
+            around: self.around,
             capacity: watch::channel(0).0,
             stop: watch::channel(false).0,
         });
@@ -188,6 +211,7 @@ pub(crate) struct Shared {
     pub config: JobsConfig,
     pub jobs: HashMap<String, JobDefinition>,
     pub on_max_tries_reached: Option<MaxTriesHandler>,
+    pub around: Option<AroundHandler>,
     state: Mutex<State>,
     /// Bumped whenever an execution releases its capacity.
     capacity: watch::Sender<u64>,

@@ -21,7 +21,7 @@ mod worker;
 
 pub use config::{DEFAULT_MAX_TRIES_REACHED_RETENTION, JobsConfig};
 pub use context::JobContext;
-pub use definition::{EventJob, Job, JobDefinition, OnError, RecurrentJob};
+pub use definition::{BoxFuture, EventJob, Job, JobDefinition, OnError, RecurrentJob};
 pub use migrations::Migrations;
 pub use record::{JobToRun, JobType};
 pub use repo::{HISTORY_COLLECTION, RECORDS_COLLECTION};

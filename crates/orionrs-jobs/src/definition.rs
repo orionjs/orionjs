@@ -16,7 +16,8 @@ use serde::de::DeserializeOwned;
 use crate::context::JobContext;
 use crate::record::JobType;
 
-pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+/// A boxed `Send` future returned by job executions and [`Jobs::around`](crate::Jobs::around) hooks.
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Handler = Arc<dyn Fn(Bson, JobContext) -> BoxFuture<Result<Bson>> + Send + Sync>;
 type ErrorHandler = Arc<dyn Fn(&Error, &JobContext) -> OnError + Send + Sync>;
 
