@@ -101,8 +101,11 @@ async fn serve() -> (SocketAddr, Arc<Server>) {
     let router = echoes
         .route(
             "/flaky",
-            post(move || async move {
+            post(move |axum::Json(request): axum::Json<Value>| async move {
                 if flaky.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if request["body"]["method"] == "truncated" {
+                        return "{".into_response();
+                    }
                     return (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response();
                 }
                 axum::Json(json!({"result": "\"ok\""})).into_response()
@@ -353,6 +356,12 @@ async fn retries_failed_calls() {
     assert_eq!(answer, "ok");
     assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
     assert!(started.elapsed() >= Duration::from_millis(200));
+
+    // A truncated JSON envelope is retried even when the transport returned 200.
+    server.attempts.store(0, Ordering::SeqCst);
+    let answer: String = requester(address, "test-secret").await.retries(1).call("flaky", "truncated", json!({})).await.unwrap();
+    assert_eq!(answer, "ok");
+    assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
 
     // Connection errors are retried too.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

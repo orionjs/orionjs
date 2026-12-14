@@ -10,6 +10,7 @@ use futures_util::future::BoxFuture;
 use orionrs_core::Error;
 use orionrs_pulse::bson::{self, Bson, DateTime, Document};
 use orionrs_pulse::{HandlerError, ReceivedEvent, SubscribeOptions};
+use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -214,9 +215,35 @@ pub(crate) fn decode_params<P: DeserializeOwned>(name: &str, value: Option<&Bson
         .map_err(|error| Error::internal(format!("Invalid params for echo {name}: {error}")))
 }
 
-fn event_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> {
+pub(crate) fn json_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> {
+    if crate::protobuf::is_protobuf_event(event) {
+        return Err(Error::internal(format!("Event for topic {} is encoded as protobuf, expected BSON", event.topic)));
+    }
+    bson_params(event)
+}
+
+fn bson_params<P: DeserializeOwned>(event: &ReceivedEvent) -> Result<P, Error> {
     let params = event.data.as_document().and_then(|data| data.get("params"));
     decode_params(&event.topic, params)
+}
+
+pub(crate) fn protobuf_params<P: Message + Default>(event: &ReceivedEvent) -> Result<P, Error> {
+    if !crate::protobuf::is_protobuf_event(event) {
+        return Err(Error::internal(format!("Expected protobuf content-type for topic {}", event.topic)));
+    }
+    binary_params(event)
+}
+
+fn binary_params<P: Message + Default>(event: &ReceivedEvent) -> Result<P, Error> {
+    let Some(bytes) = event.data.as_document().and_then(|data| data.get_binary_generic("params").ok()) else {
+        return Err(Error::internal(format!("Expected binary protobuf params for topic {}", event.topic)));
+    };
+    P::decode(bytes.as_slice())
+        .map_err(|error| Error::internal(format!("Invalid protobuf params for echo {}: {error}", event.topic)))
+}
+
+pub(crate) fn dual_params<P: DeserializeOwned + Message + Default>(event: &ReceivedEvent) -> Result<P, Error> {
+    if crate::protobuf::is_protobuf_event(event) { binary_params(event) } else { bson_params(event) }
 }
 
 /// The JS error an echoes `Error` corresponds to, as Pulse records it.
@@ -234,9 +261,18 @@ pub(crate) fn handler_error(error: &Error) -> HandlerError {
 pub(crate) type HandlerResult = Result<(), HandlerError>;
 pub(crate) type SingleFn = Arc<dyn Fn(ReceivedEvent) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
 pub(crate) type BatchFn = Arc<dyn Fn(Vec<ReceivedEvent>) -> BoxFuture<'static, HandlerResult> + Send + Sync>;
-/// A request echo: its params in, the JSON body of its answer (`{"result":"…"}`) out.
-pub(crate) type RequestFn =
+/// A JSON request echo: its params in, the JSON body of its answer (`{"result":"…"}`) out.
+pub(crate) type JsonRequestFn =
     Arc<dyn Fn(Option<Bson>) -> BoxFuture<'static, Result<String, Error>> + Send + Sync>;
+/// A Protobuf request echo: raw prost-encoded params in, raw prost-encoded response out.
+pub(crate) type ProtobufRequestFn =
+    Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, Result<Vec<u8>, Error>> + Send + Sync>;
+
+/// A registered request echo, supporting JSON, binary Protobuf, or both simultaneously.
+pub(crate) struct RequestEcho {
+    pub json: Option<JsonRequestFn>,
+    pub protobuf: Option<ProtobufRequestFn>,
+}
 
 pub(crate) enum EventHandler {
     Single(SingleFn),
@@ -248,9 +284,9 @@ pub(crate) struct EventEcho {
     pub handler: EventHandler,
 }
 
-pub(crate) fn single_event<P, F, Fut>(handler: F) -> SingleFn
+pub(crate) fn single_event<P, F, Fut>(handler: F, decode: fn(&ReceivedEvent) -> Result<P, Error>) -> SingleFn
 where
-    P: DeserializeOwned + Send + 'static,
+    P: Send + 'static,
     F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), Error>> + Send + 'static,
 {
@@ -258,16 +294,16 @@ where
     Arc::new(move |event: ReceivedEvent| {
         let handler = handler.clone();
         async move {
-            let params = event_params::<P>(&event).map_err(|error| handler_error(&error))?;
+            let params = decode(&event).map_err(|error| handler_error(&error))?;
             handler(params, EventContext::from_event(&event)).await.map_err(|error| handler_error(&error))
         }
         .boxed()
     })
 }
 
-pub(crate) fn batch_event<P, F, Fut>(handler: F) -> BatchFn
+pub(crate) fn batch_event<P, F, Fut>(handler: F, decode: fn(&ReceivedEvent) -> Result<P, Error>) -> BatchFn
 where
-    P: DeserializeOwned + Send + 'static,
+    P: Send + 'static,
     F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), Error>> + Send + 'static,
 {
@@ -279,7 +315,7 @@ where
                 .iter()
                 .map(|event| {
                     Ok(BatchItem {
-                        params: event_params::<P>(event)?,
+                        params: decode(event)?,
                         context: EventContext::from_event(event),
                     })
                 })
@@ -291,14 +327,13 @@ where
     })
 }
 
-pub(crate) fn request<P, F, Fut>(handler: F) -> RequestFn
+pub(crate) fn json_request<P, F, Fut>(handler: Arc<F>) -> JsonRequestFn
 where
     P: EchoRequest + DeserializeOwned + Send + 'static,
     P::Response: Serialize,
     F: Fn(P) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
 {
-    let handler = Arc::new(handler);
     Arc::new(move |params: Option<Bson>| {
         let (handler, method) = (handler.clone(), P::METHOD);
         async move {
@@ -307,6 +342,25 @@ where
             crate::js::result_body(&result).map_err(|error| {
                 Error::internal(format!("Unable to serialize the result of {method}: {error}"))
             })
+        }
+        .boxed()
+    })
+}
+
+pub(crate) fn proto_request<P, F, Fut>(handler: Arc<F>) -> ProtobufRequestFn
+where
+    P: EchoRequest + Message + Default + Send + 'static,
+    P::Response: Message,
+    F: Fn(P) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
+{
+    Arc::new(move |bytes: Vec<u8>| {
+        let (handler, method) = (handler.clone(), P::METHOD);
+        async move {
+            let params = P::decode(bytes.as_slice())
+                .map_err(|error| Error::internal(format!("Invalid protobuf params for echo {method}: {error}")))?;
+            let result = handler(params).await?;
+            Ok(result.encode_to_vec())
         }
         .boxed()
     })

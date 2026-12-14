@@ -15,6 +15,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use orionrs_core::{Error, ResultExt, ValidationCode};
 use orionrs_pulse::bson::{self, Bson, DateTime};
+use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 use crate::dns::CachedResolver;
 use crate::echo::EchoRequest;
 use crate::js;
+use crate::protobuf::{self, ProtoError, ProtoPayload, ProtoRequest, ProtoResponse};
 
 /// The JS client follows up to 5 redirects and waits 200 ms between retries.
 const MAX_REDIRECTS: usize = 5;
@@ -130,13 +132,17 @@ impl std::fmt::Debug for Requester {
     }
 }
 
-enum Hop {
+type Decoder<T> = fn(u16, Option<&str>, &[u8]) -> Result<T, Failure>;
+
+enum Hop<T> {
     Redirect(String),
-    Answer(u16, Value),
+    Answer(T),
 }
 
 /// Why a call failed: it got no answer, or the service answered an error.
 enum Failure {
+    /// Retryable failure while fetching or parsing the outer envelope.
+    Retryable(String),
     Network(String),
     Remote(Error),
 }
@@ -223,6 +229,19 @@ impl Requester {
         self.request(service, params).await
     }
 
+    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on [`EchoRequest::SERVICE`], using
+    /// binary Protobuf (`application/x-protobuf`), with the request's retries and timeout.
+    pub async fn send_protobuf<P>(&self, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Message,
+        P::Response: Message + Default,
+    {
+        let Some(service) = P::SERVICE else {
+            return Err(Error::internal(format!("Echo request {} has no service (EchoRequest::SERVICE)", P::METHOD)));
+        };
+        self.request_protobuf(service, params).await
+    }
+
     /// Calls the method of `P` ([`EchoRequest::METHOD`]) on `service`, a name from
     /// [`crate::Echoes::service`] or a URL, and decodes its answer as `P::Response`. The
     /// request's retries and timeout apply unless this requester set its own.
@@ -231,12 +250,39 @@ impl Requester {
         P: EchoRequest + Serialize,
         P::Response: DeserializeOwned,
     {
-        let requester = Self {
-            shared: self.shared.clone(),
-            retries: self.retries.or(P::RETRIES),
-            timeout: self.timeout.or(P::TIMEOUT),
-        };
+        let requester = self.with_defaults(P::RETRIES, P::TIMEOUT);
         requester.call(service, P::METHOD, params).await
+    }
+
+    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on `service` using binary Protobuf
+    /// (`application/x-protobuf`) and decodes its answer as `P::Response`.
+    pub async fn request_protobuf<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Message,
+        P::Response: Message + Default,
+    {
+        let requester = self.with_defaults(P::RETRIES, P::TIMEOUT);
+        let envelope = ProtoRequest {
+            method: P::METHOD.to_string(),
+            service: service.to_string(),
+            params: params.encode_to_vec(),
+            date_ms: DateTime::now().timestamp_millis(),
+            signature: self.signature()?,
+        };
+        let bytes = requester
+            .post(service, protobuf::CONTENT_TYPE, Bytes::from(envelope.encode_to_vec()), protobuf_answer)
+            .await
+            .map_err(|failure| map_failure(service, P::METHOD, failure))?;
+        P::Response::decode(bytes.as_slice())
+            .map_err(|error| Error::internal(format!("Invalid protobuf answer of {service}/{}: {error}", P::METHOD)))
+    }
+
+    fn with_defaults(&self, retries: Option<u32>, timeout: Option<Duration>) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            retries: self.retries.or(retries),
+            timeout: self.timeout.or(timeout),
+        }
     }
 
     /// Calls `method` on `service` without an [`EchoRequest`] type: `request({service, method,
@@ -261,40 +307,27 @@ impl Requester {
             },
             "signature": self.signature()?,
         });
-        self.answer(service, &body).await.map_err(|failure| match failure {
-            Failure::Network(message) => Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}")),
-            Failure::Remote(Error::Internal(message)) => Error::Internal(format!("Echoes request error calling {service}/{method}: {message}")),
-            Failure::Remote(error) => error,
-        })
+        self.post(service, "application/json", Bytes::from(body.to_string()), json_answer)
+            .await
+            .map_err(|failure| map_failure(service, method, failure))
     }
 
-    /// The result, or why there is none. `call` adds the JS prefixes.
-    async fn answer(&self, service: &str, body: &Value) -> Result<Bson, Failure> {
+    // Decode the outer envelope on every attempt. Errors returned by the service and
+    // failures decoding the application payload never cause another request.
+    async fn post<T>(
+        &self,
+        service: &str,
+        content_type: &'static str,
+        body: Bytes,
+        decode: Decoder<T>,
+    ) -> Result<T, Failure> {
         let url = self.shared.settings.read().unwrap_or_else(PoisonError::into_inner).url(service);
         let url = url.map_err(|error| Failure::Network(error.message()))?;
         let http = self.http().map_err(|error| Failure::Network(error.message()))?;
-        let (status, data) = self.post(&http, &url, body).await.map_err(Failure::Network)?;
-        if status != 200 {
-            return Err(Failure::Network(format!("Wrong status code {status}")));
-        }
-        if is_truthy(data.get("error")) {
-            return Err(Failure::Remote(remote_error(&data)));
-        }
-        let parsed = match data.get("result") {
-            None => Ok(Bson::Undefined),
-            Some(Value::String(serialized)) => js::parse(serialized).map_err(drop),
-            Some(value @ (Value::Null | Value::Bool(_) | Value::Number(_))) => js::parse(&value.to_string()).map_err(drop),
-            Some(_) => Err(()),
-        };
-        parsed.map_err(|()| Failure::Network("Error deserializing echo message".to_string()))
-    }
-
-    async fn post(&self, http: &HttpClient, url: &str, body: &Value) -> Result<(u16, Value), String> {
-        let body = Bytes::from(body.to_string());
         let mut retries = self.retries.unwrap_or(0);
         loop {
-            match self.post_once(http, url, &body).await {
-                Err(_) if retries > 0 => {
+            match self.post_once(&http, &url, content_type, &body, decode).await {
+                Err(Failure::Retryable(_)) if retries > 0 => {
                     retries -= 1;
                     tokio::time::sleep(RETRY_DELAY).await;
                 }
@@ -304,46 +337,119 @@ impl Requester {
     }
 
     /// One attempt, following redirects with the same body like the JS client.
-    async fn post_once(&self, http: &HttpClient, url: &str, body: &Bytes) -> Result<(u16, Value), String> {
-        let mut target: Uri = url.parse().map_err(|_| format!("Invalid URL: {url}"))?;
+    async fn post_once<T>(
+        &self,
+        http: &HttpClient,
+        url: &str,
+        content_type: &'static str,
+        body: &Bytes,
+        decode: Decoder<T>,
+    ) -> Result<T, Failure> {
+        let mut target: Uri = url.parse().map_err(|_| Failure::Retryable(format!("Invalid URL: {url}")))?;
         for _ in 0..=MAX_REDIRECTS {
-            match self.exchange(http, &target, body.clone()).await? {
-                Hop::Answer(status, data) => return Ok((status, data)),
-                Hop::Redirect(location) => target = redirect_uri(&target, &location)?,
+            match self.exchange(http, &target, content_type, body.clone(), decode).await? {
+                Hop::Answer(answer) => return Ok(answer),
+                Hop::Redirect(location) => target = redirect_uri(&target, &location).map_err(Failure::Retryable)?,
             }
         }
-        Err("Echoes request exceeded the redirect limit".to_string())
+        Err(Failure::Retryable("Echoes request exceeded the redirect limit".to_string()))
     }
 
-    async fn exchange(&self, http: &HttpClient, uri: &Uri, body: Bytes) -> Result<Hop, String> {
+    async fn exchange<T>(
+        &self,
+        http: &HttpClient,
+        uri: &Uri,
+        content_type: &'static str,
+        body: Bytes,
+        decode: Decoder<T>,
+    ) -> Result<Hop<T>, Failure> {
         let exchange = async {
             let request = Request::post(uri.clone())
                 .header(USER_AGENT, "Orionjs-Echoes/1.1")
-                .header(CONTENT_TYPE, "application/json")
+                .header(CONTENT_TYPE, content_type)
                 .body(Full::new(body))
-                .map_err(|error| error.to_string())?;
-            let response = http.request(request).await.map_err(|error| describe(&error))?;
+                .map_err(|error| Failure::Retryable(error.to_string()))?;
+            let response = http.request(request).await.map_err(|error| Failure::Retryable(describe(&error)))?;
             let status = response.status();
             if status.is_redirection()
                 && let Some(location) = response.headers().get(LOCATION)
             {
                 return Ok(Hop::Redirect(String::from_utf8_lossy(location.as_bytes()).into_owned()));
             }
-            let bytes = response.into_body().collect().await.map_err(|error| describe(&error))?.to_bytes();
+            let (parts, body) = response.into_parts();
+            let bytes = body.collect().await.map_err(|error| Failure::Retryable(describe(&error)))?.to_bytes();
             if !status.is_success() {
-                return Err(format!("Request failed with status code {}", status.as_u16()));
+                return Err(Failure::Retryable(format!("Request failed with status code {}", status.as_u16())));
             }
-            let data = if bytes.is_empty() {
-                json!({})
-            } else {
-                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?
-            };
-            Ok(Hop::Answer(status.as_u16(), data))
+            let content_type = parts.headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+            decode(status.as_u16(), content_type, &bytes).map(Hop::Answer)
         };
         let Some(timeout) = self.timeout else { return exchange.await };
         tokio::time::timeout(timeout, exchange)
             .await
-            .unwrap_or_else(|_| Err(format!("Echoes request timed out after {}ms", timeout.as_millis())))
+            .unwrap_or_else(|_| Err(Failure::Retryable(format!("Echoes request timed out after {}ms", timeout.as_millis()))))
+    }
+}
+
+fn json_answer(status: u16, _: Option<&str>, bytes: &[u8]) -> Result<Bson, Failure> {
+    let data = if bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice::<Value>(bytes).map_err(|error| Failure::Retryable(error.to_string()))?
+    };
+    if status != 200 {
+        return Err(Failure::Network(format!("Wrong status code {status}")));
+    }
+    if is_truthy(data.get("error")) {
+        return Err(Failure::Remote(remote_error(&data)));
+    }
+    let parsed = match data.get("result") {
+        None => Ok(Bson::Undefined),
+        Some(Value::String(serialized)) => js::parse(serialized).map_err(drop),
+        Some(value @ (Value::Null | Value::Bool(_) | Value::Number(_))) => js::parse(&value.to_string()).map_err(drop),
+        Some(_) => Err(()),
+    };
+    parsed.map_err(|()| Failure::Network("Error deserializing echo message".to_string()))
+}
+
+fn protobuf_answer(status: u16, content_type: Option<&str>, bytes: &[u8]) -> Result<Vec<u8>, Failure> {
+    if status != 200 {
+        return Err(Failure::Network(format!("Wrong status code {status}")));
+    }
+    if content_type.is_some_and(protobuf::is_json_content_type) {
+        if let Ok(data) = serde_json::from_slice::<Value>(bytes)
+            && is_truthy(data.get("error"))
+        {
+            return Err(Failure::Remote(remote_error(&data)));
+        }
+        return Err(Failure::Network(
+            "Expected protobuf response from echoes service, got JSON".to_string(),
+        ));
+    }
+    if !content_type.is_some_and(protobuf::is_protobuf_content_type) {
+        let content_type = content_type.unwrap_or("missing");
+        return Err(Failure::Network(format!(
+            "Unexpected Content-Type in echoes protobuf response: {content_type}"
+        )));
+    }
+    let response = ProtoResponse::decode(bytes)
+        .map_err(|_| Failure::Retryable("Error deserializing protobuf echo message".to_string()))?;
+    match response.payload {
+        Some(ProtoPayload::Result(result)) => Ok(result),
+        Some(ProtoPayload::Error(error)) => Err(Failure::Remote(proto_remote_error(&error))),
+        None => Err(Failure::Retryable("Error deserializing protobuf echo message".to_string())),
+    }
+}
+
+fn map_failure(service: &str, method: &str, failure: Failure) -> Error {
+    match failure {
+        Failure::Retryable(message) | Failure::Network(message) => {
+            Error::Internal(format!("Echoes request network error calling {service}/{method}: {message}"))
+        }
+        Failure::Remote(Error::Internal(message)) => {
+            Error::Internal(format!("Echoes request error calling {service}/{method}: {message}"))
+        }
+        Failure::Remote(error) => error,
     }
 }
 
@@ -431,18 +537,44 @@ fn codes(value: Option<&Value>) -> Vec<(String, ValidationCode)> {
 /// every other error into a plain `Error` with its message.
 fn remote_error(data: &Value) -> Error {
     let info = data.get("errorInfo").filter(|info| is_truthy(Some(info)));
-    if let Some(info) = info {
-        if is_truthy(data.get("isValidationError")) {
-            return Error::validation_with_labels(codes(info.get("validationErrors")), entries(info.get("labels")));
-        }
-        if is_truthy(data.get("isUserError")) {
-            let (code, message) = (text(info.get("error")), text(info.get("message")));
-            // `new UserError(message)`: a user error without a message has the code `error`.
-            let (code, message) = if message.is_empty() && !code.is_empty() { ("error".to_string(), code) } else { (code, message) };
-            return Error::User { code, message, extra: info.get("extra").cloned() };
-        }
+    if let Some(info) = info
+        && let Some(error) = structured_remote_error(
+            info,
+            is_truthy(data.get("isValidationError")),
+            is_truthy(data.get("isUserError")),
+        )
+    {
+        return error;
     }
     Error::Internal(text(data.get("error")))
+}
+
+fn proto_remote_error(error: &ProtoError) -> Error {
+    if !error.error_info_json.is_empty()
+        && let Ok(info) = serde_json::from_str::<Value>(&error.error_info_json)
+        && is_truthy(Some(&info))
+        && let Some(structured) = structured_remote_error(&info, error.is_validation_error, error.is_user_error)
+    {
+        return structured;
+    }
+    Error::Internal(error.message.clone())
+}
+
+fn structured_remote_error(info: &Value, is_validation_error: bool, is_user_error: bool) -> Option<Error> {
+    if is_validation_error {
+        return Some(Error::validation_with_labels(
+            codes(info.get("validationErrors")),
+            entries(info.get("labels")),
+        ));
+    }
+    if is_user_error {
+        let (code, message) = (text(info.get("error")), text(info.get("message")));
+        // `new UserError(message)`: a user error without a message has the code `error`.
+        let (code, message) =
+            if message.is_empty() && !code.is_empty() { ("error".to_string(), code) } else { (code, message) };
+        return Some(Error::User { code, message, extra: info.get("extra").cloned() });
+    }
+    None
 }
 
 /// Like params: an `undefined` answer, field or item is `Bson::Undefined` in a `Bson` or a

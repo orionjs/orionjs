@@ -15,17 +15,19 @@ use axum::routing::post;
 use hmac::{Hmac, Mac};
 use http_body_util::LengthLimitError;
 use orionrs_core::{Error, json_response};
+use prost::Message;
 use serde_json::{Value, json};
 use sha1::Sha1;
 
-use crate::echo::RequestFn;
+use crate::echo::RequestEcho;
 use crate::js;
+use crate::protobuf::{self, ProtoRequest, ProtoResponse};
 
 /// The JS receiver's body limit.
 const BODY_LIMIT: usize = 10 * 1024 * 1024;
 
 pub(crate) struct RequestsState {
-    pub echoes: BTreeMap<String, RequestFn>,
+    pub echoes: BTreeMap<String, RequestEcho>,
     pub signature: String,
 }
 
@@ -72,23 +74,48 @@ pub(crate) fn router(path: &str, state: Arc<RequestsState>) -> Router {
 }
 
 async fn receive(State(state): State<Arc<RequestsState>>, request: Request) -> Response {
+    let is_protobuf = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(protobuf::is_protobuf_content_type);
     let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(bytes) => bytes,
         Err(error) if is_too_large(&error) => {
-            return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"error": "request entity too large"}));
+            return request_error(is_protobuf, StatusCode::PAYLOAD_TOO_LARGE, "request entity too large");
         }
-        Err(_) => return json_response(StatusCode::BAD_REQUEST, &json!({"error": "Invalid echoes request"})),
+        Err(_) => return request_error(is_protobuf, StatusCode::BAD_REQUEST, "Invalid echoes request"),
     };
+    if is_protobuf {
+        let Ok(proto_request) = ProtoRequest::decode(bytes) else {
+            return request_error(true, StatusCode::BAD_REQUEST, "Invalid echoes request");
+        };
+        let response = answer_protobuf(&state, proto_request).await;
+        return protobuf_response(StatusCode::OK, &response);
+    }
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     let request = parsed.as_ref().map(EchoesRequest::read);
-    let echo = request.as_ref().and_then(|request| state.echoes.get(request.method?));
     let Some(request) = request else {
-        return json_response(StatusCode::BAD_REQUEST, &json!({"error": "Invalid echoes request"}));
+        return request_error(false, StatusCode::BAD_REQUEST, "Invalid echoes request");
     };
-    match answer(&state, &request, echo.cloned()).await {
+    match answer(&state, &request).await {
         Ok(body) => (StatusCode::OK, [(CONTENT_TYPE, HeaderValue::from_static(JSON_CONTENT_TYPE))], body).into_response(),
         Err(error) => json_response(StatusCode::OK, &error),
     }
+}
+
+fn request_error(is_protobuf: bool, status: StatusCode, message: &str) -> Response {
+    if is_protobuf {
+        let error = protobuf::ProtoError { message: message.to_string(), ..Default::default() };
+        protobuf_response(status, &ProtoResponse::error(error))
+    } else {
+        json_response(status, &json!({"error": message}))
+    }
+}
+
+fn protobuf_response(status: StatusCode, response: &ProtoResponse) -> Response {
+    (status, [(CONTENT_TYPE, HeaderValue::from_static(protobuf::CONTENT_TYPE))], response.encode_to_vec())
+        .into_response()
 }
 
 /// Over the limit, rather than a body that failed to arrive.
@@ -100,13 +127,17 @@ fn is_too_large(error: &axum::Error) -> bool {
 const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 /// The JSON body of the answer, written by the echo, or the error answer.
-async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option<RequestFn>) -> Result<String, Value> {
+async fn answer(state: &RequestsState, request: &EchoesRequest<'_>) -> Result<String, Value> {
     if !signatures_match(&state.signature, request.signature) {
         return Err(plain_error("Echoes invalid signature"));
     }
-    let Some(echo) = echo else {
+    let Some(echo) = request.method.and_then(|method| state.echoes.get(method)) else {
         let method = request.method.unwrap_or("undefined");
         return Err(plain_error(&format!("Echo named {method} not found in this service")));
+    };
+    let Some(json_echo) = &echo.json else {
+        let method = request.method.unwrap_or("undefined");
+        return Err(plain_error(&format!("Echo named {method} only accepts protobuf requests")));
     };
     let params = match request.serialized_params {
         None | Some(Value::Null) => Ok(None),
@@ -116,7 +147,29 @@ async fn answer(state: &RequestsState, request: &EchoesRequest<'_>, echo: Option
     let Ok(params) = params else {
         return Err(plain_error("Error deserializing echo message"));
     };
-    echo(params).await.map_err(|error| error_response(&error))
+    json_echo(params).await.map_err(|error| error_response(&error))
+}
+
+async fn answer_protobuf(state: &RequestsState, request: ProtoRequest) -> ProtoResponse {
+    if !signatures_match(&state.signature, Some(&request.signature)) {
+        return ProtoResponse::error(protobuf::plain_error("Echoes invalid signature"));
+    }
+    let Some(echo) = state.echoes.get(&request.method) else {
+        let method = if request.method.is_empty() { "undefined" } else { &request.method };
+        return ProtoResponse::error(protobuf::plain_error(format!(
+            "Echo named {method} not found in this service"
+        )));
+    };
+    let Some(protobuf_echo) = &echo.protobuf else {
+        return ProtoResponse::error(protobuf::plain_error(format!(
+            "Echo named {} does not support protobuf",
+            request.method
+        )));
+    };
+    match protobuf_echo(request.params).await {
+        Ok(result) => ProtoResponse::result(result),
+        Err(error) => ProtoResponse::error(protobuf::error_response(&error)),
+    }
 }
 
 fn plain_error(message: &str) -> Value {

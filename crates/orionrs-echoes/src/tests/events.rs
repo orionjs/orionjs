@@ -10,18 +10,18 @@ use serde_json::json;
 
 use crate::{BatchItem, EchoEvent, Echoes, EchoesHandle, EventContext, EventOptions};
 
-async fn test_database(label: &str) -> Database {
+pub(super) async fn test_database(label: &str) -> Database {
     let client = Client::with_uri_str("mongodb://localhost:3003/?directConnection=true").await.unwrap();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     client.database(&format!("orionrs_test_echoes_{label}_{nanos:x}"))
 }
 
-async fn drop_database(database: Database) {
+pub(super) async fn drop_database(database: Database) {
     assert!(database.name().starts_with("orionrs_test_"));
     database.drop().await.unwrap();
 }
 
-async fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
+pub(super) async fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
     for _ in 0..500 {
         if condition() {
             return true;
@@ -31,14 +31,14 @@ async fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
     false
 }
 
-fn pulse(database: &Database) -> ConnectOptions {
+pub(super) fn pulse(database: &Database) -> ConnectOptions {
     ConnectOptions::new(database.clone(), "billing")
         .poll_interval(Duration::from_millis(20))
         .lock_timeout(Duration::from_millis(1000))
         .discovery_lock_timeout(Duration::from_millis(500))
 }
 
-fn earliest() -> SubscribeOptions {
+pub(super) fn earliest() -> SubscribeOptions {
     SubscribeOptions { offset_reset: Some(OffsetReset::Earliest), ..Default::default() }
 }
 

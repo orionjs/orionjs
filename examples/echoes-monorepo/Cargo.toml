@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "services/*/api", "services/*/server"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+shop-types = { path = "crates/shop-types" }
+orders-api = { path = "services/orders/api" }
+payments-api = { path = "services/payments/api" }
+orionrs = { path = "../../crates/orionrs" }
+orionrs-echoes = { path = "../../crates/orionrs-echoes" }
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+# A small client for exercising both services from the command line.
+[package]
+name = "checkout"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orionrs.workspace = true
+payments-api.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+orders-api.workspace = true
+orders-server = { path = "services/orders/server" }
+payments-server = { path = "services/payments/server" }
+serde_json = "1"
+shop-types.workspace = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

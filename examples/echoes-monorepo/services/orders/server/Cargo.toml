@@ -1,0 +1,10 @@
+[package]
+name = "orders-server"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orders-api.workspace = true
+orionrs.workspace = true
+shop-types.workspace = true
+tokio.workspace = true
