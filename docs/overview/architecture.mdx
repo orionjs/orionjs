@@ -58,7 +58,7 @@ A process crash can still interrupt the operation. For atomic writes use a [tran
 
 When the stop signal arrives, `App` signals long-lived connections and drains HTTP. [GraphQL sockets](/graphql/subscriptions) close with code `1001`. The app waits for connection guards and tracked request tasks, then stops job pools and Echoes concurrently. A worker can still be running while HTTP drains.
 
-For your own upgraded connections, add `orionrs-core@5.7`. Extract `orionrs::axum::Extension<orionrs_core::Shutdown>` in the handler, take a guard before handing off the connection and move it into the task that owns the stream.
+For your own upgraded connections, add `orionrs-core@5.8`. Extract `orionrs::axum::Extension<orionrs_core::Shutdown>` in the handler, take a guard before handing off the connection and move it into the task that owns the stream.
 
 ```rust
 async fn watch(shutdown: orionrs_core::Shutdown) {

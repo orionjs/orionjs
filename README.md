@@ -26,6 +26,8 @@ cargo build --workspace --locked
 cargo test --workspace --doc --locked
 ```
 
+The [Echoes monorepo example](examples/echoes-monorepo/) runs two independent Rust services. It shows how to share public types and generate typed clients with `echo_api!`.
+
 For the full suite, use a disposable local MongoDB replica set at `localhost:3003`. Integration tests create and remove data. Keep development and production data separate.
 
 ```bash

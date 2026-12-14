@@ -1,0 +1,11 @@
+[package]
+name = "payments-server"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orders-api.workspace = true
+orionrs.workspace = true
+payments-api.workspace = true
+shop-types.workspace = true
+tokio.workspace = true

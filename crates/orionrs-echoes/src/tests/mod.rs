@@ -1,6 +1,7 @@
 //! Unit tests of echoes.
 
 mod events;
+mod protobuf;
 mod requester;
 mod requests;
 

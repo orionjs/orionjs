@@ -5,7 +5,7 @@ Run an Axum router on Tokio with Orion's request extractors, error responses, JW
 ```bash
 cargo new catalog
 cd catalog
-cargo add orionrs@5.7
+cargo add orionrs@5.8
 cargo add tokio@1 --features macros,rt-multi-thread
 ```
 
