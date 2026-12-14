@@ -46,4 +46,8 @@ The [contract tests](tests/contracts.rs) start both servers on ephemeral ports, 
 
 Define a public input type in the owning API crate and add one `fn` entry to `echo_api!`. Use a new input type for each method. Register its handler in the server crate. Keep the method string, event topic, Serde field names and Protobuf tags stable across releases. A Rust rename can then leave deployed callers unaffected.
 
+Orders sets `#[echo(retries = 3, timeout_ms = 5000)]` on the read-only `get_order` call. The caller can disable retries with `OrdersClient::new(echoes.requester().retries(0))`. Both servers use `strict_requests` to check their own API at startup. Try removing `.dual_request(get_order)` in Orders to see the missing handler error.
+
+For a service split across areas, the [client integration tests](../../crates/orionrs-echoes/tests/clients.rs) show `echo_clients!` composition, a custom dispatcher and the errors produced by conflicting registrations.
+
 Other services depend on the API crate through [workspace dependencies](Cargo.toml). Keep the dependency graph acyclic. Put a type in `shop-types` only when it has the same meaning across services.

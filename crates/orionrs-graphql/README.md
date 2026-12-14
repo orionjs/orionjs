@@ -3,7 +3,7 @@
 Serve an `async-graphql` schema through Axum with the HTTP and error conventions of `@orion-js/graphql`. Add this crate separately to an Orionrs application.
 
 ```bash
-cargo add orionrs-graphql@5.8
+cargo add orionrs-graphql@5.9
 cargo add async-graphql@7.2 --no-default-features
 ```
 

@@ -191,18 +191,21 @@ Use `echo_api!` in the owning API crate after defining the public structs. Impor
 
 The macro generates the typed client and the `EchoRequest` and `EchoEvent` implementations. Each operation needs a distinct input type. Keep the wire names stable across Rust renames. Each macro invocation checks for duplicate method strings and duplicate event topics separately at compile time.
 
-Set timeouts and retries on the requester passed to the client. If a method needs its own `TIMEOUT` or `RETRIES` defaults, leave it out of `echo_api!` and implement `EchoRequest` by hand.
+Starting in Orionrs 5.9, use `#[echo(...)]` to set either or both defaults for an operation. Here a read can make up to four attempts, each with its own five-second timeout.
 
 ```rust
 use orionrs_echoes::echo_api;
 
 echo_api! {
     pub OrdersClient("orders") {
+        #[echo(retries = 3, timeout_ms = 5000)]
         fn get_order(GetOrder) -> Order = "getOrder", dual;
         event OrderCreated = "orders.created";
     }
 }
 ```
+
+These settings become `GetOrder::RETRIES` and `GetOrder::TIMEOUT` on the `EchoRequest` implementation. An omitted option keeps its trait default of `None`. The requester applies its explicit settings first, independently for each option. For example, `OrdersClient::new(echoes.requester().retries(0))` makes a single attempt with the same five-second timeout. These rules apply to both JSON and Protobuf. Avoid retries on writes unless the operation is safe to repeat.
 
 Add `orders-api.workspace = true` under `[dependencies]` in a consuming crate. Build the client once from the configured requester. The service URL and password stay in the server's configuration.
 
@@ -225,3 +228,115 @@ An API crate can implement `From<&str> for GetOrder` to let callers write `order
 Clients use JSON by default. After deploying `Echoes::dual_request(get_order)` on Orders, construct the client with `OrdersClient::new(echoes.requester()).with_protobuf()` to switch the methods marked `dual`. Methods without that marker keep sending JSON. Events use the existing `publish` or `publish_protobuf` calls. Handler registration stays with each server.
 
 Cargo checks the versions you build together. Test older payloads too, since a deployed caller or a queued Pulse event can still use yesterday's contract.
+
+## Group clients by service and area
+
+Suppose one service called `main` owns both orders and users. Declare an `echo_api!` in each area module with the same service key, then combine them with `echo_clients!`. The outer group can also include clients from other services. Each entry names a generated client or another group.
+
+```rust
+use orionrs::echoes::{Echoes, echo_clients};
+
+mod orders {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct GetOrder { pub id: String }
+
+    orionrs::echoes::echo_api! {
+        pub OrdersClient("main") {
+            #[echo(timeout_ms = 2000)]
+            fn get_order(GetOrder) -> String = "getOrder";
+        }
+    }
+}
+
+mod users {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct CountUsers {}
+
+    orionrs::echoes::echo_api! {
+        pub UsersClient("main") {
+            fn count_users(CountUsers) -> u32 = "countUsers";
+        }
+    }
+}
+
+echo_clients! {
+    pub MainClient {
+        orders: orders::OrdersClient,
+        users: users::UsersClient,
+    }
+}
+echo_clients! { pub Clients { main: MainClient } }
+
+async fn get_order() -> orionrs::Result<String> {
+    let app = Echoes::new().service("main", "http://main:3101/echoes-services");
+    let echoes = Clients::new(app.requester());
+    echoes.main().orders().get_order(orders::GetOrder { id: "o1".into() }).await
+}
+```
+
+Accessors clone the dispatcher. With the default `Requester`, these clones share the connection pool and service configuration. Calling `with_protobuf()` on a group selects Protobuf for its `dual` descendants. You can also enable it on a single area without changing its siblings. Each operation keeps the service and method declared in its own module.
+
+## Check request handlers at startup
+
+On the server, pass the group for **one endpoint** to `strict_requests`. The example above can register its handlers like this.
+
+```rust
+fn main_server() -> Echoes {
+    Echoes::new()
+        .strict_requests::<MainClient>()
+        .request(|q: orders::GetOrder| async move { Ok(q.id) })
+        .request(|_: users::CountUsers| async { Ok(42) })
+}
+```
+
+`Echoes::start()` checks the declarations before opening Pulse or serving requests. `App::run()` and `App::serve()` run the same check. You can call `strict_requests` once per area or once for the group. Registrations can come before or after the check is configured.
+
+- Each declared method needs a handler for the same Rust request type. A JSON operation accepts `request` or `dual_request`. A `dual` operation requires `dual_request`.
+- Duplicate wire method names across declarations or handlers fail startup, even across modules or different formats. The error lists all problems by method. For example, omitting the second handler reports `missing handler for 'countUsers'`.
+- The router uses one method namespace per endpoint. Two services on different endpoints can both expose `getOrder`. Check their APIs separately.
+- Extra handlers with unique names are allowed during migration. Pulse subscriptions are independent. With strict mode off, a later request registration still replaces an earlier one.
+
+## Route typed calls through a custom dispatcher
+
+Implement `EchoDispatcher` once to choose destinations, record telemetry or set caller policies. A dispatcher receives the original request type and returns its associated response. This example routes the logical service `main` to the configured key `primary`. Forwarding to the typed requester preserves the operation's timeout, retries and error mapping.
+
+```rust
+use orionrs::echoes::{EchoDispatcher, EchoRequest, Requester, prost::Message};
+use serde::{Serialize, de::DeserializeOwned};
+
+#[derive(Clone)]
+struct Routed(Requester);
+
+fn route<P: EchoRequest>() -> orionrs::Result<&'static str> {
+    match P::SERVICE {
+        Some("main") => Ok("primary"),
+        Some(service) => Ok(service),
+        None => Err(orionrs::Error::internal("Missing Echoes service")),
+    }
+}
+
+impl EchoDispatcher for Routed {
+    async fn send<P>(&self, params: &P) -> orionrs::Result<P::Response>
+    where
+        P: EchoRequest + Serialize,
+        P::Response: DeserializeOwned,
+    {
+        self.0.request(route::<P>()?, params).await
+    }
+
+    async fn send_protobuf<P>(&self, params: &P) -> orionrs::Result<P::Response>
+    where
+        P: EchoRequest + Message,
+        P::Response: Message + Default,
+    {
+        self.0.request_protobuf(route::<P>()?, params).await
+    }
+}
+
+fn clients() -> Clients<Routed> {
+    let app = Echoes::new().service("primary", "http://main:3101/echoes-services");
+    Clients::with_dispatcher(Routed(app.requester()))
+}
+```
+
+Use the same accessors with `clients().main().users().count_users(users::CountUsers {}).await`. The dispatcher is a concrete type. Groups require `Clone`. For calls inside a Tokio task, use a dispatcher whose futures are `Send`.

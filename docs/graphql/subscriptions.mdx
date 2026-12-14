@@ -91,6 +91,6 @@ The client should see `{"data":{"notice":"Item saved"}}` inside the protocol mes
 
 ## Run multiple replicas
 
-`PubSub::memory()` reaches subscribers in the same process. For cross-process delivery, enable `cargo add orionrs-graphql@5.8 --features redis` and create the bus with `PubSub::redis(&url).await?`. The listener subscribes on demand and resubscribes active channels after a Redis reconnect.
+`PubSub::memory()` reaches subscribers in the same process. For cross-process delivery, enable `cargo add orionrs-graphql@5.9 --features redis` and create the bus with `PubSub::redis(&url).await?`. The listener subscribes on demand and resubscribes active channels after a Redis reconnect.
 
 The local buffer holds 1,024 events per channel. A slow subscriber can miss older events. Payloads that fail to decode are logged and skipped. During [shutdown](/overview/architecture), the app attempts a close frame with code 1001 and waits for tracked sockets. Configure clients to reconnect, reauthenticate and refetch.
