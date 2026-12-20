@@ -1,5 +1,6 @@
 use orders_api::{GetOrder, Order, OrderCreated, OrdersClient};
 use orionrs::axum::{extract::Request, middleware::{self, Next}};
+use orionrs::echoes::prost::Message;
 use orionrs::prelude::*;
 use payments_api::{GetPayment, PaymentDetails, PaymentsClient};
 use serde_json::json;
@@ -23,24 +24,21 @@ async fn serve(echoes: Echoes, expected_type: &'static str) -> String {
 }
 
 #[tokio::test]
-async fn payment_and_order_can_switch_formats_independently() {
-    const JSON: &str = "application/json";
-    const PROTO: &str = "application/x-protobuf";
-    for (orders_type, payments_type) in [(JSON, PROTO), (PROTO, JSON)] {
+async fn both_calls_default_to_protobuf_and_can_switch_to_json_independently() {
+    let default = (None, "application/x-protobuf");
+    let json = (Some("0"), "application/json");
+    let protobuf = (Some("1"), "application/x-protobuf");
+    for ((orders_flag, orders_type), (payments_flag, payments_type)) in [
+        (default, default), (json, default), (default, json), (json, json), (protobuf, protobuf),
+    ] {
         let url = serve(orders_server::register(peer()), orders_type).await;
         let echoes = peer().service(OrdersClient::SERVICE, url);
-        let mut orders = OrdersClient::new(echoes.requester());
-        if orders_type == PROTO {
-            orders = orders.with_protobuf();
-        }
+        let orders = payments_server::orders_client(&echoes, orders_flag);
         let error = orders.get_order("missing").await.unwrap_err();
         assert_eq!(error, Error::user("orderNotFound", "Order not found"));
 
         let url = serve(payments_server::register(echoes, orders), payments_type).await;
-        let mut payments = PaymentsClient::new(peer().service(PaymentsClient::SERVICE, url).requester());
-        if payments_type == PROTO {
-            payments = payments.with_protobuf();
-        }
+        let payments = checkout::payments_client(&peer().service(PaymentsClient::SERVICE, url), payments_flag);
         let payment: PaymentDetails = payments.get_payment(GetPayment { payment_id: "p1".into() }).await.unwrap();
         let _: &Order = &payment.order;
         let _: &Money = &payment.paid;
@@ -58,5 +56,7 @@ fn public_names_and_event_fields_are_stable() {
     assert_eq!(GetOrder::METHOD, "getOrder");
     assert_eq!(OrderCreated::TOPIC, "orders.created");
     let event = OrderCreated { order_id: "o1".into() };
+    // A stored Protobuf event with order_id in field 1 must remain readable.
+    assert_eq!(OrderCreated::decode(&b"\x0a\x02o1"[..]).unwrap(), event);
     assert_eq!(serde_json::to_value(event).unwrap(), json!({"orderId": "o1"}));
 }

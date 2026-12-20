@@ -13,6 +13,8 @@ For a new Orionrs v5 app, start with **Protobuf and ConnectRPC**. Define `Catalo
 
 Use [HTTP routes](https://orionrs.dev/http/json-catalog) for webhooks and existing JSON clients. You can also serve [GraphQL](https://orionrs.dev/graphql/overview) in the same app.
 
+For calls and events between Rust services, start with [Echoes and binary Protobuf](https://orionrs.dev/async/echoes). Echoes keeps JSON requests and BSON events available for existing Node services.
+
 Already running Orionjs? The [migration guide](https://orionrs.dev/guides/migrating-from-v4) walks through comparing responses, reading existing records and rolling out workers alongside Node.
 
 ## Work on Orion
@@ -28,7 +30,7 @@ cargo build --workspace --locked
 cargo test --workspace --doc --locked
 ```
 
-The [Echoes monorepo example](examples/echoes-monorepo/) runs two independent Rust services. It shows how to share public types and generate typed clients with `echo_api!`.
+The [Echoes monorepo example](examples/echoes-monorepo/) calls Payments and Orders using Protobuf with generated `echo_api!` clients. Run the optional [order event](examples/echoes-monorepo/examples/order_event.rs) to follow a Protobuf message through Pulse.
 
 For the full suite, use a disposable local MongoDB replica set at `localhost:3003`. Integration tests create and remove data. Keep development and production data separate.
 

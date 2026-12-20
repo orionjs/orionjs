@@ -5,6 +5,8 @@ description: "Publish a durable event, choose a consumer group and handle duplic
 
 When an item changes, search and analytics each need a copy. Give those services different consumer groups. If search runs on three replicas, use the same group on all three so they share the work. A group name is a durable identity. Using a pod name creates a new cursor on every deployment.
 
+For typed events between Rust services, start with [Echoes and Protobuf](/async/echoes#publish-an-event). Echoes encodes the payload and registers the consumer on Pulse. The examples below use the lower-level Pulse API directly.
+
 ## Observe a delivery
 
 Pass a [MongoDB database](/data/mongodb) to this function. Run it against a fresh development database. It subscribes before publishing because a new group starts at the latest event by default. Leave it running until the received item appears, then press Ctrl+C.

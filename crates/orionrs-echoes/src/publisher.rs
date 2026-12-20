@@ -27,7 +27,8 @@ impl Publisher {
         let _ = self.pulse.set(pulse);
     }
 
-    /// Publishes `{params}` to the topic of `P`, like `publish({topic, params})` in JS.
+    /// Publishes `{params}` as BSON, like `publish({topic, params})` in JS. For binary
+    /// Protobuf events, use [`Self::publish_protobuf`].
     pub async fn publish<P: EchoEvent + Serialize>(&self, params: &P) -> Result<PublishedEvent, Error> {
         self.publish_to(P::TOPIC, params).await
     }

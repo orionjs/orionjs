@@ -1,11 +1,12 @@
 # orionrs-echoes
 
-Call a service over HTTP or publish an event through Pulse. Rust and TypeScript services can share the same method names, payloads and responses with `@orion-js/echoes`.
+For new Rust services, use binary Protobuf for HTTP requests and Pulse events. Derive `prost::Message` on the shared types and keep field numbers stable.
 
-For a request, define an `EchoRequest` with a response type and register its handler on `Echoes`. The caller uses `Requester`. Configure the same `ECHOES_PASSWORD` on both services and set a timeout appropriate for the operation.
+- **Requests.** Define an `EchoRequest`, register `Echoes::protobuf_request` and call `Requester::send_protobuf`. Set the same `ECHOES_PASSWORD` on both services and choose a timeout for the operation.
+- **Events.** Define an `EchoEvent`, register `Echoes::protobuf_event` and call `Publisher::publish_protobuf`. Give each independent consumer a stable Pulse group and make its handler safe to retry.
 
-In a Rust workspace, use [`echo_api!`](https://docs.rs/orionrs-echoes/latest/orionrs_echoes/macro.echo_api.html) in a service's API crate to generate a typed client and share contracts. The [Orders and Payments example](https://github.com/orionjs/orionjs/tree/master/examples/echoes-monorepo) shows how to switch each caller from JSON to binary Protobuf after deploying dual handlers.
+For generated clients, mark methods `dual` in [`echo_api!`](https://docs.rs/orionrs-echoes/latest/orionrs_echoes/macro.echo_api.html) and call `.with_protobuf()` on the client. The [Orders and Payments example](https://github.com/orionjs/orionjs/tree/master/examples/echoes-monorepo) selects Protobuf for both calls and accepts JSON on both servers.
 
-For an event, agree on the topic and serialized field names. Give each independent consumer a stable Pulse group and make its handler safe to retry.
+Existing `send` calls and generated clients without `.with_protobuf()` use JSON. `publish` uses BSON. Keep those formats for `@orion-js/echoes`. To migrate Rust services, [deploy dual handlers](https://orionrs.dev/async/echoes#support-existing-callers-and-workers) before switching senders.
 
 [Request and event examples](https://orionrs.dev/async/echoes) · [Pulse consumer groups](https://orionrs.dev/async/pulse)

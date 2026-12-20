@@ -1,53 +1,63 @@
-//! Orionjs echoes in Rust.
+//! Echoes requests and events between services.
 //!
-//! The default wire format matches `@orion-js/echoes`. For a gradual switch to binary Protobuf,
-//! use [`Echoes::dual_request`] and [`Echoes::dual_event`] before switching senders to
-//! [`Requester::send_protobuf`] and [`Publisher::publish_protobuf`].
+//! For new Rust services, use binary Protobuf. Share [`prost::Message`] types with stable field
+//! numbers. Requests use `POST /echoes-services` and a shared `ECHOES_PASSWORD`. Events use
+//! [Pulse](orionrs_pulse) for durable delivery, retries and dead letters.
 //!
-//! - **Events** are consumed through Pulse ([`orionrs_pulse`]), with the retries and dead
-//!   letters of JS.
-//! - **Requests** (`POST /echoes-services`) run the request echoes. Same signature, wire format
-//!   and answers as JS.
-//! - **Calls to other services** go through a [`Requester`] (`request()` in JS), with the
-//!   same password and the URLs of [`Echoes::service`].
+//! [`Requester::send`] and [`Publisher::publish`] keep the JSON and BSON formats used by
+//! `@orion-js/echoes`. Deploy [`Echoes::dual_request`] and [`Echoes::dual_event`] before
+//! switching existing senders to [`Requester::send_protobuf`] and [`Publisher::publish_protobuf`].
 //!
 //! ```no_run
 //! # async fn run(db: orionrs_pulse::mongodb::Database) -> orionrs_core::Result<()> {
 //! use orionrs_echoes::{EchoEvent, EchoRequest, EventContext, Echoes};
 //! use orionrs_pulse::ConnectOptions;
-//! use serde::{Deserialize, Serialize};
+//! use prost::Message;
 //!
-//! #[derive(Serialize, Deserialize)]
-//! struct UserCreated { user_id: String }
+//! #[derive(Clone, PartialEq, Message)]
+//! struct UserCreated {
+//!     #[prost(string, tag = "1")]
+//!     user_id: String,
+//! }
 //!
 //! impl EchoEvent for UserCreated {
 //!     const TOPIC: &'static str = "user.created";
 //! }
 //!
-//! #[derive(Deserialize)]
-//! struct GetUser { user_id: String }
+//! #[derive(Clone, PartialEq, Message)]
+//! struct GetUser {
+//!     #[prost(string, tag = "1")]
+//!     user_id: String,
+//! }
 //!
-//! #[derive(Serialize)]
-//! struct User { name: String }
+//! #[derive(Clone, PartialEq, Message)]
+//! struct User {
+//!     #[prost(string, tag = "1")]
+//!     name: String,
+//! }
 //!
 //! impl EchoRequest for GetUser {
 //!     const METHOD: &'static str = "getUser";
+//!     const SERVICE: Option<&'static str> = Some("users");
 //!     type Response = User;
 //! }
 //!
 //! let echoes = Echoes::new()
 //!     .pulse(ConnectOptions::new(db, "users"))
-//!     .event(|params: UserCreated, context: EventContext| async move {
+//!     .protobuf_event(|params: UserCreated, context: EventContext| async move {
 //!         tracing::info!(params.user_id, context.attempt, "user created");
 //!         Ok(())
 //!     })
-//!     .request(|params: GetUser| async move {
+//!     .protobuf_request(|params: GetUser| async move {
 //!         Ok(User { name: format!("User {}", params.user_id) })
 //!     });
 //! let publisher = echoes.publisher();
 //! let (router, handle) = echoes.start().await?;
-//! publisher.publish(&UserCreated { user_id: "1".into() }).await?;
-//! // serve `router` ... then:
+//! publisher.publish_protobuf(&UserCreated { user_id: "1".into() }).await?;
+//! // Serve `router` on the users service. From a caller with the same password:
+//! let client = Echoes::new().service("users", "http://users:3000/echoes-services").requester();
+//! let user = client.send_protobuf(&GetUser { user_id: "1".into() }).await?;
+//! // On server shutdown:
 //! handle.stop().await;
 //! # Ok(()) }
 //! ```
@@ -176,8 +186,8 @@ impl Echoes {
         self
     }
 
-    /// An event echo of the topic of `P` ([`EchoEvent::TOPIC`]). `params` is deserialized
-    /// from the event's `params`.
+    /// Handles BSON events published with [`Publisher::publish`]. For Protobuf events,
+    /// use [`Self::protobuf_event`] or [`Self::dual_event`].
     pub fn event<P, F, Fut>(self, handler: F) -> Self
     where
         P: EchoEvent + DeserializeOwned + Send + 'static,
@@ -288,7 +298,8 @@ impl Echoes {
         self
     }
 
-    /// A request echo of the method of `P` ([`EchoRequest::METHOD`]). `Error::User` and
+    /// Handles JSON requests for [`EchoRequest::METHOD`]. For Protobuf requests, use
+    /// [`Self::protobuf_request`] or [`Self::dual_request`]. `Error::User` and
     /// `Error::Validation` reach the caller like JS `UserError` and `ValidationError`.
     pub fn request<P, F, Fut>(mut self, handler: F) -> Self
     where

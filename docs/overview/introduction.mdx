@@ -29,7 +29,7 @@ For a catalog, a request to preview an item can run entirely in memory. Saving t
 | Store typed documents with string IDs | [MongoDB](/data/mongodb) |
 | Schedule one execution or repeat it on a calendar | [Jobs](/async/jobs) |
 | Deliver one copy of an event to each interested group | [Pulse](/async/pulse) |
-| Call another service or publish a typed event | [Echoes](/async/echoes) |
+| Call another Rust service or publish a typed event | [Echoes with Protobuf](/async/echoes) |
 
 ConnectRPC and HTTP routes can run without MongoDB. Jobs and Pulse store their state in MongoDB. Echoes uses HTTP for requests and Pulse for events.
 

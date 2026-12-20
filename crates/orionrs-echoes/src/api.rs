@@ -11,32 +11,39 @@
 ///
 /// ```no_run
 /// use orionrs_echoes::{echo_api, Echoes};
+/// use prost::Message;
 /// use serde::{Deserialize, Serialize};
 ///
-/// #[derive(Serialize, Deserialize)]
-/// pub struct GetName { pub id: String }
+/// #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
+/// pub struct GetName {
+///     #[prost(string, tag = "1")]
+///     pub id: String,
+/// }
 ///
-/// #[derive(Serialize, Deserialize)]
-/// pub struct NameChanged { pub id: String }
+/// #[derive(Clone, PartialEq, Message)]
+/// pub struct NameChanged {
+///     #[prost(string, tag = "1")]
+///     pub id: String,
+/// }
 ///
 /// echo_api! {
 ///     pub CatalogClient("catalog") {
-///         fn get_name(GetName) -> String = "getName";
+///         fn get_name(GetName) -> String = "getName", dual;
 ///         event NameChanged = "catalog.nameChanged";
 ///     }
 /// }
 ///
 /// # async fn example() -> orionrs_core::Result<()> {
 /// let echoes = Echoes::new().service(CatalogClient::SERVICE, "http://localhost:3000/echoes-services");
-/// let catalog = CatalogClient::new(echoes.requester());
+/// let catalog = CatalogClient::new(echoes.requester()).with_protobuf();
 /// let name = catalog.get_name(GetName { id: "a1".into() }).await?;
 /// # Ok(()) }
 /// ```
 ///
-/// Mark an operation with `, dual` after its wire name to support both JSON and Protobuf.
-/// These requests and replies must also implement `prost::Message`. Clients send JSON until
-/// `with_protobuf()` is called. Unmarked methods always use JSON. Register handlers on the
-/// server with [`Echoes::request`](crate::Echoes::request) or [`Echoes::dual_request`](crate::Echoes::dual_request).
+/// For new Rust clients, mark methods `, dual` and call `with_protobuf()`. Register
+/// [`Echoes::dual_request`](crate::Echoes::dual_request) on the server to support both formats.
+/// Dual methods need Serde and `prost::Message`. Clients without `with_protobuf()` send JSON,
+/// as do unmarked methods. Publish events separately with [`crate::Publisher::publish_protobuf`].
 #[macro_export]
 macro_rules! echo_api {
     (

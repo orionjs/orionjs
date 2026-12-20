@@ -1,5 +1,4 @@
-//! The echoes request client (`request()` in JS): same body, signature, retries and errors, so
-//! the service called can't tell a Rust caller from a JS one.
+//! Echoes request client for binary Protobuf and Orionjs-compatible JSON.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -88,14 +87,19 @@ impl Settings {
 /// # async fn run() -> orionrs_core::Result<()> {
 /// use std::time::Duration;
 /// use orionrs_echoes::{EchoRequest, Echoes};
-/// use serde::{Deserialize, Serialize};
+/// use prost::Message;
 ///
-/// #[derive(Serialize)]
-/// #[serde(rename_all = "camelCase")]
-/// struct GetUser { user_id: String }
+/// #[derive(Clone, PartialEq, Message)]
+/// struct GetUser {
+///     #[prost(string, tag = "1")]
+///     user_id: String,
+/// }
 ///
-/// #[derive(Deserialize)]
-/// struct User { name: String }
+/// #[derive(Clone, PartialEq, Message)]
+/// struct User {
+///     #[prost(string, tag = "1")]
+///     name: String,
+/// }
 ///
 /// impl EchoRequest for GetUser {
 ///     const METHOD: &'static str = "getUser";
@@ -103,15 +107,9 @@ impl Settings {
 /// }
 ///
 /// let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
-/// let requester = echoes.requester();
-///
-/// let user = requester.request("users", &GetUser { user_id: "1".into() }).await?;
-/// let count: u64 = requester
-///     .retries(2)
-///     .timeout(Duration::from_secs(5))
-///     .call("users", "countUsers", serde_json::json!({"active": true}))
-///     .await?;
-/// # let _ = (user.name, count);
+/// let requester = echoes.requester().retries(2).timeout(Duration::from_secs(5));
+/// let user = requester.request_protobuf("users", &GetUser { user_id: "1".into() }).await?;
+/// # let _ = user.name;
 /// # Ok(()) }
 /// ```
 #[derive(Clone, Default)]
@@ -216,7 +214,7 @@ impl Requester {
         self
     }
 
-    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on [`EchoRequest::SERVICE`], with the
+    /// Calls [`EchoRequest::METHOD`] on [`EchoRequest::SERVICE`] using JSON, with the
     /// request's retries and timeout, and decodes its answer as `P::Response`.
     pub async fn send<P>(&self, params: &P) -> Result<P::Response, Error>
     where
@@ -242,7 +240,7 @@ impl Requester {
         self.request_protobuf(service, params).await
     }
 
-    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on `service`, a name from
+    /// Calls [`EchoRequest::METHOD`] using JSON on `service`, a name from
     /// [`crate::Echoes::service`] or a URL, and decodes its answer as `P::Response`. The
     /// request's retries and timeout apply unless this requester set its own.
     pub async fn request<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
@@ -285,7 +283,7 @@ impl Requester {
         }
     }
 
-    /// Calls `method` on `service` without an [`EchoRequest`] type: `request({service, method,
+    /// Calls `method` on `service` using JSON without an [`EchoRequest`] type: `request({service, method,
     /// params})` in JS.
     pub async fn call<T: DeserializeOwned>(&self, service: &str, method: &str, params: impl Serialize) -> Result<T, Error> {
         let result = self.call_bson(service, method, params).await?;

@@ -1,5 +1,5 @@
-//! The echoes request receiver (`POST /echoes-services`). Same body, signature and JSON answers
-//! as the JS receiver.
+//! The Echoes request receiver (`POST /echoes-services`) dispatches binary Protobuf
+//! and Orionjs-compatible JSON by content type.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

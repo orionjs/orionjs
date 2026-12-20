@@ -3,6 +3,11 @@ use orionrs::prelude::*;
 use payments_api::{GetPayment, PaymentDetails};
 use shop_types::Money;
 
+pub fn orders_client(echoes: &Echoes, protobuf: Option<&str>) -> OrdersClient {
+    let client = OrdersClient::new(echoes.requester());
+    if protobuf == Some("0") { client } else { client.with_protobuf() }
+}
+
 pub fn register(echoes: Echoes, orders: OrdersClient) -> Echoes {
     echoes.dual_request(move |query: GetPayment| {
         let orders = orders.clone();

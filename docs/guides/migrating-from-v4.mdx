@@ -39,7 +39,7 @@ If a disconnected client should leave the handler running, enable `complete_requ
 - For [Jobs](/async/jobs), keep job names, payload keys and `n_partitions` equal to the Node `nPartitions` setting. Test a Node producer with a Rust worker and the reverse.
 - Keep completed migration names in `orionjs.migrations`. A worker claiming `orionjsRunMigrations` must know all pending steps.
 - For [Pulse](/async/pulse), keep the database, collection prefix, topic and group stable to share deliveries. A new group processes its own copy. Coordinate subscription config versions.
-- For [Echoes](/async/echoes), check service URLs, shared password and serialization of undefined, null and date values.
+- For [Echoes](/async/echoes), check service URLs, shared password and serialization of undefined, null and date values. Keep JSON requests and BSON events for Node. [Deploy dual handlers](/async/echoes#support-existing-callers-and-workers) before switching Rust callers and publishers to Protobuf.
 
 ## Cut over and roll back
 

@@ -33,6 +33,7 @@ orders-server = { path = "services/orders/server" }
 payments-server = { path = "services/payments/server" }
 serde_json = "1"
 shop-types.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -48,7 +48,7 @@ let api = Router::new().nest_service("/rpc", rpc.into_axum_service());
 let app = App::new().routes(api);
 ```
 
-Include `/rpc` in the client's `baseUrl` for this layout. Axum strips the prefix before Connect sees the method path. Keep [Echoes](/async/echoes) on its own endpoint. Its internal request envelope and authentication differ from Connect's.
+Include `/rpc` in the client's `baseUrl` for this layout. Axum strips the prefix before Connect sees the method path. For calls between Rust services, use [Echoes with Protobuf](/async/echoes) on its own endpoint. Its internal request envelope and authentication differ from Connect's.
 
 ## Call from the browser
 

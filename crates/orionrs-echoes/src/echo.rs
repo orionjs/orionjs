@@ -18,9 +18,9 @@ use serde::de::DeserializeOwned;
 /// they can't disagree on the topic or the params.
 ///
 /// ```
-/// #[derive(serde::Serialize, serde::Deserialize)]
-/// #[serde(rename_all = "camelCase")]
+/// #[derive(Clone, PartialEq, prost::Message)]
 /// struct UserCreated {
+///     #[prost(string, tag = "1")]
 ///     user_id: String,
 /// }
 ///
@@ -34,41 +34,23 @@ pub trait EchoEvent {
 
 /// The params of a request echo, named after its method, and what it answers.
 ///
-/// ```
-/// #[derive(serde::Deserialize)]
-/// #[serde(rename_all = "camelCase")]
-/// struct GetUser {
-///     user_id: String,
-/// }
-///
-/// #[derive(serde::Serialize)]
-/// struct User {
-///     name: String,
-/// }
-///
-/// impl orionrs_echoes::EchoRequest for GetUser {
-///     const METHOD: &'static str = "getUser";
-///     type Response = User;
-/// }
-/// ```
-///
-/// The caller's side of a request can also say where it goes and how it's called, so every
-/// caller makes the same call: [`crate::Requester::send`] sends it to `SERVICE`, and `RETRIES`
-/// and `TIMEOUT` apply to it unless the requester set its own ([`crate::Requester::retries`]
-/// and [`crate::Requester::timeout`], for a caller that can't wait).
+/// [`crate::Requester::send_protobuf`] and [`crate::Requester::send`] use `SERVICE`.
+/// The request's `RETRIES` and `TIMEOUT` apply unless the caller sets its own with
+/// [`crate::Requester::retries`] or [`crate::Requester::timeout`].
 ///
 /// ```no_run
 /// # async fn run(requester: orionrs_echoes::Requester) -> orionrs_core::Result<()> {
 /// use std::time::Duration;
 ///
-/// #[derive(serde::Serialize)]
-/// #[serde(rename_all = "camelCase")]
+/// #[derive(Clone, PartialEq, prost::Message)]
 /// struct GetUser {
+///     #[prost(string, tag = "1")]
 ///     user_id: String,
 /// }
 ///
-/// #[derive(serde::Deserialize)]
+/// #[derive(Clone, PartialEq, prost::Message)]
 /// struct User {
+///     #[prost(string, tag = "1")]
 ///     name: String,
 /// }
 ///
@@ -80,16 +62,17 @@ pub trait EchoEvent {
 ///     const TIMEOUT: Option<Duration> = Some(Duration::from_secs(10));
 /// }
 ///
-/// let user = requester.send(&GetUser { user_id: "1".into() }).await?;
-/// // Fewer retries and a shorter timeout on a path that can't wait:
-/// let user = requester.retries(0).timeout(Duration::from_secs(2)).send(&GetUser { user_id: "1".into() }).await?;
+/// let query = GetUser { user_id: "1".into() };
+/// let user = requester.send_protobuf(&query).await?;
+/// // A caller with a tighter deadline can override the defaults.
+/// let user = requester.retries(0).timeout(Duration::from_secs(2)).send_protobuf(&query).await?;
 /// # let _ = user.name;
 /// # Ok(()) }
 /// ```
 pub trait EchoRequest {
     const METHOD: &'static str;
     type Response;
-    /// The service [`crate::Requester::send`] sends it to: a name from
+    /// The destination for `send_protobuf` and `send`, either a name from
     /// [`crate::Echoes::service`] or a URL.
     const SERVICE: Option<&'static str> = None;
     /// Retries of a failed call, unless the requester set its own ([`crate::Requester::retries`]).
