@@ -3,7 +3,7 @@ title: "JWT authentication"
 description: "Require a signed token on selected routes and distinguish a missing token from a failed check."
 ---
 
-Configuring a verifier on `App` makes it available to handlers. Each handler decides whether it requires a caller. Set `jwt_secret` in the [env file](/data/env) or supply `JWT_SECRET` through your deployment's secret store for HS256.
+Configuring a verifier on `App` makes it available to handlers. Each handler decides whether it requires a caller. Use the extractors below in Axum handlers or [check the request context](/guides/connectrpc#authenticate-a-method) in ConnectRPC. Set `jwt_secret` in the [env file](/data/env) or supply `JWT_SECRET` through your deployment's secret store for HS256.
 
 ## Require a caller or allow guests
 

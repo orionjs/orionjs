@@ -3,36 +3,18 @@ title: "Deploy the catalog"
 description: "Build a locked release, supply configuration at runtime and verify startup and shutdown."
 ---
 
-Use the [quickstart](/overview/quickstart) project named `catalog`. Commit its lockfile and build the binary explicitly, especially if you also added the [GraphQL example](/graphql/overview).
+Use the [ConnectRPC catalog](/overview/quickstart). Commit both lockfiles and the schema. The Rust build runs Buf to compile the contract. Install the [Buf CLI](https://buf.build/docs/cli/installation/) on your build path or use the container below. The runtime only needs the compiled binary.
 
 ```bash
-cargo test --locked --bin catalog
 cargo build --release --locked --bin catalog
 NODE_ENV=production PORT=3000 ./target/release/catalog
 ```
 
-In another terminal, `curl -fsS http://localhost:3000/health` should return `ok`. This route checks that HTTP is listening. Add a separate readiness check if your service must reach MongoDB to accept traffic.
+In another terminal, `curl -fsS http://localhost:3000/health` should return `ok`. This route checks that HTTP is listening. Also run [the client tests](/guides/testing) against the release. Add a separate readiness check if your service must reach MongoDB to accept traffic.
 
 ## Build a container
 
-The Dockerfile assumes a standalone Cargo package with `Cargo.lock` and `src`. Workspace path dependencies require copying the workspace manifests and member sources too. Choose a builder recent enough for the versions in your lockfile.
-
-```dockerfile Dockerfile
-FROM rust:1-bookworm AS build
-WORKDIR /app
-COPY Cargo.toml Cargo.lock ./
-COPY src ./src
-RUN cargo build --release --locked --bin catalog
-
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/target/release/catalog /usr/local/bin/catalog
-ENV NODE_ENV=production PORT=3000
-USER 10001:10001
-EXPOSE 3000
-CMD ["catalog"]
-```
+The starter's [Dockerfile](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/Dockerfile) copies Buf into the Rust build stage along with `build.rs`, `buf.yaml` and the `catalog/` schema directory. The final image runs as a non-root user. Build from the directory that contains `Cargo.toml`.
 
 ```bash
 docker build -t catalog:local .
@@ -40,6 +22,8 @@ docker run --rm -p 127.0.0.1:3000:3000 catalog:local
 ```
 
 Stop the local binary first to release port 3000. Mount any [configuration file](/data/env) read-only at runtime and grant the container user read access. Supply its decryption key separately.
+
+For the [HTTP catalog](/http/json-catalog), copy the same Dockerfile, omit the Buf and `catalog/` copies and use `COPY Cargo.toml Cargo.lock ./` for the manifests.
 
 ## Runtime settings
 

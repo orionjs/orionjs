@@ -3,18 +3,18 @@ title: "Orionrs for Rust"
 description: "Choose a starting point for a new Rust service or a migration from Orionjs."
 ---
 
-Orionrs is the Rust edition of Orion. A service starts with an Axum router. `App` runs it on Tokio and can manage background workers and connections for the lifetime of the process.
+Orionrs is the Rust edition of Orion. For a new app API, start with **Protobuf and ConnectRPC**. Define the service and its messages in a `.proto` file so the Rust server and TypeScript client share the same contract.
 
 <CardGroup cols={2}>
-  <Card title="Run your first service" icon="terminal" href="/overview/quickstart">
-    Send a JSON request, then see what a client receives when validation fails. All you need is Rust and curl.
+  <Card title="Run a ConnectRPC service" icon="terminal" href="/overview/quickstart">
+    Call `CatalogService.PreviewItem` from TypeScript and see how the Rust service handles a blank name. The example includes Buf configuration and Bun scripts.
   </Card>
   <Card title="Move a service from Node" icon="arrow-right-arrow-left" href="/guides/migrating-from-v4">
     Compare responses, check the stored BSON and plan a rollout with both worker versions running.
   </Card>
 </CardGroup>
 
-Working on a TypeScript application? Open the [Orionjs v4 documentation](/v4/overview/introduction).
+Writing the server in TypeScript? Open the [Orionjs v4 documentation](/v4/overview/introduction).
 
 ## Choose what runs in your service
 
@@ -22,19 +22,22 @@ For a catalog, a request to preview an item can run entirely in memory. Saving t
 
 | If you need to... | Start with |
 | --- | --- |
-| Read a URL or a JSON body | [HTTP routes](/http/routes) |
-| Check the caller and reject invalid fields | [JWT](/http/auth) and [validation](/http/validation) |
+| Add a typed API to an existing app | [ConnectRPC](/guides/connectrpc) |
+| Receive a webhook or serve an existing JSON client | [HTTP routes](/http/routes) and the [JSON catalog](/http/json-catalog) |
+| Check the caller and reject invalid fields in an Axum handler | [JWT](/http/auth) and [validation](/http/validation) |
 | Expose queries, mutations or live updates | [GraphQL](/graphql/overview) and [subscriptions](/graphql/subscriptions) |
 | Store typed documents with string IDs | [MongoDB](/data/mongodb) |
 | Schedule one execution or repeat it on a calendar | [Jobs](/async/jobs) |
 | Deliver one copy of an event to each interested group | [Pulse](/async/pulse) |
 | Call another service or publish a typed event | [Echoes](/async/echoes) |
 
-HTTP routes can run without MongoDB. Jobs and Pulse store their state in MongoDB. Echoes uses HTTP for requests and Pulse for events.
+ConnectRPC and HTTP routes can run without MongoDB. Jobs and Pulse store their state in MongoDB. Echoes uses HTTP for requests and Pulse for events.
 
 ## Pick your dependencies
 
 Use a current stable Rust toolchain on Linux or macOS. The v5 workspace declares Rust 1.88 for the main crate and 1.89 for GraphQL. Your dependency versions can raise that minimum.
+
+The [quickstart](/overview/quickstart) includes the ConnectRPC dependencies. To add just the Orion server to an existing Cargo project, run these commands.
 
 ```bash
 cargo add orionrs@5.8

@@ -3,7 +3,11 @@ title: "Application lifecycle"
 description: "Decide where to put state, which requests should finish after a disconnect and how to stop workers."
 ---
 
-Create shared clients once at startup. Give each router its own state with `with_state`, then merge the routers into `App`. A handler can clone a database handle or an `Arc` without opening a connection per request.
+`App` runs Axum routers on Tokio. In the [ConnectRPC quickstart](/overview/quickstart), `App::routes` takes the router returned by `connectrpc::Router::into_axum_router()`. Axum serves `GET /health` directly and sends unmatched paths to ConnectRPC through its [fallback](/http/routes#fallbacks).
+
+## Share state between requests
+
+Create shared clients once at startup. Give each Axum router its own state with `with_state`, then merge the routers into `App`. A handler can clone a database handle or an `Arc` without opening a connection per request.
 
 ```rust
 use orionrs::prelude::*;
@@ -40,7 +44,9 @@ Both entry points start [Echoes](/async/echoes) and each [job pool](/async/jobs)
 1. The request receives a shutdown handle and, when configured, a [JWT verifier](/http/auth).
 2. The HTTP trace layer observes the response. If you enabled `complete_requests()`, a tracked task runs the inner service.
 3. [App middleware](/http/routes#middleware) runs in reverse registration order. These layers cover the fallback and Echoes requests too.
-4. Axum selects a handler, runs its extractors and converts the result into a response.
+4. Axum runs the selected route or passes an unmatched path to the fallback. In the catalog, ConnectRPC then dispatches the RPC to the registered service method.
+
+Configuring `App::jwt` makes a verifier available to Axum extractors. When you [add ConnectRPC to an app](/guides/connectrpc), explicitly authenticate calls to protected methods.
 
 ## Decide what a disconnect means
 

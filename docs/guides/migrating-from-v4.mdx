@@ -24,7 +24,9 @@ For an item lookup, save sanitized fixtures for an existing item, a missing item
 
 Point both implementations at equivalent test data. If a client refreshes sessions on HTTP 401, verify the JWT in the Axum route before executing GraphQL. Older Orionjs 2 and 3 clients may require `ErrorFormat::OrionV2` or bounded batch support. Test the client's preflight headers too.
 
-Review any use of tRPC, legacy file management or Kafka. Rust v5 has no direct tRPC or file-manager module. Keep the existing endpoint until its callers move. Echoes events in v5 use Pulse. Move Kafka consumers separately.
+For new app methods, [mount ConnectRPC](/guides/connectrpc) alongside the existing routes. A generated Connect client uses its own method paths and error format, even with JSON encoding. Keep the original HTTP, tRPC or GraphQL endpoint until its callers move.
+
+Review legacy file management and Kafka separately. Rust v5 has no direct tRPC or file-manager module. Echoes events in v5 use Pulse.
 
 ## Introduce one writer
 

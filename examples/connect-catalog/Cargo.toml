@@ -1,0 +1,18 @@
+[package]
+name = "catalog"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+
+[dependencies]
+buffa = "0.9"
+connectrpc = { version = "0.10", default-features = false, features = ["axum", "json"] }
+orionrs = "5.8"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+connectrpc-build = "0.10"

@@ -1,0 +1,42 @@
+name: ConnectRPC catalog
+
+on:
+  push:
+    branches: [master]
+    paths: ['examples/connect-catalog/**', '.github/workflows/connect-catalog.yml']
+  pull_request:
+    branches: [master]
+    paths: ['examples/connect-catalog/**', '.github/workflows/connect-catalog.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/connect-catalog
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run check
+      - name: Compare with the previous contract when available
+        run: |
+          if git cat-file -e HEAD^:examples/connect-catalog/buf.yaml 2>/dev/null; then
+            mkdir "$RUNNER_TEMP/previous"
+            git -C "$GITHUB_WORKSPACE" archive HEAD^:examples/connect-catalog catalog buf.yaml | tar -x -C "$RUNNER_TEMP/previous"
+            bun run buf breaking --against "$RUNNER_TEMP/previous"
+          fi
+      - name: Call the Rust service from TypeScript
+        run: |
+          PATH="$PWD/node_modules/.bin:$PATH" cargo build --locked
+          ./target/debug/catalog &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/health
+          bun test

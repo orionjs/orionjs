@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package catalog.v1;
+
+service CatalogService {
+  rpc PreviewItem(PreviewItemRequest) returns (PreviewItemResponse);
+}
+
+message PreviewItemRequest {
+  string name = 1;
+}
+
+message PreviewItemResponse {
+  string name = 1;
+}
+
+// Attached to an invalid_argument error for each invalid input.
+message FieldViolation {
+  string field = 1;
+  string code = 2;
+}

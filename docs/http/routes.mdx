@@ -3,11 +3,13 @@ title: "Routes and extractors"
 description: "Read path parameters, query strings and JSON bodies, then set response codes and middleware scope."
 ---
 
+Use plain HTTP routes for health checks, webhooks and clients that already expect a specific URL or JSON body. For a new app API, start with [Protobuf and ConnectRPC](/overview/quickstart). Both can run in the same `App`.
+
 An Axum handler declares the parts of the request it needs as function arguments. Use the extractors in `orionrs::prelude` when clients expect [Orion error responses](/http/errors). Put the extractor that consumes the body last.
 
 ## Read an item ID and a JSON body
 
-This route previews a price change without writing to a database. Add `serde` with the `derive` feature as in the [quickstart](/overview/quickstart).
+This route previews a price change without writing to a database. Add `serde` with the `derive` feature as in the [JSON catalog](/http/json-catalog).
 
 ```rust
 use orionrs::prelude::*;
@@ -92,4 +94,6 @@ The last app layer runs first on the way in. It can access `JwtConfig` when conf
 
 ## Fallbacks
 
-Axum returns 404 for an unknown path and 405 for a known path with an unsupported method. `App::fallback` replaces both responses. If you use it to resolve short links, check the method before redirecting.
+By default, Axum returns 404 for an unknown path and 405 for a known path with an unsupported method. `App::fallback` replaces both responses. If you use it to resolve short links, check the method before redirecting.
+
+The [ConnectRPC router](/guides/connectrpc) uses the Axum fallback to dispatch RPCs. Calling `App::fallback` would replace it. Register health checks and webhooks as explicit routes so Axum can match them before the fallback.

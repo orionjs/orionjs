@@ -3,6 +3,8 @@ title: "Error responses"
 description: "Choose the error a client can act on and correlate internal failures with server logs."
 ---
 
+This page describes Orion's HTTP responses. For a [ConnectRPC method](/guides/connectrpc#return-field-errors), return a Connect code and typed details that a generated client can read.
+
 A request can decode correctly and still fail. A customer might try to rename an archived item, or MongoDB might be unavailable. Give the first failure a stable public code. Keep the database message in your logs.
 
 ## Return a domain error

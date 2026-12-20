@@ -1,15 +1,17 @@
 # Orion
 
-Orion helps you build HTTP and GraphQL services, run background jobs and deliver events through MongoDB. The Rust crates and TypeScript packages share data formats so you can move one service at a time.
+Orion helps you build app APIs, run background jobs and deliver events through MongoDB. The Rust crates and TypeScript packages share data formats so you can move one service at a time.
 
 ## Build your first service
 
-Both quickstarts implement `POST /items/preview`. Send a name with spaces around it to see how the service cleans input. Send a blank name to see the field error a form can display. Neither example needs a database.
+For a new Orionrs v5 app, start with **Protobuf and ConnectRPC**. Define `CatalogService.PreviewItem` once in a `.proto` file and call the Rust service from a typed TypeScript client. The [standalone catalog example](examples/connect-catalog/) includes the Buf configuration and Bun scripts. It runs without a database.
 
 | Stack | Start here | Next steps |
 | --- | --- | --- |
-| Orionrs v5 · Rust, Axum and Tokio | [Run the Rust service](https://orionrs.dev/overview/quickstart) | [GraphQL](https://orionrs.dev/graphql/overview) · [MongoDB](https://orionrs.dev/data/mongodb) · [Jobs](https://orionrs.dev/async/jobs) |
+| Orionrs v5 · Rust, Axum and Tokio | [Run the ConnectRPC service and client](https://orionrs.dev/overview/quickstart) | [Add ConnectRPC to an app](https://orionrs.dev/guides/connectrpc) · [MongoDB](https://orionrs.dev/data/mongodb) · [Jobs](https://orionrs.dev/async/jobs) |
 | Orionjs v4 · TypeScript, Node and Bun | [Run the TypeScript API](https://orionrs.dev/v4/overview/quickstart) | [Schemas](https://orionrs.dev/v4/overview/essentials/schema/intro) · [GraphQL](https://orionrs.dev/v4/overview/controllers/resolvers) · [tRPC](https://orionrs.dev/v4/overview/controllers/trpc/intro) |
+
+Use [HTTP routes](https://orionrs.dev/http/json-catalog) for webhooks and existing JSON clients. You can also serve [GraphQL](https://orionrs.dev/graphql/overview) in the same app.
 
 Already running Orionjs? The [migration guide](https://orionrs.dev/guides/migrating-from-v4) walks through comparing responses, reading existing records and rolling out workers alongside Node.
 

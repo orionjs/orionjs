@@ -1,17 +1,16 @@
-//! Orionjs in Rust: an axum server with the jobs, echoes, JWT, errors and logs of Orionjs,
-//! compatible with the clients, data and services of Orionjs apps.
+//! Orion runs Axum routers, jobs and Echoes on Tokio.
+//!
+//! For a new app API, [start with Protobuf and ConnectRPC](https://orionrs.dev/overview/quickstart).
+//! The application passes Connect's Axum router to [`App::routes`] and owns its code generation
+//! and dependencies. Ordinary HTTP routes can share the same listener.
 //!
 //! ```no_run
 //! use orionrs::prelude::*;
 //!
-//! async fn hello() -> Json<serde_json::Value> {
-//!     Json(serde_json::json!({"hello": "rust"}))
-//! }
-//!
 //! #[tokio::main]
 //! async fn main() -> Result<(), orionrs::StartError> {
 //!     App::new()
-//!         .routes(Router::new().route("/hello", get(hello)))
+//!         .routes(Router::new().route("/health", get(|| async { "ok" })))
 //!         .run()
 //!         .await
 //! }

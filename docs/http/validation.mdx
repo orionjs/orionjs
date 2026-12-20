@@ -59,7 +59,7 @@ Two details matter for JavaScript clients. String lengths count UTF-16 code unit
 
 Use `check.has_error("name")` before running an expensive lookup. If the name is taken, call `check.push("name", orionrs::validation::codes::NOT_UNIQUE)`. A unique database index still needs to handle concurrent writes. Inspect `errors()` or `is_valid()` before `finish()` consumes the validator.
 
-Validation leaves your input unchanged. Save the cleaned value, as in the [quickstart](/overview/quickstart). For [GraphQL inputs](/graphql/inputs-and-pagination), apply `trim` with `process_with`.
+Validation leaves your input unchanged. Use the cleaned value, as in the [quickstart](/overview/quickstart). ConnectRPC handlers can send each field and code as a [typed error detail](/guides/connectrpc#return-field-errors). For [GraphQL inputs](/graphql/inputs-and-pagination), apply `trim` with `process_with`.
 
 ## Match a JavaScript client
 

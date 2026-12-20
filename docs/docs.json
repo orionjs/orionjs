@@ -221,11 +221,22 @@
             "groups": [
               {
                 "group": "Get started",
-                "pages": ["overview/introduction", "overview/quickstart", "overview/architecture"]
+                "pages": [
+                  "overview/introduction",
+                  "overview/quickstart",
+                  "guides/connectrpc",
+                  "overview/architecture"
+                ]
               },
               {
                 "group": "HTTP",
-                "pages": ["http/routes", "http/validation", "http/errors", "http/auth"]
+                "pages": [
+                  "http/routes",
+                  "http/json-catalog",
+                  "http/validation",
+                  "http/errors",
+                  "http/auth"
+                ]
               },
               {
                 "group": "GraphQL",

@@ -1,0 +1,22 @@
+{
+  "name": "connect-catalog",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "buf generate",
+    "server": "bun run generate && cargo run --locked",
+    "client": "bun run generate && bun client/catalog.ts",
+    "check": "buf lint && bun run generate && tsc --noEmit"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.4.2",
+    "@connectrpc/connect-web": "^2.4.2"
+  },
+  "devDependencies": {
+    "@bufbuild/buf": "^1.76.0",
+    "@bufbuild/protoc-gen-es": "^2.17.0",
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -3,7 +3,9 @@ title: "Store items in MongoDB"
 description: "Extend the catalog with a write and a lookup, then check how IDs, dates and duplicate keys cross the API."
 ---
 
-The [quickstart](/overview/quickstart) previews an item. To save it, keep `Draft`, `Preview`, `clean_name`, `preview` and `routes` in `src/main.rs`. Replace only `main` with the block below, including the new imports and handlers.
+The handlers below extend the [HTTP catalog](/http/json-catalog). Keep `Draft`, `Preview`, `clean_name`, `preview` and `routes` in `src/main.rs`. Replace only `main` with the block below, including the new imports and handlers.
+
+In a [ConnectRPC service](/guides/connectrpc), store the same `Collection<Item>` on the service struct and return a generated response message. Keep BSON attributes on the storage type so the database schema can evolve separately from the public contract.
 
 ## Save and retrieve an item
 

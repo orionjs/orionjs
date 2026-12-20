@@ -1,9 +1,24 @@
 ---
 title: "Test a service"
-description: "Exercise the quickstart router in memory and verify that a real listener shuts down."
+description: "Exercise a generated client against Rust, test a JSON route in memory and verify graceful shutdown."
 ---
 
-Start with the [catalog quickstart](/overview/quickstart). Add the following tests to the bottom of `src/main.rs`. Keep the test dependencies in the development section so the production binary can use the same manifest.
+## Test the ConnectRPC catalog
+
+Start the [quickstart](/overview/quickstart) with `bun run server`. From another terminal in the same directory, run the checks and integration tests.
+
+```bash
+bun run check
+bun test
+```
+
+The first command lints the Protobuf schema, regenerates TypeScript and checks the client types. The [tests](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/client/catalog.test.ts) call the running Rust service. They check the binary response content type, the trimmed name, typed field errors for blank and oversized names, JSON on the same RPC and the separate health route.
+
+When changing an existing API, [compare the schema](/guides/connectrpc#evolve-the-contract) with the last deployed version. A test using two freshly generated peers can pass while an older app still depends on a deleted field.
+
+## Test the HTTP catalog in memory
+
+For the [plain JSON catalog](/http/json-catalog), add the following tests to the bottom of `src/main.rs`. Keep the test dependencies in the development section so the production binary can use the same manifest.
 
 ```bash
 cargo add --dev tower@0.5 --features util
@@ -11,7 +26,7 @@ cargo add --dev serde_json@1
 cargo add --dev tokio@1 --features io-util,time
 ```
 
-## Check the client response
+### Check the client response
 
 A 400 alone cannot tell you whether the body failed to decode or the form failed validation. Assert the public error key too.
 
@@ -36,7 +51,7 @@ async fn blank_names_reach_validation() {
 
 `oneshot` runs the router you give it. To include middleware installed through `App`, run a listener.
 
-## Make a real request and stop the app
+### Make a real request and stop the app
 
 The OS assigns a free port. The client requests connection close, reads the full response and signals shutdown. A timeout turns a stalled shutdown into a test failure.
 

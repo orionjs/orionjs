@@ -1,0 +1,9 @@
+version: v2
+modules:
+  - path: .
+    includes:
+      - catalog
+lint:
+  use: [STANDARD]
+breaking:
+  use: [FILE]

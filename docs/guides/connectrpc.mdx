@@ -1,0 +1,142 @@
+---
+title: "Add ConnectRPC to an app"
+description: "Mount a generated Rust service in Orionrs, authenticate a method and handle typed errors in a browser."
+---
+
+The [catalog starter](https://github.com/orionjs/orionjs/tree/master/examples/connect-catalog) uses [Connect for Rust](https://github.com/connectrpc/connect-rust) and [Connect-Web](https://connectrpc.com/docs/web/getting-started/) directly. The app owns the dependencies, schema and generated code. When upgrading Connect, check that its router still uses the same Axum version as Orionrs. The starter uses Axum 0.8.
+
+## Generate the server
+
+Start with a working Orionrs app. These versions match the [quickstart](/overview/quickstart). Enable `axum` for router integration and `json` to accept the Protobuf JSON representation alongside binary requests.
+
+```bash
+cargo add connectrpc@0.10 --no-default-features --features axum,json
+cargo add connectrpc-build@0.10 --build
+cargo add buffa@0.9
+cargo add serde@1 --features derive
+```
+
+Copy [buf.yaml](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/buf.yaml), [catalog/v1/catalog.proto](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/catalog/v1/catalog.proto) and [build.rs](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/build.rs) to your crate, preserving their paths. If you already have a build script, add the generation step to it. Install the [Buf CLI](https://buf.build/docs/cli/installation/) on your build path or use the starter's local Bun scripts.
+
+```rust
+pub mod proto {
+    connectrpc::include_generated!();
+}
+```
+
+The generated module contains `proto::catalog::v1::CatalogService`. Implement that trait on your service struct as in [src/main.rs](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/src/main.rs). Put shared database handles and clients on the struct. To add a service file, include its path in `build.rs` and its directory in `buf.yaml` and Cargo's change tracking.
+
+## Mount the router
+
+Register all RPC services on one Connect router. The `axum` feature supplies the conversion to an ordinary Axum router.
+
+```rust
+use std::sync::Arc;
+use orionrs::prelude::*;
+
+fn app(catalog: Catalog) -> App {
+    let rpc = connectrpc::Router::new().add_service(Arc::new(catalog));
+    let health = Router::new().route("/health", get(|| async { "ok" }));
+    App::new().routes(health).routes(rpc.into_axum_router())
+}
+```
+
+Explicit routes take precedence. Connect dispatches unmatched paths through the Axum fallback. A second custom fallback can conflict or replace the RPC handler. If the app already uses `App::fallback`, mount the Connect service under its own prefix instead.
+
+```rust
+let api = Router::new().nest_service("/rpc", rpc.into_axum_service());
+let app = App::new().routes(api);
+```
+
+Include `/rpc` in the client's `baseUrl` for this layout. Axum strips the prefix before Connect sees the method path. Keep [Echoes](/async/echoes) on its own endpoint. Its internal request envelope and authentication differ from Connect's.
+
+## Call from the browser
+
+The starter's [Buf generation config](https://github.com/orionjs/orionjs/blob/master/examples/connect-catalog/buf.gen.yaml) uses the local `protoc-gen-es` plugin. In an existing Bun project, install the runtime and development tools, copy that config beside `buf.yaml` and run generation there.
+
+```bash
+bun add @bufbuild/protobuf@2 @connectrpc/connect@2 @connectrpc/connect-web@2
+bun add --dev @bufbuild/buf @bufbuild/protoc-gen-es@2
+bun run buf generate
+```
+
+Use a dedicated output directory. The starter sets `clean: true`, so Buf replaces `client/gen` on each run. In a browser module inside `client/`, create the client directly.
+
+```ts
+import {createClient} from '@connectrpc/connect'
+import {createConnectTransport} from '@connectrpc/connect-web'
+import {CatalogService} from './gen/catalog/v1/catalog_pb'
+
+const transport = createConnectTransport({
+  baseUrl: window.location.origin,
+  useBinaryFormat: true,
+})
+const catalog = createClient(CatalogService, transport)
+const preview = await catalog.previewItem({name: '  Notebook  '})
+```
+
+A same-origin deployment can proxy the RPC path to Orion. For a separate API origin, set the full API URL and configure [CORS for Connect](https://connectrpc.com/docs/cors/) on the proxy or an [app layer](/http/routes#middleware). Allow your frontend origin, preflight requests and any authorization headers you send.
+
+## Return field errors
+
+`Validator::finish` returns Orion's `Error::Validation`. The starter maps it to `invalid_argument` and attaches one `FieldViolation` per field with `ErrorDetail::from_message`. The client decodes the details using the generated message schema.
+
+```ts
+import {Code, ConnectError} from '@connectrpc/connect'
+import {FieldViolationSchema} from './gen/catalog/v1/catalog_pb'
+
+try {
+  await catalog.previewItem({name: ' '})
+} catch (error) {
+  if (!(error instanceof ConnectError) || error.code !== Code.InvalidArgument) throw error
+  const violations = error.findDetails(FieldViolationSchema)
+  if (!violations.length) throw error
+  for (const {field, code} of violations) console.log(field, code)
+}
+```
+
+Map domain errors where you know their meaning. For example, an `Error::User` with code `itemNotFound` can become `ConnectError::not_found("Item not found")`. If clients need a more specific business code, define a detail message in the contract. Log unexpected failures on the server and return a generic `internal` error.
+
+## Authenticate a method
+
+The starter's preview is public. To protect it, configure [JWT verification](/http/auth) and rename `_ctx` to `ctx` in `preview_item`. Connect makes Orion's verifier available in the request extensions. Check it before doing any work.
+
+```rust
+#[derive(serde::Deserialize)]
+struct Claims {
+    sub: String,
+}
+
+fn require_user(ctx: &RequestContext) -> Result<String, ConnectError> {
+    let verifier = ctx.extensions().get::<JwtConfig>()
+        .ok_or_else(|| ConnectError::internal("Missing JWT configuration"))?;
+    match verifier.verify::<Claims>(ctx.headers()) {
+        Ok(Some(claims)) => Ok(claims.sub),
+        Ok(None) | Err(Error::Auth(_)) => Err(ConnectError::unauthenticated("Sign in")),
+        Err(_) => Err(ConnectError::internal("Authentication unavailable")),
+    }
+}
+```
+
+Call `let user_id = require_user(&ctx)?;` inside the protected method. Check that user's access to the requested resource and return `permission_denied` if necessary. Pass the bearer token in the client's call options.
+
+```ts
+await catalog.previewItem({name: 'Notebook'}, {
+  headers: {Authorization: 'Bearer ' + token},
+})
+```
+
+## Evolve the contract
+
+Keep package names, service names, method names and field numbers stable. Reserve deleted field numbers and names. Use `optional` when a missing scalar has a different meaning from its default value. The catalog treats a missing name and an empty string alike.
+
+Save a baseline before an edit, or download one from the last deployed build. From the starter directory, use Buf to compare the proposed contract with that baseline.
+
+```bash
+bun run buf build -o /tmp/catalog-before.binpb
+# Edit catalog/v1/catalog.proto
+bun run buf breaking --against /tmp/catalog-before.binpb
+bun run check
+```
+
+Restart `bun run server` to regenerate both sides. For automatic restarts during development, run `watchexec --restart --watch catalog --watch src -- bun run server` with [Watchexec](https://github.com/watchexec/watchexec) installed. Run [the client tests](/guides/testing) against the new server before deploying.

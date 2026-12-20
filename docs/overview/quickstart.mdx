@@ -1,55 +1,66 @@
 ---
-title: "Run your first service"
-description: "Build a catalog preview endpoint and check its success and error responses without a database."
+title: "Build a ConnectRPC app"
+description: "Call a Rust service from TypeScript using one Protobuf contract and display a typed field error."
 ---
 
-You'll create a service that trims an item name and checks whether it fits on a label. It returns the preview without saving anything. Use a recent stable Rust toolchain on Linux or macOS and keep a second terminal open for `curl`.
+The catalog previews an item name before you save it. You can call it from TypeScript with autocomplete for the method, input and response.
 
-## Create the project
-
-```bash
-cargo new catalog
-cd catalog
-cargo add orionrs@5.8
-cargo add tokio@1 --features macros,rt-multi-thread
-cargo add serde@1 --features derive
+```ts
+const preview = await catalog.previewItem({name: '  Notebook  '})
+console.log(preview.name) // Notebook
 ```
 
-## Add two routes
+## Start the catalog
 
-Replace `src/main.rs` with the following code. Keeping `routes()` separate lets the [tests](/guides/testing) run the same router without starting a server.
+Use Rust 1.89 or newer, [Bun](https://bun.sh/) and Git. The [starter](https://github.com/orionjs/orionjs/tree/master/examples/connect-catalog) is a standalone app with its own lockfiles. It uses the published Orionrs crate and runs without MongoDB.
 
-```rust src/main.rs
-use orionrs::prelude::*;
-use serde::{Deserialize, Serialize};
+```bash
+git clone --depth 1 https://github.com/orionjs/orionjs.git
+cp -R orionjs/examples/connect-catalog catalog
+cd catalog
+bun install --frozen-lockfile --ignore-scripts
+bun run server
+```
 
-#[derive(Deserialize)]
-struct Draft {
-    name: Option<String>,
+Bun puts the local Buf CLI on the build path. Buf generates the TypeScript service descriptor and Cargo runs `connectrpc-build` to generate the Rust service trait and messages. Wait for the listening message on port 3000. The first Rust build takes the longest.
+
+## Call it from TypeScript
+
+In another terminal, open the same `catalog` directory. The first call prints `Notebook`. The second prints `name required` and exits with status 1.
+
+```bash
+bun run client
+bun run client '   '
+```
+
+The client in `client/catalog.ts` uses Connect-Web with `useBinaryFormat: true`. On a validation failure it reads a `FieldViolation` detail. A form can use the field and code to choose where to show a translated message.
+
+If port 3000 is busy, start the server with `PORT=3100 bun run server` and run the client with `CATALOG_URL=http://127.0.0.1:3100 bun run client`.
+
+## Follow the contract
+
+Open `catalog/v1/catalog.proto`. Rust and TypeScript share the service, request and response definitions.
+
+```protobuf
+service CatalogService {
+  rpc PreviewItem(PreviewItemRequest) returns (PreviewItemResponse);
 }
 
-#[derive(Serialize)]
-struct Preview {
-    name: String,
+message PreviewItemRequest {
+  string name = 1;
 }
 
-fn clean_name(raw: Option<&str>) -> Result<String> {
-    let name = orionrs::js::trim(raw.unwrap_or_default());
-    let mut check = Validator::new();
-    check.string("name", Some(name)).required().max_len(80);
-    check.finish()?;
-    Ok(name.to_owned())
+message PreviewItemResponse {
+  string name = 1;
 }
+```
 
-async fn preview(Json(draft): Json<Draft>) -> Result<Json<Preview>> {
-    let name = clean_name(draft.name.as_deref())?;
-    Ok(Json(Preview { name }))
-}
+In `src/main.rs`, `Catalog` implements the generated `CatalogService` trait. It trims the name, runs Orion's [validator](/http/validation) and returns the cleaned value. The app mounts Connect's Axum router alongside a health check.
 
+```rust
 fn routes() -> Router {
-    Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .route("/items/preview", post(preview))
+    let rpc = connectrpc::Router::new().add_service(Arc::new(Catalog));
+    rpc.into_axum_router().route("/health", get(|| async { "ok" }))
 }
 
 #[tokio::main]
@@ -58,45 +69,17 @@ async fn main() -> Result<(), orionrs::StartError> {
 }
 ```
 
-`Json<Draft>` reads the request body. The field is optional during decoding so an omitted name reaches `clean_name`. That lets the form display the same field error for a missing name and a blank one.
+## Inspect the same method with curl
 
-## Start the server
-
-```bash
-cargo run --bin catalog
-```
-
-Wait for the listening message. The first build downloads and compiles the dependencies. If another process uses port 3000, run `PORT=3100 cargo run --bin catalog` and change the port in the next commands.
-
-## Check the result
-
-In the second terminal, run both requests. The first should print `ok`.
+Connect also accepts the Protobuf JSON representation. The following request returns `{"name":"Notebook"}`. Send `{}` to see an HTTP 400 with code `invalid_argument`.
 
 ```bash
-curl -i http://localhost:3000/health
-curl -i http://localhost:3000/items/preview \
+curl -i http://127.0.0.1:3000/catalog.v1.CatalogService/PreviewItem \
   -H 'Content-Type: application/json' -d '{"name":"  Notebook  "}'
 ```
 
-The preview returns HTTP 200 and the trimmed name.
+## Change a field
 
-```json
-{"name":"Notebook"}
-```
+Add `bool trimmed = 2;` to `PreviewItemResponse`. In the Rust response initializer, add `trimmed: name != request.name,` before `..Default::default()`. Restart `bun run server` and print `preview.trimmed` in the client. Running `bun run client` now shows whether the service removed whitespace.
 
-Now send a name containing only spaces.
-
-```bash
-curl -i http://localhost:3000/items/preview \
-  -H 'Content-Type: application/json' -d '{"name":"   "}'
-```
-
-The response has HTTP status 400. A client can read `validationErrors.name` to select the message beside that input.
-
-```json
-{"error":"validationError","message":"Validation Error","validationErrors":{"name":"required"},"labels":{}}
-```
-
-Try `{"name":42}`. This time the error code is `invalidJson` because a number cannot decode as a string. The handler never runs.
-
-Stop the server with Ctrl+C. You can now [test the router](/guides/testing), [save an item in MongoDB](/data/mongodb) or [deploy the catalog](/guides/deploying).
+Run [the tests](/guides/testing) or [deploy the catalog](/guides/deploying). To use your own schema, see [Add ConnectRPC to an app](/guides/connectrpc). For webhooks and clients that need a specific REST path, see the [HTTP catalog](/http/json-catalog).

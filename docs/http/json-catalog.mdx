@@ -1,0 +1,104 @@
+---
+title: "Serve a JSON catalog"
+description: "Build a plain HTTP endpoint and check its success and error responses without a database."
+---
+
+Use this version of the catalog when a client expects `POST /items/preview` with a specific JSON body. For a new app with a generated client, follow the [ConnectRPC quickstart](/overview/quickstart).
+
+The service trims an item name and checks whether it fits on a label. It returns the preview without saving anything. Use a recent stable Rust toolchain on Linux or macOS and keep a second terminal open for `curl`.
+
+## Create the project
+
+```bash
+cargo new catalog
+cd catalog
+cargo add orionrs@5.8
+cargo add tokio@1 --features macros,rt-multi-thread
+cargo add serde@1 --features derive
+```
+
+## Add two routes
+
+Replace `src/main.rs` with the following code. Keeping `routes()` separate lets the [tests](/guides/testing) run the same router without starting a server.
+
+```rust src/main.rs
+use orionrs::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+struct Draft {
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Preview {
+    name: String,
+}
+
+fn clean_name(raw: Option<&str>) -> Result<String> {
+    let name = orionrs::js::trim(raw.unwrap_or_default());
+    let mut check = Validator::new();
+    check.string("name", Some(name)).required().max_len(80);
+    check.finish()?;
+    Ok(name.to_owned())
+}
+
+async fn preview(Json(draft): Json<Draft>) -> Result<Json<Preview>> {
+    let name = clean_name(draft.name.as_deref())?;
+    Ok(Json(Preview { name }))
+}
+
+fn routes() -> Router {
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/items/preview", post(preview))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), orionrs::StartError> {
+    App::new().routes(routes()).run().await
+}
+```
+
+`Json<Draft>` reads the request body. The field is optional during decoding so an omitted name reaches `clean_name`. That lets the form display the same field error for a missing name and a blank one.
+
+## Start the server
+
+```bash
+cargo run --bin catalog
+```
+
+Wait for the listening message. The first build downloads and compiles the dependencies. If another process uses port 3000, run `PORT=3100 cargo run --bin catalog` and change the port in the next commands.
+
+## Check the result
+
+In the second terminal, run both requests. The first should print `ok`.
+
+```bash
+curl -i http://localhost:3000/health
+curl -i http://localhost:3000/items/preview \
+  -H 'Content-Type: application/json' -d '{"name":"  Notebook  "}'
+```
+
+The preview returns HTTP 200 and the trimmed name.
+
+```json
+{"name":"Notebook"}
+```
+
+Now send a name containing only spaces.
+
+```bash
+curl -i http://localhost:3000/items/preview \
+  -H 'Content-Type: application/json' -d '{"name":"   "}'
+```
+
+The response has HTTP status 400. A client can read `validationErrors.name` to select the message beside that input.
+
+```json
+{"error":"validationError","message":"Validation Error","validationErrors":{"name":"required"},"labels":{}}
+```
+
+Try `{"name":42}`. This time the error code is `invalidJson` because a number cannot decode as a string. The handler never runs.
+
+Stop the server with Ctrl+C. You can now [test the router](/guides/testing), [save an item in MongoDB](/data/mongodb) or [deploy the catalog](/guides/deploying).
