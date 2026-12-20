@@ -60,14 +60,14 @@ impl EchoRequest for MaybeName {
 fn echoes() -> Echoes {
     Echoes::new()
         .password("test-secret")
-        .request(|params: GreetParams| async move {
+        .json_request(|params: GreetParams| async move {
             Ok(Greeting {
                 message: format!("Hello {}", params.name),
                 at: params.at,
                 tags: params.tags.map_or(0, |tags| tags.len()),
             })
         })
-        .request(|params: FindUser| async move {
+        .json_request(|params: FindUser| async move {
             match params.user_id.as_deref() {
                 Some("missing") => {
                     Err(Error::user_with_extra("notFound", "User was not found", json!({"id": 1})))
@@ -76,8 +76,8 @@ fn echoes() -> Echoes {
                 None => Err(Error::validation([("userId", "required"), ("name", "notString")])),
             }
         })
-        .request(|_: Crash| async move { Err(Error::internal("database is down")) })
-        .request(|params: MaybeName| async move { Ok(params.name.into()) })
+        .json_request(|_: Crash| async move { Err(Error::internal("database is down")) })
+        .json_request(|params: MaybeName| async move { Ok(params.name.into()) })
 }
 
 async fn router() -> axum::Router {

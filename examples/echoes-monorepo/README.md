@@ -38,7 +38,7 @@ The order total is 1290 and the payment is 500, both in USD cents. Try `missing`
 
 ## Keep a JSON caller or receiver
 
-For new Rust services, use Protobuf as in this example. Both API crates mark their methods `dual`. [Checkout](src/lib.rs) and [Payments](services/payments/server/src/lib.rs) call `.with_protobuf()` on their generated clients by default. Both servers use `dual_request` so existing JSON callers can still connect.
+[Checkout](src/lib.rs) and [Payments](services/payments/server/src/lib.rs) use `Client::new(requester)`, which sends Protobuf by default in this checkout. Both API crates mark their methods `, dual` so callers can choose JSON with `.with_json()`. Both servers use `dual_request` to accept either format.
 
 When a destination only accepts JSON, including a Node service using `@orion-js/echoes`, disable Protobuf on the caller for that hop.
 
@@ -59,10 +59,12 @@ Checkout and the contract tests run without a database. To try [publishing and r
 MONGO_URL=mongodb://127.0.0.1:3003/echoes_demo cargo run --example order_event
 ```
 
-Wait for the matching event ID in the output. The program exits automatically after receiving its event.
+The example calls `publish` and registers `event` without a format flag. Wait for the matching event ID in the output. The program exits automatically after receiving its event.
 
 ## Add an operation
 
-Define a distinct input type for each method in the owning API crate. Derive `prost::Message`, `Serialize` and `Deserialize` on the input and response types. Mark the `fn` entry in `echo_api!` with `, dual` and register its handler with `dual_request`. Unmarked client methods always send JSON. Keep the method string, event topic, Serde field names and Protobuf tags stable across releases.
+Define a distinct input type for each method in the owning API crate. Derive `prost::Message` on the input and response types. For Protobuf, leave the `fn` entry in `echo_api!` unmarked and register the handler with `request`.
+
+For an operation that also needs JSON, add `Serialize` and `Deserialize`, mark the method `, dual` and use `dual_request`. For JSON only, use `, json` and `json_request`. Keep the method string, event topic, Serde field names and Protobuf tags stable across releases.
 
 Other services depend on the API crate through [workspace dependencies](Cargo.toml). Keep the dependency graph acyclic. Put a type in `shop-types` only when it has the same meaning across services.

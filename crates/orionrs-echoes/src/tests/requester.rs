@@ -64,8 +64,8 @@ impl EchoRequest for MaybeName {
 fn receiver() -> Echoes {
     Echoes::new()
         .password("test-secret")
-        .request(|params: Greet| async move { Ok(Greeting { message: format!("Hello {}", params.name), at: params.at }) })
-        .request(|params: FindUser| async move {
+        .json_request(|params: Greet| async move { Ok(Greeting { message: format!("Hello {}", params.name), at: params.at }) })
+        .json_request(|params: FindUser| async move {
             match params.user_id.as_deref() {
                 Some("missing") => Err(Error::user_with_extra("notFound", "User was not found", json!({"id": 1}))),
                 Some("forbidden") => Err(Error::permissions("users.read")),
@@ -77,11 +77,11 @@ fn receiver() -> Echoes {
                 )),
             }
         })
-        .request(|_: Slow| async move {
+        .json_request(|_: Slow| async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
             Ok(true)
         })
-        .request(|params: MaybeName| async move { Ok(params.name.into()) })
+        .json_request(|params: MaybeName| async move { Ok(params.name.into()) })
 }
 
 #[derive(Default)]
@@ -153,17 +153,17 @@ async fn calls_a_request_echo() {
     let (address, _) = serve().await;
     let requester = requester(address, "test-secret").await;
     let at = DateTime::from_millis(1_785_844_800_123);
-    let greeting = requester.request("users", &Greet { name: "Ada <b>".to_string(), at }).await.unwrap();
+    let greeting = requester.request_json("users", &Greet { name: "Ada <b>".to_string(), at }).await.unwrap();
     assert_eq!(greeting, Greeting { message: "Hello Ada <b>".to_string(), at });
 
-    let found: Value = requester.call("users", "findUser", json!({"userId": "1"})).await.unwrap();
+    let found: Value = requester.call_json("users", "findUser", json!({"userId": "1"})).await.unwrap();
     assert_eq!(found, json!({"ok": true}));
 
     // A URL instead of a service name, like `getServiceURL`.
     let url = format!("http://{address}/echoes-services");
-    let name: Option<String> = requester.call(&url, "maybeName", json!({"name": "Ada"})).await.unwrap();
+    let name: Option<String> = requester.call_json(&url, "maybeName", json!({"name": "Ada"})).await.unwrap();
     assert_eq!(name.as_deref(), Some("Ada"));
-    let name: Option<String> = requester.call(&url, "maybeName", json!({})).await.unwrap();
+    let name: Option<String> = requester.call_json(&url, "maybeName", json!({})).await.unwrap();
     assert_eq!(name, None);
 }
 
@@ -173,7 +173,7 @@ async fn sends_the_js_body() {
     let requester = requester(address, "test-secret").await;
     let before = DateTime::now().timestamp_millis();
     let url = format!("http://{address}/capture");
-    let answer: Option<String> = requester.call(&url, "greet", json!({"name": "Ada"})).await.unwrap();
+    let answer: Option<String> = requester.call_json(&url, "greet", json!({"name": "Ada"})).await.unwrap();
     assert_eq!(answer, None);
 
     let (body, agent) = server.captured.lock().unwrap()[0].clone();
@@ -194,14 +194,14 @@ async fn rethrows_user_and_validation_errors() {
     let requester = requester(address, "test-secret").await;
     let find = |user_id: Option<&str>| FindUser { user_id: user_id.map(str::to_string) };
 
-    let error = requester.request("users", &find(Some("missing"))).await.unwrap_err();
+    let error = requester.request_json("users", &find(Some("missing"))).await.unwrap_err();
     assert!(matches!(
         &error,
         Error::User { code, message, extra: Some(extra) }
             if code == "notFound" && message == "User was not found" && *extra == json!({"id": 1})
     ));
 
-    let error = requester.request("users", &find(None)).await.unwrap_err();
+    let error = requester.request_json("users", &find(None)).await.unwrap_err();
     let Error::Validation { errors, labels } = &error else { panic!("expected a validation error, got {error:?}") };
     let pairs = |entries: &[(&str, &str)]| entries.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect::<Vec<_>>();
     let codes: Vec<(String, String)> = errors.iter().map(|(key, code)| (key.clone(), code.to_string())).collect();
@@ -231,32 +231,32 @@ async fn makes_other_errors_internal() {
     let requester = requester(address, "test-secret").await;
     let find = |user_id: &str| FindUser { user_id: Some(user_id.to_string()) };
 
-    let error = requester.request("users", &find("forbidden")).await.unwrap_err();
+    let error = requester.request_json("users", &find("forbidden")).await.unwrap_err();
     assert_eq!(
         internal_message(error),
         "Echoes request error calling users/findUser: Client is not allowed to perform this action [users.read]"
     );
-    let error = requester.request("users", &find("crash")).await.unwrap_err();
+    let error = requester.request_json("users", &find("crash")).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request error calling users/findUser: database is down");
 
     let wrong_key = self::requester(address, "wrong").await;
-    let error = wrong_key.request("users", &find("1")).await.unwrap_err();
+    let error = wrong_key.request_json("users", &find("1")).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request error calling users/findUser: Echoes invalid signature");
 
-    let error = requester.call::<Value>("billing", "getInvoice", json!({})).await.unwrap_err();
+    let error = requester.call_json::<Value>("billing", "getInvoice", json!({})).await.unwrap_err();
     assert_eq!(
         internal_message(error),
         "Echoes request network error calling billing/getInvoice: No URL found in echoes config for service billing"
     );
 
     let created = format!("http://{address}/created");
-    let error = requester.call::<Value>(&created, "greet", json!({})).await.unwrap_err();
+    let error = requester.call_json::<Value>(&created, "greet", json!({})).await.unwrap_err();
     assert!(internal_message(error).ends_with(": Wrong status code 201"));
 
-    let error = requester.call::<u32>("users", "maybeName", json!({"name": "Ada"})).await.unwrap_err();
+    let error = requester.call_json::<u32>("users", "maybeName", json!({"name": "Ada"})).await.unwrap_err();
     assert!(internal_message(error).starts_with("Invalid answer of users/maybeName: "));
 
-    let error = Echoes::new().password("test-secret").requester().call::<Value>("users", "greet", json!({})).await.unwrap_err();
+    let error = Echoes::new().password("test-secret").requester().call_json::<Value>("users", "greet", json!({})).await.unwrap_err();
     assert_eq!(
         internal_message(error),
         "Echoes request network error calling users/greet: No URL found in echoes config for service users"
@@ -270,11 +270,11 @@ async fn calls_before_echoes_start_with_what_was_set_after_taking_the_requester(
     let requester = echoes.requester();
     let echoes = echoes.password("test-secret").service("users", format!("http://{address}/echoes-services"));
 
-    let found: Value = requester.call("users", "findUser", json!({"userId": "1"})).await.unwrap();
+    let found: Value = requester.call_json("users", "findUser", json!({"userId": "1"})).await.unwrap();
     assert_eq!(found, json!({"ok": true}));
 
     let echoes = echoes.password("wrong");
-    let error = requester.call::<Value>("users", "findUser", json!({"userId": "1"})).await.unwrap_err();
+    let error = requester.call_json::<Value>("users", "findUser", json!({"userId": "1"})).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request error calling users/findUser: Echoes invalid signature");
     drop(echoes);
 }
@@ -284,7 +284,7 @@ async fn times_out() {
     let (address, _) = serve().await;
     let requester = requester(address, "test-secret").await.timeout(Duration::from_millis(100));
     let started = Instant::now();
-    let error = requester.request("users", &Slow {}).await.unwrap_err();
+    let error = requester.request_json("users", &Slow {}).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request network error calling users/slow: Echoes request timed out after 100ms");
     assert!(started.elapsed() < Duration::from_secs(1));
 }
@@ -294,7 +294,7 @@ async fn refuses_to_call_without_a_password() {
     let (address, server) = serve().await;
     let requester = requester(address, "").await;
     let url = format!("http://{address}/capture");
-    let error = requester.call::<Value>(&url, "greet", json!({})).await.unwrap_err();
+    let error = requester.call_json::<Value>(&url, "greet", json!({})).await.unwrap_err();
     assert!(internal_message(error).starts_with("The echoes password is missing"));
     assert!(server.captured.lock().unwrap().is_empty());
 }
@@ -319,47 +319,47 @@ impl EchoRequest for FlakyPing {
     const RETRIES: Option<u32> = Some(1);
 }
 
-/// `send` calls `EchoRequest::SERVICE`; the request's retries and timeout apply unless the
-/// requester set its own.
+/// `send_json` uses `EchoRequest::SERVICE` and the request's retries and timeout unless
+/// the requester overrides them.
 #[tokio::test]
 async fn sends_with_the_options_of_the_request() {
     let (address, server) = serve().await;
     let requester = requester(address, "test-secret").await;
     let timed_out = |millis: u32| format!("Echoes request network error calling users/slow: Echoes request timed out after {millis}ms");
-    let error = requester.send(&SlowUsers {}).await.unwrap_err();
+    let error = requester.send_json(&SlowUsers {}).await.unwrap_err();
     assert_eq!(internal_message(error), timed_out(100));
-    let error = requester.request("users", &SlowUsers {}).await.unwrap_err();
+    let error = requester.request_json("users", &SlowUsers {}).await.unwrap_err();
     assert_eq!(internal_message(error), timed_out(100));
-    let error = requester.clone().timeout(Duration::from_millis(50)).send(&SlowUsers {}).await.unwrap_err();
+    let error = requester.clone().timeout(Duration::from_millis(50)).send_json(&SlowUsers {}).await.unwrap_err();
     assert_eq!(internal_message(error), timed_out(50));
 
-    assert_eq!(requester.send(&FlakyPing {}).await.unwrap(), "ok");
+    assert_eq!(requester.send_json(&FlakyPing {}).await.unwrap(), "ok");
     assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
     server.attempts.store(0, Ordering::SeqCst);
-    let error = requester.clone().retries(0).send(&FlakyPing {}).await.unwrap_err();
+    let error = requester.clone().retries(0).send_json(&FlakyPing {}).await.unwrap_err();
     assert!(internal_message(error).ends_with("Request failed with status code 503"));
 
     let at = DateTime::from_millis(0);
-    let error = requester.send(&Greet { name: "Ada".to_string(), at }).await.unwrap_err();
+    let error = requester.send_json(&Greet { name: "Ada".to_string(), at }).await.unwrap_err();
     assert_eq!(internal_message(error), "Echo request greet has no service (EchoRequest::SERVICE)");
 }
 
 #[tokio::test]
 async fn retries_failed_calls() {
     let (address, server) = serve().await;
-    let error = requester(address, "test-secret").await.call::<String>("flaky", "ping", json!({})).await.unwrap_err();
+    let error = requester(address, "test-secret").await.call_json::<String>("flaky", "ping", json!({})).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request network error calling flaky/ping: Request failed with status code 503");
 
     server.attempts.store(0, Ordering::SeqCst);
     let started = Instant::now();
-    let answer: String = requester(address, "test-secret").await.retries(1).call("flaky", "ping", json!({})).await.unwrap();
+    let answer: String = requester(address, "test-secret").await.retries(1).call_json("flaky", "ping", json!({})).await.unwrap();
     assert_eq!(answer, "ok");
     assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
     assert!(started.elapsed() >= Duration::from_millis(200));
 
     // A truncated JSON envelope is retried even when the transport returned 200.
     server.attempts.store(0, Ordering::SeqCst);
-    let answer: String = requester(address, "test-secret").await.retries(1).call("flaky", "truncated", json!({})).await.unwrap();
+    let answer: String = requester(address, "test-secret").await.retries(1).call_json("flaky", "truncated", json!({})).await.unwrap();
     assert_eq!(answer, "ok");
     assert_eq!(server.attempts.load(Ordering::SeqCst), 2);
 
@@ -368,7 +368,7 @@ async fn retries_failed_calls() {
     let closed = format!("http://{}/echoes-services", listener.local_addr().unwrap());
     drop(listener);
     let started = Instant::now();
-    let error = requester(address, "test-secret").await.retries(2).call::<Value>(&closed, "ping", json!({})).await.unwrap_err();
+    let error = requester(address, "test-secret").await.retries(2).call_json::<Value>(&closed, "ping", json!({})).await.unwrap_err();
     assert!(internal_message(error).starts_with(&format!("Echoes request network error calling {closed}/ping: client error (Connect)")));
     assert!(started.elapsed() >= Duration::from_millis(400));
 }
@@ -377,7 +377,7 @@ async fn retries_failed_calls() {
 async fn decodes_undefined_like_params() {
     let (address, _) = serve().await;
     let requester = requester(address, "test-secret").await;
-    let answer: Value = requester.call(&format!("http://{address}/undefined"), "any", json!({})).await.unwrap();
+    let answer: Value = requester.call_json(&format!("http://{address}/undefined"), "any", json!({})).await.unwrap();
     assert_eq!(answer, json!({"a": null, "b": [1, null], "c": {"d": null}}));
 
     // `call_bson`: the answer as parsed, with its `undefined` properties (items are `null`).
@@ -394,7 +394,7 @@ where
     P: EchoRequest + Serialize,
     P::Response: serde::de::DeserializeOwned,
 {
-    requester.request(service, params).await
+    requester.request_json(service, params).await
 }
 
 #[tokio::test]
@@ -402,7 +402,7 @@ async fn follows_redirects() {
     let (address, _) = serve().await;
     let requester = requester(address, "test-secret").await;
     let url = format!("http://{address}/redirect");
-    let name: Option<String> = requester.call(&url, "maybeName", json!({"name": "Ada"})).await.unwrap();
+    let name: Option<String> = requester.call_json(&url, "maybeName", json!({"name": "Ada"})).await.unwrap();
     assert_eq!(name.as_deref(), Some("Ada"));
 }
 

@@ -34,7 +34,7 @@ pub trait EchoEvent {
 
 /// The params of a request echo, named after its method, and what it answers.
 ///
-/// [`crate::Requester::send_protobuf`] and [`crate::Requester::send`] use `SERVICE`.
+/// [`crate::Requester::send`] and [`crate::Requester::send_json`] use `SERVICE`.
 /// The request's `RETRIES` and `TIMEOUT` apply unless the caller sets its own with
 /// [`crate::Requester::retries`] or [`crate::Requester::timeout`].
 ///
@@ -63,16 +63,16 @@ pub trait EchoEvent {
 /// }
 ///
 /// let query = GetUser { user_id: "1".into() };
-/// let user = requester.send_protobuf(&query).await?;
+/// let user = requester.send(&query).await?;
 /// // A caller with a tighter deadline can override the defaults.
-/// let user = requester.retries(0).timeout(Duration::from_secs(2)).send_protobuf(&query).await?;
+/// let user = requester.retries(0).timeout(Duration::from_secs(2)).send(&query).await?;
 /// # let _ = user.name;
 /// # Ok(()) }
 /// ```
 pub trait EchoRequest {
     const METHOD: &'static str;
     type Response;
-    /// The destination for `send_protobuf` and `send`, either a name from
+    /// The destination for `send` and `send_json`, either a name from
     /// [`crate::Echoes::service`] or a URL.
     const SERVICE: Option<&'static str> = None;
     /// Retries of a failed call, unless the requester set its own ([`crate::Requester::retries`]).
@@ -95,7 +95,7 @@ pub trait EchoRequest {
 ///     type Response = orionrs_echoes::OrUndefined<String>;
 /// }
 ///
-/// let echoes = orionrs_echoes::Echoes::new().request(|params: FindName| async move {
+/// let echoes = orionrs_echoes::Echoes::new().json_request(|params: FindName| async move {
 ///     Ok(orionrs_echoes::OrUndefined(Some(params.id).filter(|id| !id.is_empty())))
 /// });
 /// ```

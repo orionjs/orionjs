@@ -108,7 +108,7 @@ impl Settings {
 ///
 /// let echoes = Echoes::new().service("users", "http://users:3000/echoes-services");
 /// let requester = echoes.requester().retries(2).timeout(Duration::from_secs(5));
-/// let user = requester.request_protobuf("users", &GetUser { user_id: "1".into() }).await?;
+/// let user = requester.request("users", &GetUser { user_id: "1".into() }).await?;
 /// # let _ = user.name;
 /// # Ok(()) }
 /// ```
@@ -143,6 +143,10 @@ enum Failure {
     Retryable(String),
     Network(String),
     Remote(Error),
+}
+
+fn destination<P: EchoRequest>() -> Result<&'static str, Error> {
+    P::SERVICE.ok_or_else(|| Error::internal(format!("Echo request {} has no service (EchoRequest::SERVICE)", P::METHOD)))
 }
 
 impl Requester {
@@ -214,65 +218,76 @@ impl Requester {
         self
     }
 
-    /// Calls [`EchoRequest::METHOD`] on [`EchoRequest::SERVICE`] using JSON, with the
-    /// request's retries and timeout, and decodes its answer as `P::Response`.
+    /// Sends a binary Protobuf request to [`EchoRequest::SERVICE`].
     pub async fn send<P>(&self, params: &P) -> Result<P::Response, Error>
     where
-        P: EchoRequest + Serialize,
-        P::Response: DeserializeOwned,
-    {
-        let Some(service) = P::SERVICE else {
-            return Err(Error::internal(format!("Echo request {} has no service (EchoRequest::SERVICE)", P::METHOD)));
-        };
-        self.request(service, params).await
-    }
-
-    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on [`EchoRequest::SERVICE`], using
-    /// binary Protobuf (`application/x-protobuf`), with the request's retries and timeout.
-    pub async fn send_protobuf<P>(&self, params: &P) -> Result<P::Response, Error>
-    where
         P: EchoRequest + Message,
         P::Response: Message + Default,
     {
-        let Some(service) = P::SERVICE else {
-            return Err(Error::internal(format!("Echo request {} has no service (EchoRequest::SERVICE)", P::METHOD)));
-        };
-        self.request_protobuf(service, params).await
+        self.request(destination::<P>()?, params).await
     }
 
-    /// Calls [`EchoRequest::METHOD`] using JSON on `service`, a name from
-    /// [`crate::Echoes::service`] or a URL, and decodes its answer as `P::Response`. The
-    /// request's retries and timeout apply unless this requester set its own.
+    /// Calls [`EchoRequest::METHOD`] on an explicit service or URL using binary Protobuf.
+    /// The request's retry and timeout settings apply unless overridden on the requester.
     pub async fn request<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
     where
-        P: EchoRequest + Serialize,
-        P::Response: DeserializeOwned,
-    {
-        let requester = self.with_defaults(P::RETRIES, P::TIMEOUT);
-        requester.call(service, P::METHOD, params).await
-    }
-
-    /// Calls the method of `P` ([`EchoRequest::METHOD`]) on `service` using binary Protobuf
-    /// (`application/x-protobuf`) and decodes its answer as `P::Response`.
-    pub async fn request_protobuf<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
-    where
         P: EchoRequest + Message,
         P::Response: Message + Default,
     {
-        let requester = self.with_defaults(P::RETRIES, P::TIMEOUT);
+        self.with_defaults(P::RETRIES, P::TIMEOUT).call(service, P::METHOD, params).await
+    }
+
+    /// Calls a method by name using binary Protobuf, without an [`EchoRequest`] implementation.
+    pub async fn call<T: Message + Default>(&self, service: &str, method: &str, params: &impl Message) -> Result<T, Error> {
         let envelope = ProtoRequest {
-            method: P::METHOD.to_string(),
+            method: method.to_string(),
             service: service.to_string(),
             params: params.encode_to_vec(),
             date_ms: DateTime::now().timestamp_millis(),
             signature: self.signature()?,
         };
-        let bytes = requester
+        let bytes = self
             .post(service, protobuf::CONTENT_TYPE, Bytes::from(envelope.encode_to_vec()), protobuf_answer)
             .await
-            .map_err(|failure| map_failure(service, P::METHOD, failure))?;
-        P::Response::decode(bytes.as_slice())
-            .map_err(|error| Error::internal(format!("Invalid protobuf answer of {service}/{}: {error}", P::METHOD)))
+            .map_err(|failure| map_failure(service, method, failure))?;
+        T::decode(bytes.as_slice())
+            .map_err(|error| Error::internal(format!("Invalid protobuf answer of {service}/{method}: {error}")))
+    }
+
+    /// Explicit Protobuf alias for [`Self::send`].
+    pub async fn send_protobuf<P>(&self, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Message,
+        P::Response: Message + Default,
+    {
+        self.send(params).await
+    }
+
+    /// Explicit Protobuf alias for [`Self::request`].
+    pub async fn request_protobuf<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Message,
+        P::Response: Message + Default,
+    {
+        self.request(service, params).await
+    }
+
+    /// Sends an Orionjs-compatible JSON request to [`EchoRequest::SERVICE`].
+    pub async fn send_json<P>(&self, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Serialize,
+        P::Response: DeserializeOwned,
+    {
+        self.request_json(destination::<P>()?, params).await
+    }
+
+    /// Calls [`EchoRequest::METHOD`] on an explicit service or URL using JSON.
+    pub async fn request_json<P>(&self, service: &str, params: &P) -> Result<P::Response, Error>
+    where
+        P: EchoRequest + Serialize,
+        P::Response: DeserializeOwned,
+    {
+        self.with_defaults(P::RETRIES, P::TIMEOUT).call_json(service, P::METHOD, params).await
     }
 
     fn with_defaults(&self, retries: Option<u32>, timeout: Option<Duration>) -> Self {
@@ -283,15 +298,14 @@ impl Requester {
         }
     }
 
-    /// Calls `method` on `service` using JSON without an [`EchoRequest`] type: `request({service, method,
-    /// params})` in JS.
-    pub async fn call<T: DeserializeOwned>(&self, service: &str, method: &str, params: impl Serialize) -> Result<T, Error> {
+    /// Calls a method by name using Orionjs-compatible JSON, without an [`EchoRequest`] implementation.
+    pub async fn call_json<T: DeserializeOwned>(&self, service: &str, method: &str, params: impl Serialize) -> Result<T, Error> {
         let result = self.call_bson(service, method, params).await?;
         decode(result).map_err(|error| Error::internal(format!("Invalid answer of {service}/{method}: {error}")))
     }
 
-    /// [`Requester::call`] with the answer as it came, without decoding it: `undefined` stays
-    /// `Bson::Undefined`. Cheaper than `call::<Bson>`, which builds the value again, for a
+    /// [`Requester::call_json`] with the answer as it came, without decoding it: `undefined` stays
+    /// `Bson::Undefined`. Cheaper than `call_json::<Bson>`, which builds the value again, for a
     /// service that passes the answer on.
     pub async fn call_bson(&self, service: &str, method: &str, params: impl Serialize) -> Result<Bson, Error> {
         let params = js::to_js_string(&params)

@@ -1,5 +1,5 @@
-//! The `serialize-javascript` wire format of echoes requests: `serializedParams` in the
-//! request body and `result` in the response.
+//! Orionjs-compatible JSON requests use `serialize-javascript` for `serializedParams`
+//! in the request body and `result` in the response.
 
 mod date;
 mod decode;

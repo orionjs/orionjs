@@ -12,9 +12,8 @@
 /// ```no_run
 /// use orionrs_echoes::{echo_api, Echoes};
 /// use prost::Message;
-/// use serde::{Deserialize, Serialize};
 ///
-/// #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
+/// #[derive(Clone, PartialEq, Message)]
 /// pub struct GetName {
 ///     #[prost(string, tag = "1")]
 ///     pub id: String,
@@ -28,22 +27,26 @@
 ///
 /// echo_api! {
 ///     pub CatalogClient("catalog") {
-///         fn get_name(GetName) -> String = "getName", dual;
+///         fn get_name(GetName) -> String = "getName";
 ///         event NameChanged = "catalog.nameChanged";
 ///     }
 /// }
 ///
 /// # async fn example() -> orionrs_core::Result<()> {
 /// let echoes = Echoes::new().service(CatalogClient::SERVICE, "http://localhost:3000/echoes-services");
-/// let catalog = CatalogClient::new(echoes.requester()).with_protobuf();
+/// let catalog = CatalogClient::new(echoes.requester());
 /// let name = catalog.get_name(GetName { id: "a1".into() }).await?;
 /// # Ok(()) }
 /// ```
 ///
-/// For new Rust clients, mark methods `, dual` and call `with_protobuf()`. Register
-/// [`Echoes::dual_request`](crate::Echoes::dual_request) on the server to support both formats.
-/// Dual methods need Serde and `prost::Message`. Clients without `with_protobuf()` send JSON,
-/// as do unmarked methods. Publish events separately with [`crate::Publisher::publish_protobuf`].
+/// Unmarked methods use binary Protobuf and need only `prost::Message` types. Register
+/// [`Echoes::request`](crate::Echoes::request) on the server. For a method that supports
+/// both formats, add `, dual` after the wire name and register
+/// [`Echoes::dual_request`](crate::Echoes::dual_request). Dual methods need both Protobuf
+/// and Serde. They start with Protobuf. Call `with_json()` to reach older servers or
+/// `with_protobuf()` to restore the default. Mark Serde-only methods `, json` to always
+/// send JSON and register [`Echoes::json_request`](crate::Echoes::json_request).
+/// Publish events separately with [`crate::Publisher::publish`].
 #[macro_export]
 macro_rules! echo_api {
     (
@@ -78,12 +81,19 @@ macro_rules! echo_api {
             /// The key for `Echoes::service` when configuring this client.
             $vis const SERVICE: &'static str = $service;
 
-            /// Use the service URLs, password, retries and timeout of this requester.
+            /// Use this requester's settings and send Protobuf unless a method specifies JSON.
             $vis fn new(requester: $crate::Requester) -> Self {
-                Self { requester, protobuf: false }
+                Self { requester, protobuf: true }
             }
 
-            /// Send Protobuf for operations declared as dual. Other methods keep using JSON.
+            /// Use JSON for dual methods. Single-format methods keep their declared encoding.
+            #[must_use]
+            $vis fn with_json(mut self) -> Self {
+                self.protobuf = false;
+                self
+            }
+
+            /// Restore Protobuf for dual methods. JSON-only methods keep using JSON.
             #[must_use]
             $vis fn with_protobuf(mut self) -> Self {
                 self.protobuf = true;
@@ -107,15 +117,18 @@ macro_rules! echo_api {
     };
     (@send $client:ident, $params:ident, dual) => {
         if $client.protobuf {
-            $client.requester.send_protobuf(&$params).await
-        } else {
             $client.requester.send(&$params).await
+        } else {
+            $client.requester.send_json(&$params).await
         }
+    };
+    (@send $client:ident, $params:ident, json) => {
+        $client.requester.send_json(&$params).await
     };
     (@send $client:ident, $params:ident) => {
         $client.requester.send(&$params).await
     };
     (@send $client:ident, $params:ident, $other:ident) => {
-        compile_error!("expected 'dual' after the method name, or omit the mode for JSON")
+        compile_error!("expected 'dual' or 'json' after the method name, or omit the mode for Protobuf")
     };
 }

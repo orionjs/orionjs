@@ -55,13 +55,13 @@ async fn calls_a_js_service() {
     let requester = requester(&port, "test-secret").await;
 
     let at = DateTime::from_millis(1_785_844_800_123);
-    let greeting = requester.request("app", &JsGreet { name: "Ada".to_string(), at }).await.unwrap();
+    let greeting = requester.request_json("app", &JsGreet { name: "Ada".to_string(), at }).await.unwrap();
     assert_eq!(greeting, Greeting { message: "Hello Ada from JS".to_string(), at, is_date: true });
 
-    let nothing: Option<Value> = requester.call("app", "jsNothing", json!({})).await.unwrap();
+    let nothing: Option<Value> = requester.call_json("app", "jsNothing", json!({})).await.unwrap();
     assert_eq!(nothing, None);
 
-    let fail = |kind: &'static str| requester.call::<Value>("app", "jsFail", json!({"kind": kind}));
+    let fail = |kind: &'static str| requester.call_json::<Value>("app", "jsFail", json!({"kind": kind}));
     let error = fail("user").await.unwrap_err();
     assert!(matches!(
         &error,
@@ -78,7 +78,7 @@ async fn calls_a_js_service() {
     );
     assert_eq!(internal_message(fail("crash").await.unwrap_err()), "Echoes request error calling app/jsFail: JS crashed");
 
-    let error = self::requester(&port, "wrong").await.call::<Value>("app", "jsNothing", json!({})).await.unwrap_err();
+    let error = self::requester(&port, "wrong").await.call_json::<Value>("app", "jsNothing", json!({})).await.unwrap_err();
     assert_eq!(internal_message(error), "Echoes request error calling app/jsNothing: Echoes invalid signature");
 
     process.kill().await.unwrap();

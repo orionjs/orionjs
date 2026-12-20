@@ -88,11 +88,11 @@ async fn consumes_its_event_echoes() {
     let echoes = Echoes::new()
         .pulse(pulse(&database))
         .subscription_defaults(earliest())
-        .event(move |order: Order, context: EventContext| {
+        .bson_event(move |order: Order, context: EventContext| {
             orders.lock().unwrap().push((order.id, context.attempt));
             async { Ok(()) }
         })
-        .batch_event(50, EventOptions::default(), move |items: Vec<BatchItem<BatchOrder>>| {
+        .bson_batch_event(50, EventOptions::default(), move |items: Vec<BatchItem<BatchOrder>>| {
             batches.lock().unwrap().push(items.iter().map(|item| item.params.id).collect());
             async { Ok(()) }
         });
@@ -144,7 +144,7 @@ async fn publishes_dates_as_dates() {
     let database = test_database("dates").await;
     let received: Arc<Mutex<Vec<OrderShipped>>> = Arc::default();
     let sink = received.clone();
-    let echoes = Echoes::new().pulse(pulse(&database)).subscription_defaults(earliest()).event(move |shipped: OrderShipped, _| {
+    let echoes = Echoes::new().pulse(pulse(&database)).subscription_defaults(earliest()).bson_event(move |shipped: OrderShipped, _| {
         sink.lock().unwrap().push(shipped);
         async { Ok(()) }
     });
@@ -153,7 +153,7 @@ async fn publishes_dates_as_dates() {
     let at = orionrs_pulse::bson::DateTime::from_millis(1_785_844_800_123);
     let id = uuid::Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap();
     let shipped = OrderShipped { shipped_at: at, at, id };
-    publisher.publish(&shipped).await.unwrap();
+    publisher.publish_bson(&shipped).await.unwrap();
 
     assert!(wait_for(|| received.lock().unwrap().len() == 1).await);
     assert_eq!(received.lock().unwrap()[0], shipped);
@@ -166,13 +166,13 @@ async fn publishes_dates_as_dates() {
 
 #[tokio::test]
 async fn requires_pulse_for_events_and_publishing() {
-    let echoes = Echoes::new().event(|_: Ping, _| async { Ok(()) });
+    let echoes = Echoes::new().bson_event(|_: Ping, _| async { Ok(()) });
     assert!(echoes.start().await.is_err());
 
     let echoes = Echoes::new();
     let publisher = echoes.publisher();
     let (_, handle) = echoes.start().await.unwrap();
-    assert!(publisher.publish(&Ping {}).await.is_err());
+    assert!(publisher.publish_bson(&Ping {}).await.is_err());
     handle.stop().await;
 }
 
@@ -195,9 +195,9 @@ fn decodes_events_without_params() {
 #[test]
 fn lists_the_registered_echoes() {
     let echoes = Echoes::new()
-        .event(|_: Order, _| async { Ok(()) })
-        .event(|_: Ping, _| async { Ok(()) })
-        .request(|_: Request| async { Ok(()) });
+        .bson_event(|_: Order, _| async { Ok(()) })
+        .bson_event(|_: Ping, _| async { Ok(()) })
+        .json_request(|_: Request| async { Ok(()) });
     assert_eq!(echoes.event_names(), ["shared.topic", "topic"]);
     assert_eq!(echoes.request_names(), [<Request as crate::EchoRequest>::METHOD]);
 }

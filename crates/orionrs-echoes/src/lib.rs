@@ -1,12 +1,13 @@
 //! Echoes requests and events between services.
 //!
-//! For new Rust services, use binary Protobuf. Share [`prost::Message`] types with stable field
+//! Requests and events use binary Protobuf by default. Share [`prost::Message`] types with stable field
 //! numbers. Requests use `POST /echoes-services` and a shared `ECHOES_PASSWORD`. Events use
 //! [Pulse](orionrs_pulse) for durable delivery, retries and dead letters.
 //!
-//! [`Requester::send`] and [`Publisher::publish`] keep the JSON and BSON formats used by
-//! `@orion-js/echoes`. Deploy [`Echoes::dual_request`] and [`Echoes::dual_event`] before
-//! switching existing senders to [`Requester::send_protobuf`] and [`Publisher::publish_protobuf`].
+//! For `@orion-js/echoes`, pair [`Requester::send_json`] with [`Echoes::json_request`] and
+//! [`Publisher::publish_bson`] with [`Echoes::bson_event`]. Deploy [`Echoes::dual_request`]
+//! and [`Echoes::dual_event`] before switching existing senders to [`Requester::send`] and
+//! [`Publisher::publish`].
 //!
 //! ```no_run
 //! # async fn run(db: orionrs_pulse::mongodb::Database) -> orionrs_core::Result<()> {
@@ -44,19 +45,19 @@
 //!
 //! let echoes = Echoes::new()
 //!     .pulse(ConnectOptions::new(db, "users"))
-//!     .protobuf_event(|params: UserCreated, context: EventContext| async move {
+//!     .event(|params: UserCreated, context: EventContext| async move {
 //!         tracing::info!(params.user_id, context.attempt, "user created");
 //!         Ok(())
 //!     })
-//!     .protobuf_request(|params: GetUser| async move {
+//!     .request(|params: GetUser| async move {
 //!         Ok(User { name: format!("User {}", params.user_id) })
 //!     });
 //! let publisher = echoes.publisher();
 //! let (router, handle) = echoes.start().await?;
-//! publisher.publish_protobuf(&UserCreated { user_id: "1".into() }).await?;
+//! publisher.publish(&UserCreated { user_id: "1".into() }).await?;
 //! // Serve `router` on the users service. From a caller with the same password:
 //! let client = Echoes::new().service("users", "http://users:3000/echoes-services").requester();
-//! let user = client.send_protobuf(&GetUser { user_id: "1".into() }).await?;
+//! let user = client.send(&GetUser { user_id: "1".into() }).await?;
 //! // On server shutdown:
 //! handle.stop().await;
 //! # Ok(()) }
@@ -186,54 +187,19 @@ impl Echoes {
         self
     }
 
-    /// Handles BSON events published with [`Publisher::publish`]. For Protobuf events,
-    /// use [`Self::protobuf_event`] or [`Self::dual_event`].
+    /// Handles binary Protobuf events published with [`Publisher::publish`].
+    /// Use [`Self::dual_event`] while the topic also carries BSON events.
     pub fn event<P, F, Fut>(self, handler: F) -> Self
     where
-        P: EchoEvent + DeserializeOwned + Send + 'static,
+        P: EchoEvent + Message + Default + Send + 'static,
         F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         self.event_with(EventOptions::default(), handler)
     }
 
+    /// Like [`Self::event`] with per-topic subscription settings.
     pub fn event_with<P, F, Fut>(mut self, options: EventOptions, handler: F) -> Self
-    where
-        P: EchoEvent + DeserializeOwned + Send + 'static,
-        F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Error>> + Send + 'static,
-    {
-        let handler = EventHandler::Single(echo::single_event(handler, echo::json_params));
-        self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
-        self
-    }
-
-    /// A batch event echo: up to `batch_size` events per call, retried and acknowledged as
-    /// one unit (`createEchoBatchEvent` in JS). Needs MongoDB transactions.
-    pub fn batch_event<P, F, Fut>(mut self, batch_size: usize, options: EventOptions, handler: F) -> Self
-    where
-        P: EchoEvent + DeserializeOwned + Send + 'static,
-        F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Error>> + Send + 'static,
-    {
-        let handler = EventHandler::Batch { batch_size, handler: echo::batch_event(handler, echo::json_params) };
-        self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
-        self
-    }
-
-    /// A binary Protobuf event echo of the topic of `P` ([`EchoEvent::TOPIC`]). Decodes
-    /// `Bson::Binary` payloads published with [`Publisher::publish_protobuf`].
-    pub fn protobuf_event<P, F, Fut>(self, handler: F) -> Self
-    where
-        P: EchoEvent + Message + Default + Send + 'static,
-        F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Error>> + Send + 'static,
-    {
-        self.protobuf_event_with(EventOptions::default(), handler)
-    }
-
-    /// Like [`Self::protobuf_event`] with per-topic subscription settings.
-    pub fn protobuf_event_with<P, F, Fut>(mut self, options: EventOptions, handler: F) -> Self
     where
         P: EchoEvent + Message + Default + Send + 'static,
         F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
@@ -244,14 +210,79 @@ impl Echoes {
         self
     }
 
-    /// A binary Protobuf batch event echo: up to `batch_size` events per call. Needs MongoDB transactions.
-    pub fn protobuf_batch_event<P, F, Fut>(mut self, batch_size: usize, options: EventOptions, handler: F) -> Self
+    /// Handles up to `batch_size` Protobuf events per call. Pulse retries and acknowledges
+    /// the batch as one unit. Needs MongoDB transactions.
+    pub fn batch_event<P, F, Fut>(mut self, batch_size: usize, options: EventOptions, handler: F) -> Self
     where
         P: EchoEvent + Message + Default + Send + 'static,
         F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         let handler = EventHandler::Batch { batch_size, handler: echo::batch_event(handler, echo::protobuf_params) };
+        self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
+        self
+    }
+
+    /// Explicit Protobuf alias for [`Self::event`].
+    pub fn protobuf_event<P, F, Fut>(self, handler: F) -> Self
+    where
+        P: EchoEvent + Message + Default + Send + 'static,
+        F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        self.event(handler)
+    }
+
+    /// Explicit Protobuf alias for [`Self::event_with`].
+    pub fn protobuf_event_with<P, F, Fut>(self, options: EventOptions, handler: F) -> Self
+    where
+        P: EchoEvent + Message + Default + Send + 'static,
+        F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        self.event_with(options, handler)
+    }
+
+    /// Explicit Protobuf alias for [`Self::batch_event`].
+    pub fn protobuf_batch_event<P, F, Fut>(self, batch_size: usize, options: EventOptions, handler: F) -> Self
+    where
+        P: EchoEvent + Message + Default + Send + 'static,
+        F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        self.batch_event(batch_size, options, handler)
+    }
+
+    /// Handles BSON events published by Orionjs or [`Publisher::publish_bson`].
+    pub fn bson_event<P, F, Fut>(self, handler: F) -> Self
+    where
+        P: EchoEvent + DeserializeOwned + Send + 'static,
+        F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        self.bson_event_with(EventOptions::default(), handler)
+    }
+
+    /// Like [`Self::bson_event`] with per-topic subscription settings.
+    pub fn bson_event_with<P, F, Fut>(mut self, options: EventOptions, handler: F) -> Self
+    where
+        P: EchoEvent + DeserializeOwned + Send + 'static,
+        F: Fn(P, EventContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        let handler = EventHandler::Single(echo::single_event(handler, echo::json_params));
+        self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
+        self
+    }
+
+    /// Like [`Self::batch_event`] for BSON events.
+    pub fn bson_batch_event<P, F, Fut>(mut self, batch_size: usize, options: EventOptions, handler: F) -> Self
+    where
+        P: EchoEvent + DeserializeOwned + Send + 'static,
+        F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        let handler = EventHandler::Batch { batch_size, handler: echo::batch_event(handler, echo::json_params) };
         self.events.insert(P::TOPIC.to_string(), EventEcho { options, handler });
         self
     }
@@ -298,10 +329,34 @@ impl Echoes {
         self
     }
 
-    /// Handles JSON requests for [`EchoRequest::METHOD`]. For Protobuf requests, use
-    /// [`Self::protobuf_request`] or [`Self::dual_request`]. `Error::User` and
-    /// `Error::Validation` reach the caller like JS `UserError` and `ValidationError`.
+    /// Handles binary Protobuf requests for [`EchoRequest::METHOD`] without Serde.
+    /// Use [`Self::dual_request`] to accept JSON on the same method.
     pub fn request<P, F, Fut>(mut self, handler: F) -> Self
+    where
+        P: EchoRequest + Message + Default + Send + 'static,
+        P::Response: Message,
+        F: Fn(P) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
+    {
+        let echo = RequestEcho { json: None, protobuf: Some(echo::proto_request(Arc::new(handler))) };
+        self.requests.insert(P::METHOD.to_string(), echo);
+        self
+    }
+
+    /// Explicit Protobuf alias for [`Self::request`].
+    pub fn protobuf_request<P, F, Fut>(self, handler: F) -> Self
+    where
+        P: EchoRequest + Message + Default + Send + 'static,
+        P::Response: Message,
+        F: Fn(P) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
+    {
+        self.request(handler)
+    }
+
+    /// Handles JSON requests from Orionjs or [`Requester::send_json`]. `Error::User` and
+    /// `Error::Validation` reach the caller like JS `UserError` and `ValidationError`.
+    pub fn json_request<P, F, Fut>(mut self, handler: F) -> Self
     where
         P: EchoRequest + DeserializeOwned + Send + 'static,
         P::Response: Serialize,
@@ -328,20 +383,6 @@ impl Echoes {
             json: Some(echo::json_request(handler.clone())),
             protobuf: Some(echo::proto_request(handler)),
         };
-        self.requests.insert(P::METHOD.to_string(), echo);
-        self
-    }
-
-    /// A binary Protobuf-only request echo (`Content-Type: application/x-protobuf`) of the
-    /// method of `P` ([`EchoRequest::METHOD`]). Does not require `serde`.
-    pub fn protobuf_request<P, F, Fut>(mut self, handler: F) -> Self
-    where
-        P: EchoRequest + Message + Default + Send + 'static,
-        P::Response: Message,
-        F: Fn(P) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
-    {
-        let echo = RequestEcho { json: None, protobuf: Some(echo::proto_request(Arc::new(handler))) };
         self.requests.insert(P::METHOD.to_string(), echo);
         self
     }

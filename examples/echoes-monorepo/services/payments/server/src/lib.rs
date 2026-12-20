@@ -5,7 +5,7 @@ use shop_types::Money;
 
 pub fn orders_client(echoes: &Echoes, protobuf: Option<&str>) -> OrdersClient {
     let client = OrdersClient::new(echoes.requester());
-    if protobuf == Some("0") { client } else { client.with_protobuf() }
+    if protobuf == Some("0") { client.with_json() } else { client }
 }
 
 pub fn register(echoes: Echoes, orders: OrdersClient) -> Echoes {

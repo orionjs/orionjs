@@ -57,12 +57,6 @@ struct ProtoOnlyPong {
     raw_len: u32,
 }
 
-impl EchoRequest for ProtoOnlyPing {
-    const METHOD: &'static str = "protoOnlyPing";
-    type Response = ProtoOnlyPong;
-    const SERVICE: Option<&'static str> = Some("orders");
-}
-
 /// JSON-only request to verify rejection when called over Protobuf.
 #[derive(Clone, PartialEq, Message, Serialize, Deserialize)]
 struct LegacyOnly {
@@ -70,10 +64,17 @@ struct LegacyOnly {
     id: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct LegacyList {
+    ids: Vec<String>,
+}
+
 crate::echo_api! {
     OrdersClient("orders") {
+        fn ping(ProtoOnlyPing) -> ProtoOnlyPong = "protoOnlyPing";
         fn get_order(GetOrder) -> OrderReply = "getOrder", dual;
-        fn legacy_only(LegacyOnly) -> String = "legacyOnly";
+        fn legacy_only(LegacyOnly) -> String = "legacyOnly", json;
+        fn list(LegacyList) -> Vec<String> = "list", json;
     }
 }
 
@@ -104,7 +105,7 @@ fn receiver() -> Echoes {
             let raw_len = u32::try_from(params.raw.len()).unwrap_or(u32::MAX);
             Ok(ProtoOnlyPong { reply: params.note, raw_len })
         })
-        .request(|params: LegacyOnly| async move { Ok(params.id) })
+        .json_request(|params: LegacyOnly| async move { Ok(params.id) })
         .dual_request(|params: TriggerError| async move {
             match params.kind.as_str() {
                 "user" => Err(Error::user_with_extra("notFound", "Order missing", json!({"id": 7}))),
@@ -170,25 +171,40 @@ async fn dual_request_serves_both_json_and_protobuf_callers() {
         items: vec!["burger".into(), "fries".into()],
     };
 
-    // Existing default JSON wire format keeps working unchanged.
     assert_eq!(requester.send(&params).await.unwrap(), expected);
-    // Binary Protobuf hits the exact same handler.
+    assert_eq!(requester.send_json(&params).await.unwrap(), expected);
     assert_eq!(requester.send_protobuf(&params).await.unwrap(), expected);
 }
 
 #[tokio::test]
 async fn generated_client_switches_only_dual_methods() {
-    // Each handler accepts only the expected format, so a wrong choice fails the call.
-    for binary in [false, true] {
-        let server = Echoes::new().password("test-secret").request(|p: LegacyOnly| async move { Ok(p.id) });
-        let get_order = |p: GetOrder| async move { Ok(OrderReply { order_id: p.order_id, ..OrderReply::default() }) };
-        let server = if binary { server.protobuf_request(get_order) } else { server.request(get_order) };
-        let orders = OrdersClient::new(client_for(server).await);
-        let orders = if binary { orders.with_protobuf() } else { orders };
+    fn server() -> Echoes {
+        Echoes::new()
+            .password("test-secret")
+            .request(|p: ProtoOnlyPing| async move { Ok(ProtoOnlyPong { reply: p.note, raw_len: 0 }) })
+            .json_request(|p: LegacyOnly| async move { Ok(p.id) })
+            .json_request(|p: LegacyList| async move { Ok(p.ids) })
+    }
+
+    async fn check(orders: &OrdersClient) {
+        let pong = orders.ping(ProtoOnlyPing { note: "ping".into(), raw: vec![] }).await.unwrap();
+        assert_eq!(pong.reply, "ping");
         let reply = orders.get_order(GetOrder { order_id: "1".into(), include_items: false }).await.unwrap();
         assert_eq!(reply.order_id, "1");
         assert_eq!(orders.legacy_only(LegacyOnly { id: "2".into() }).await.unwrap(), "2");
+        assert_eq!(orders.list(LegacyList { ids: vec!["3".into()] }).await.unwrap(), ["3"]);
     }
+
+    // Each server accepts just one format for getOrder, so a wrong choice fails the call.
+    let get_order = |p: GetOrder| async move { Ok(OrderReply { order_id: p.order_id, ..OrderReply::default() }) };
+    let binary = OrdersClient::new(client_for(server().request(get_order)).await);
+    let json = OrdersClient::new(client_for(server().json_request(get_order)).await);
+    check(&binary).await;
+    // A dual method must not retry a failed Protobuf call as JSON.
+    let error = json.get_order(GetOrder::default()).await.unwrap_err();
+    assert!(error.message().contains("does not support protobuf"));
+    check(&json.with_json()).await;
+    check(&binary.with_json().with_protobuf()).await;
 }
 
 #[tokio::test]
@@ -197,8 +213,10 @@ async fn protobuf_only_request_handles_binary_and_empty_messages_and_rejects_jso
 
     // Binary payload with arbitrary non-UTF-8 bytes.
     let input = ProtoOnlyPing { note: "hi".into(), raw: vec![0, 1, 255, 128] };
-    let reply = requester.send_protobuf(&input).await.unwrap();
+    let reply = requester.send(&input).await.unwrap();
     assert_eq!(reply, ProtoOnlyPong { reply: "hi".into(), raw_len: 4 });
+    assert_eq!(requester.request("orders", &input).await.unwrap(), reply);
+    assert_eq!(requester.call::<ProtoOnlyPong>("orders", "protoOnlyPing", &input).await.unwrap(), reply);
 
     // Empty proto3 message (0 encoded bytes on both request and response).
     let empty_input = ProtoOnlyPing::default();
@@ -208,7 +226,7 @@ async fn protobuf_only_request_handles_binary_and_empty_messages_and_rejects_jso
     assert!(empty_reply.encode_to_vec().is_empty());
 
     // Legacy JSON caller hitting a Protobuf-only method gets a clear error.
-    let err = requester.call::<serde_json::Value>("orders", "protoOnlyPing", json!({})).await.unwrap_err();
+    let err = requester.call_json::<serde_json::Value>("orders", "protoOnlyPing", json!({})).await.unwrap_err();
     assert_eq!(
         err,
         Error::Internal(
@@ -222,7 +240,7 @@ async fn protobuf_only_request_handles_binary_and_empty_messages_and_rejects_jso
 async fn protobuf_caller_on_json_only_method_gets_clear_error() {
     let requester = client().await;
 
-    let err = requester.request_protobuf("orders", &LegacyOnly::default()).await.unwrap_err();
+    let err = requester.request("orders", &LegacyOnly::default()).await.unwrap_err();
     assert_eq!(
         err,
         Error::Internal(
@@ -356,7 +374,7 @@ async fn publishes_and_consumes_both_formats_over_pulse() {
             events.lock().unwrap().push(event);
             async { Ok(()) }
         })
-        .protobuf_batch_event(50, EventOptions::default(), move |items: Vec<BatchItem<ProtoOnlyEvent>>| {
+        .batch_event(50, EventOptions::default(), move |items: Vec<BatchItem<ProtoOnlyEvent>>| {
             codes.lock().unwrap().extend(items.into_iter().map(|item| item.params.code));
             async { Ok(()) }
         });
@@ -364,8 +382,8 @@ async fn publishes_and_consumes_both_formats_over_pulse() {
     let (_, handle) = echoes.start().await.unwrap();
     let legacy = DualOrderEvent { id: 1, label: "legacy".into() };
     let binary = DualOrderEvent { id: 2, label: "binary".into() };
-    publisher.publish(&legacy).await.unwrap();
-    let sent = publisher.publish_protobuf(&binary).await.unwrap();
+    publisher.publish_bson(&legacy).await.unwrap();
+    let sent = publisher.publish(&binary).await.unwrap();
     publisher.publish_protobuf(&ProtoOnlyEvent::default()).await.unwrap();
 
     assert!(wait_for(|| received.lock().unwrap().len() == 2 && !batches.lock().unwrap().is_empty()).await);
@@ -412,8 +430,8 @@ async fn decodes_a_mixed_batch_in_one_call() {
 
 #[tokio::test]
 async fn single_format_handlers_require_matching_event_metadata() {
-    let proto = Echoes::new().protobuf_event(|_: DualOrderEvent, _| async { Ok(()) });
-    let legacy = Echoes::new().event(|_: DualOrderEvent, _| async { Ok(()) });
+    let proto = Echoes::new().event(|_: DualOrderEvent, _| async { Ok(()) });
+    let legacy = Echoes::new().bson_event(|_: DualOrderEvent, _| async { Ok(()) });
     let EventHandler::Single(proto) = &proto.events[DualOrderEvent::TOPIC].handler else { panic!() };
     let EventHandler::Single(legacy) = &legacy.events[DualOrderEvent::TOPIC].handler else { panic!() };
 

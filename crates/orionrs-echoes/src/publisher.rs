@@ -27,21 +27,25 @@ impl Publisher {
         let _ = self.pulse.set(pulse);
     }
 
-    /// Publishes `{params}` as BSON, like `publish({topic, params})` in JS. For binary
-    /// Protobuf events, use [`Self::publish_protobuf`].
-    pub async fn publish<P: EchoEvent + Serialize>(&self, params: &P) -> Result<PublishedEvent, Error> {
-        self.publish_to(P::TOPIC, params).await
-    }
-
     /// Publishes `params` encoded as binary Protobuf (`Bson::Binary` with a
     /// `content-type: application/x-protobuf` header) to the topic of `P`.
-    pub async fn publish_protobuf<P: EchoEvent + Message>(&self, params: &P) -> Result<PublishedEvent, Error> {
+    pub async fn publish<P: EchoEvent + Message>(&self, params: &P) -> Result<PublishedEvent, Error> {
         let pulse = self.pulse()?;
         let binary = Binary { subtype: BinarySubtype::Generic, bytes: params.encode_to_vec() };
         pulse
             .publish_with_headers(P::TOPIC, doc! {"params": Bson::Binary(binary)}, Some(protobuf::event_headers()))
             .await
             .internal()
+    }
+
+    /// Explicit Protobuf alias for [`Self::publish`].
+    pub async fn publish_protobuf<P: EchoEvent + Message>(&self, params: &P) -> Result<PublishedEvent, Error> {
+        self.publish(params).await
+    }
+
+    /// Publishes `{params}` as BSON for Orionjs-compatible consumers.
+    pub async fn publish_bson<P: EchoEvent + Serialize>(&self, params: &P) -> Result<PublishedEvent, Error> {
+        self.publish_to(P::TOPIC, params).await
     }
 
     pub(crate) async fn publish_to(&self, topic: &str, params: impl Serialize) -> Result<PublishedEvent, Error> {

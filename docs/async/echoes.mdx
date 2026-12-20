@@ -1,26 +1,31 @@
 ---
 title: "Echoes requests and events"
-description: "Use binary Protobuf between Rust services and keep JSON and BSON available for Orionjs callers and workers."
+description: "Send Protobuf requests and events by default in Rust and select JSON or BSON for Orionjs services."
 ---
 
-For new Rust services, use **binary Protobuf** for Echoes requests and events. Send a request over HTTP when you need an answer. Publish an event through [Pulse](/async/pulse) when other services can react later.
+Rust Echoes uses **binary Protobuf by default** for requests, generated clients and events on `master`. Send a request over HTTP when you need an answer. Publish an event through [Pulse](/async/pulse) when other services can react later.
+
+<Warning>
+  This page describes the repository version. Published Orionrs 5.8 and 5.9 still default to JSON requests and BSON events. See [the migration table](#support-existing-callers-and-workers) before upgrading. Types that only implement Serde need explicit JSON or BSON methods.
+</Warning>
 
 The [Orders and Payments example](https://github.com/orionjs/orionjs/tree/master/examples/echoes-monorepo) makes two Protobuf calls without a database. Its optional event example uses MongoDB. If you already have Node services or queued BSON events, start with [dual handlers](#support-existing-callers-and-workers).
 
 ## Use binary Protobuf
 
-Echoes supports Protobuf from Orionrs 5.8. Select the format in the application. Existing apps keep their current wire formats.
+The default methods need only Protobuf types. No format flag or Serde derive is required.
 
 | Operation | Sender | Receiver |
 | --- | --- | --- |
-| Rust request | `send_protobuf` or `request_protobuf` | `protobuf_request` |
-| Rust event | `publish_protobuf` | `protobuf_event` |
-| Request during migration | `send_protobuf` or `send` (JSON) | `dual_request` |
-| Event during migration | `publish_protobuf` or `publish` (BSON) | `dual_event` |
+| Protobuf request | `send`, `request` or `call` | `request` |
+| Protobuf event | `publish` | `event` |
+| JSON request | `send_json`, `request_json` or `call_json` | `json_request` |
+| BSON event | `publish_bson` | `bson_event` |
 
-Use `prost::Message` for the shared Rust types. Add `prost` to the crate that owns the messages.
+To try the examples below in your own app, use the repository version of `orionrs` and add `prost` to the crate that owns the messages.
 
 ```bash
+cargo add orionrs --git https://github.com/orionjs/orionjs --branch master
 cargo add prost@0.14
 ```
 
@@ -53,7 +58,7 @@ impl EchoRequest for ItemName {
 
 ```rust
 fn catalog_rpc() -> Echoes {
-    Echoes::new().protobuf_request(|query: ItemName| async move {
+    Echoes::new().request(|query: ItemName| async move {
         match query.item_id.as_str() {
             "a1" => Ok("Notebook".to_owned()),
             _ => Err(Error::user("itemNotFound", "Item not found")),
@@ -74,11 +79,11 @@ fn catalog_client() -> Requester {
 }
 
 async fn lookup(client: &Requester) -> Result<String> {
-    client.send_protobuf(&ItemName { item_id: "a1".into() }).await
+    client.send(&ItemName { item_id: "a1".into() }).await
 }
 ```
 
-`send_protobuf` selects `ItemName::SERVICE`. To choose the destination explicitly, call `client.request_protobuf("catalog", &query)`. The request and reply use `application/x-protobuf` on the Echoes endpoint.
+`send` selects `ItemName::SERVICE`. Use `client.request("catalog", &query)` to choose the destination or `client.call::<String>("catalog", "itemName", &query)` to supply the method name too. The request and reply use `application/x-protobuf` on the Echoes endpoint.
 
 ## Set a timeout and retry policy
 
@@ -107,14 +112,14 @@ impl EchoEvent for ItemSaved {
 fn search(db: orionrs::mongo::mongodb::Database) -> Echoes {
     Echoes::new()
         .pulse(ConnectOptions::new(db, "search"))
-        .protobuf_event(|item: ItemSaved, ctx: EventContext| async move {
+        .event(|item: ItemSaved, ctx: EventContext| async move {
             println!("{} received {}", ctx.event_id, item.item_id);
             Ok(())
         })
 }
 
 async fn announce(publisher: &Publisher, id: String) -> Result<()> {
-    publisher.publish_protobuf(&ItemSaved { item_id: id }).await?;
+    publisher.publish(&ItemSaved { item_id: id }).await?;
     Ok(())
 }
 ```
@@ -128,7 +133,7 @@ cd examples/echoes-monorepo
 MONGO_URL=mongodb://127.0.0.1:3003/echoes_demo cargo run --example order_event
 ```
 
-The published and received IDs should match. Use `protobuf_event_with` to set `config_version`, `max_concurrency` or `attempts_before_dead_letter`. For batches of `BatchItem<T>`, use `protobuf_batch_event` on a transaction-capable cluster.
+The published and received IDs should match. Use `event_with` to set `config_version`, `max_concurrency` or `attempts_before_dead_letter`. For batches of `BatchItem<T>`, use `batch_event` on a transaction-capable cluster.
 
 ## Share an API across services
 
@@ -143,20 +148,20 @@ shop-types = { path = "crates/shop-types" }
 
 Orders owns `Order`, `GetOrder` and `OrderCreated`. Payments includes `orders_api::Order` in its own `PaymentDetails` response. Both APIs use `shop_types::Money`. Only Orders has access to its private storage model.
 
-Use `echo_api!` in the [API crate that defines the request and event types](https://github.com/orionjs/orionjs/blob/master/examples/echoes-monorepo/services/orders/api/src/lib.rs). The macro generates a typed client and implements `EchoRequest` and `EchoEvent` on those local types. For a generated client to send Protobuf, mark the method `dual` and derive `prost::Message`, `Serialize` and `Deserialize` on the input and output types.
+In the [API crate that defines the request and event types](https://github.com/orionjs/orionjs/blob/master/examples/echoes-monorepo/services/orders/api/src/lib.rs), depend on `orionrs-echoes` from the same source and revision as the server's `orionrs`. The `echo_api!` macro generates a typed client and implements `EchoRequest` and `EchoEvent` on those local types. A Protobuf-only method needs no marker.
 
 ```rust
 use orionrs_echoes::echo_api;
 
 echo_api! {
     pub OrdersClient("orders") {
-        fn get_order(GetOrder) -> Order = "getOrder", dual;
+        fn get_order(GetOrder) -> Order = "getOrder";
         event OrderCreated = "orders.created";
     }
 }
 ```
 
-Register the method with `dual_request` on Orders. In the consuming crate, add `orders-api.workspace = true` under `[dependencies]` and enable Protobuf when building the client.
+Register the method with `request` on Orders. In the consuming crate, add `orders-api.workspace = true` under `[dependencies]` and build the client.
 
 ```rust
 use orders_api::{GetOrder, Order, OrdersClient};
@@ -164,7 +169,7 @@ use orionrs::prelude::*;
 
 fn orders_client() -> OrdersClient {
     let echoes = Echoes::new().service(OrdersClient::SERVICE, "http://orders:3101/echoes-services");
-    OrdersClient::new(echoes.requester()).with_protobuf()
+    OrdersClient::new(echoes.requester())
 }
 
 async fn lookup_order(orders: &OrdersClient) -> Result<Order> {
@@ -172,9 +177,9 @@ async fn lookup_order(orders: &OrdersClient) -> Result<Order> {
 }
 ```
 
-`with_protobuf()` applies to all `dual` methods on that client. Unmarked methods always send JSON. A client constructed with `new` alone also sends JSON. Choose the event encoding separately with `publish_protobuf` or `publish`.
+The runnable example also supports older peers. It marks the method `"getOrder", dual;` and registers `dual_request` on the server. Dual methods use Protobuf on a fresh client. Call `.with_json()` to use JSON for those methods, or `.with_protobuf()` to switch them back. Unmarked methods always use Protobuf and methods marked `, json` always use JSON. Client settings only affect requests.
 
-The example implements `From<&str> for GetOrder` so callers can write `orders.get_order("o1").await`. Each operation needs a distinct input type. The macro checks for duplicate method names and duplicate topics within the invocation. Set retries and timeouts on the requester. For per-method defaults in 5.8, implement `EchoRequest` by hand as in the catalog.
+The example implements `From<&str> for GetOrder` so callers can write `orders.get_order("o1").await`. Each operation needs a distinct input type. The macro checks for duplicate method names and duplicate topics within the invocation. Set retries and timeouts on the requester. For per-method defaults on `master`, implement `EchoRequest` by hand as in the catalog.
 
 ## Configure the RPC endpoint
 
@@ -183,6 +188,19 @@ The server mounts `POST /echoes-services` only when you register requests. The d
 An explicit `.password(...)` takes precedence over the lowercase process variable `echoes_password`, then the [env lookup](/data/env) for `echoes_password` and `ECHOES_PASSWORD`. Missing credentials prevent RPC startup or an outgoing call.
 
 ## Support existing callers and workers
+
+When upgrading from 5.8 or 5.9, review both the caller and the receiver. Code that already derives both Serde and `prost::Message` can compile unchanged and start sending Protobuf. To preserve the previous behavior, use the explicit methods below.
+
+| Operation | JSON or BSON in 5.8 and 5.9 | Same encoding on `master` |
+| --- | --- | --- |
+| Send a request | `send`, `request`, `call` | `send_json`, `request_json`, `call_json` |
+| Register a request | `request` | `json_request` |
+| Publish an event | `publish` | `publish_bson` |
+| Register a consumer | `event`, `event_with`, `batch_event` | `bson_event`, `bson_event_with`, `bson_batch_event` |
+| Generate a JSON-only method | No marker | Add `, json` after the wire name |
+| Call a dual method over JSON | `Client::new(requester)` | `Client::new(requester).with_json()` |
+
+On 5.8 and 5.9, select Protobuf with `send_protobuf`, `request_protobuf`, `protobuf_request`, `publish_protobuf`, `protobuf_event`, `protobuf_event_with` or `protobuf_batch_event`. These names still work on `master`. For a generated client on those releases, mark the method `, dual` and call `.with_protobuf()`.
 
 Keep JSON requests and BSON events for Node services using `@orion-js/echoes`. To roll out Protobuf on an existing method or topic, change receivers first.
 
@@ -195,4 +213,4 @@ The example selects Protobuf on both calls. Set `PAYMENTS_PROTOBUF=0` on Checkou
 
 ## Preserve Node values
 
-For JSON requests, `send` uses the contract's service, `request` selects a service explicitly and `call` accepts a method name at runtime. Use `call_bson` for a raw result. `Option::None` serializes as null. For a JS method that returns undefined, use `orionrs::echoes::OrUndefined<T>` and return `OrUndefined(None)`. Raw BSON inputs can retain `Bson::Undefined`. Call `orionrs::mongo::remove_undefined` before storing a raw document. Include dates, omitted keys and explicit nulls in [compatibility tests](/guides/migrating-from-v4).
+Use `call_bson` for the raw result of a JSON request. `Option::None` serializes as null. For a JS method that returns undefined, use `orionrs::echoes::OrUndefined<T>` and return `OrUndefined(None)` from a `json_request` handler. Raw BSON inputs can retain `Bson::Undefined`. Call `orionrs::mongo::remove_undefined` before storing a raw document. Include dates, omitted keys and explicit nulls in [compatibility tests](/guides/migrating-from-v4).

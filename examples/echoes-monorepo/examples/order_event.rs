@@ -11,7 +11,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (received, mut deliveries) = mpsc::unbounded_channel();
     let echoes = Echoes::new()
         .pulse(ConnectOptions::new(db, "order-example"))
-        .protobuf_event(move |order: OrderCreated, ctx: EventContext| {
+        .event(move |order: OrderCreated, ctx: EventContext| {
             let _ = received.send((ctx.event_id, order.order_id));
             async { Ok(()) }
         });
@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_, handle) = echoes.start().await?;
     let result = timeout(Duration::from_secs(15), async {
         let order = OrderCreated { order_id: "o1".into() };
-        let sent = handle.publisher().publish_protobuf(&order).await?;
+        let sent = handle.publisher().publish(&order).await?;
         println!("Published {}", sent.id);
         while let Some((id, order_id)) = deliveries.recv().await {
             if id == sent.id {

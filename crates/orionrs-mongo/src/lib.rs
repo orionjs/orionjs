@@ -323,8 +323,8 @@ mod tests {
 /// in JSON, which is how Orionjs stores and returns dates.
 ///
 /// It tells them apart by `is_human_readable`: the driver (`insert_one`, `find`, [`InsertExt`])
-/// isn't, JSON is. Job params, Pulse events and echoes store and send it as a date (a JS
-/// `Date`). `bson::to_document` and `bson::to_bson` are human readable and write it as a
+/// isn't, JSON is. Job params, Pulse events and the JSON and BSON modes of Echoes preserve
+/// a JS `Date`. `bson::to_document` and `bson::to_bson` are human readable and write it as a
 /// string: build documents for Mongo (a `$set`) with [`to_document`] and [`to_bson`].
 ///
 /// Reading takes a date or an ISO string from any format, so records that hold the string
