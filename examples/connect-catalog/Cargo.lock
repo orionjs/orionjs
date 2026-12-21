@@ -2045,9 +2045,9 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "orionrs"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e3b2f8e10bfd5656b23616e4034d97aa37eedcb519e431891797eb444136fc"
+checksum = "02b4c94d92731b4446510d16717efb358094e191c670af128e0ea8e4824c4592"
 dependencies = [
  "axum",
  "jsonwebtoken",
@@ -2068,9 +2068,9 @@ dependencies = [
 
 [[package]]
 name = "orionrs-core"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f59cce0ebe605647137959c5c685a2dedb9195f0636c18bf3aef1d1c2230ef56"
+checksum = "a75c557fda54c981858c0e0bbf2d29eaec5b5f0fc45d23e44a363c95b0e91694"
 dependencies = [
  "axum",
  "ryu-js",
@@ -2086,9 +2086,9 @@ dependencies = [
 
 [[package]]
 name = "orionrs-echoes"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfa50e17c6f11d87ee0c3fea5fb35ddf245a352c6f783a499995aeab457244c7"
+checksum = "3a7052b82a6359452f37cb9d559dfe75a189bc6d6d9dbbb185e14b59aa1eab7e"
 dependencies = [
  "axum",
  "base64",
@@ -2115,9 +2115,9 @@ dependencies = [
 
 [[package]]
 name = "orionrs-env"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfbd4e8cbfe2fd80558cec17acd724feb4e3dbc255749a040168a71c4990fa8c"
+checksum = "bf7b7bab05c2dd3811a6bbadf3c8ae09f006d15e0ccc680675edb4c3e26252db"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -2132,9 +2132,9 @@ dependencies = [
 
 [[package]]
 name = "orionrs-jobs"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46add80518eb503b1441cfe0b0188129923de64efab201a0453f59939a3ec89d"
+checksum = "8212445e0400d33fd9bf4f91678efbc8eac9c8b6476204822934d252b4d1e12e"
 dependencies = [
  "base64",
  "chrono",
@@ -2152,9 +2152,9 @@ dependencies = [
 
 [[package]]
 name = "orionrs-mongo"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e6b9d39f47aafe7347d4c5c6ced7b71a0cf8f5052de1b563fdb5488f067bd4b"
+checksum = "2974349346b5d237693aea0336c6a56d1aab4c40b47d2536f6b685f9585c7972"
 dependencies = [
  "futures-util",
  "mongodb",
@@ -2171,9 +2171,9 @@ dependencies = [
 
 [[package]]
 name = "orionrs-pulse"
-version = "5.8.0"
+version = "5.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ae04beb1c1dc9c0b07bab90127dfd19d92d9505082621f34dc62fc785d1f2e2"
+checksum = "85be9a6c1bbf73c684417bd0a64e0ae92cb7966880314f6e95b0f4bb59b7d7b2"
 dependencies = [
  "futures-util",
  "mongodb",

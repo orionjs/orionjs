@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 buffa = "0.9"
 connectrpc = { version = "0.10", default-features = false, features = ["axum", "json"] }
-orionrs = "5.8"
+orionrs = "5.10"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
