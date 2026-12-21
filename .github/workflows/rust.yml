@@ -16,8 +16,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test Echoes encodings without MongoDB
-        run: cargo test -p orionrs-echoes --locked --lib tests::protobuf:: -- --skip publishes_and_consumes_both_formats_over_pulse
+      - name: Test Echoes encodings, clients and handler registration without MongoDB
+        run: |
+          cargo test -p orionrs-echoes --locked --lib -- tests::protobuf:: tests::registry:: tests::requester::sends_with_the_options_of_the_request --skip publishes_and_consumes_both_formats_over_pulse
+          cargo test -p orionrs-echoes --locked --test clients
       - name: Test shared Echoes contracts
         working-directory: examples/echoes-monorepo
         run: |

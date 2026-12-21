@@ -1,6 +1,6 @@
 [package]
 name = "orionrs-echoes"
-description = "Orionjs echoes in Rust: event and request handlers over Pulse and the echoes HTTP protocol, with the rest handled by the Orionjs app"
+description = "Typed Protobuf requests over HTTP and events over Pulse for Orionrs, with JSON and BSON support for Orionjs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

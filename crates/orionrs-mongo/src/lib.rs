@@ -163,7 +163,7 @@ pub fn js_number(value: f64) -> bson::Bson {
     bson::Bson::Double(value)
 }
 
-/// Serde helper for a number written like [`js_number`]: an `f64` that is an int32 when it fits,
+/// Serde helper for a number written like [`js_number()`]. An `f64` becomes an int32 when it fits,
 /// as the Node driver writes JS numbers. `#[serde(with = "orionrs_mongo::js_number")]`, or
 /// `js_number::option` for an `Option<f64>`.
 pub mod js_number {

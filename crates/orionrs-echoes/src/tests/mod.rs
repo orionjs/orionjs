@@ -2,6 +2,7 @@
 
 mod events;
 mod protobuf;
+mod registry;
 mod requester;
 mod requests;
 

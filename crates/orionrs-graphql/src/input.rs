@@ -52,7 +52,7 @@ pub fn trim<T: Trim + ?Sized>(value: &mut T) {
 }
 
 /// A value [`Patch::set`] writes, as the Node MongoDB driver writes the JS value: numbers are an
-/// int32 when they are an integer that fits, a double otherwise (see [`js_number`]).
+/// int32 when they are an integer that fits, a double otherwise (see [`js_number()`]).
 pub trait ToBson {
     fn to_bson(&self) -> Bson;
 }

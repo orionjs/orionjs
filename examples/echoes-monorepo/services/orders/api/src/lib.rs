@@ -34,6 +34,7 @@ pub struct OrderCreated {
 
 echo_api! {
     pub OrdersClient("orders") {
+        #[echo(retries = 3, timeout_ms = 5000)]
         fn get_order(GetOrder) -> Order = "getOrder", dual;
         event OrderCreated = "orders.created";
     }

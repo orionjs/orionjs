@@ -1,4 +1,4 @@
-use orders_api::{GetOrder, Order};
+use orders_api::{GetOrder, Order, OrdersClient};
 use orionrs::prelude::*;
 use shop_types::Money;
 
@@ -22,5 +22,5 @@ async fn get_order(query: GetOrder) -> Result<Order> {
 }
 
 pub fn register(echoes: Echoes) -> Echoes {
-    echoes.dual_request(get_order)
+    echoes.strict_requests::<OrdersClient>().dual_request(get_order)
 }

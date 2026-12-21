@@ -70,6 +70,7 @@ mod events;
 pub mod js;
 mod protobuf;
 mod publisher;
+mod registry;
 mod requester;
 mod requests;
 
@@ -83,15 +84,18 @@ use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use api::EchoDispatcher;
 pub use echo::{BatchItem, EchoEvent, EchoRequest, EventContext, EventOptions, OrUndefined};
 #[doc(hidden)]
 pub use orionrs_core::Result as EchoResult;
 pub use orionrs_pulse;
 pub use prost;
 pub use publisher::Publisher;
+pub use registry::{EchoApi, RequestContract};
 pub use requester::Requester;
 
 use echo::{EventEcho, EventHandler, RequestEcho};
+use registry::RequestRegistry;
 
 const DEFAULT_HANDLER_PATH: &str = "/echoes-services";
 
@@ -100,7 +104,7 @@ pub struct Echoes {
     pulse: Option<ConnectOptions>,
     defaults: SubscribeOptions,
     events: BTreeMap<String, EventEcho>,
-    requests: BTreeMap<String, RequestEcho>,
+    requests: RequestRegistry,
     handler_path: String,
     publisher: Publisher,
     requester: Requester,
@@ -114,7 +118,7 @@ impl std::fmt::Debug for Echoes {
         formatter
             .debug_struct("Echoes")
             .field("events", &self.events.keys())
-            .field("requests", &self.requests.keys())
+            .field("requests", &self.request_names())
             .finish_non_exhaustive()
     }
 }
@@ -131,7 +135,7 @@ impl Echoes {
             pulse: None,
             defaults: SubscribeOptions::default(),
             events: BTreeMap::new(),
-            requests: BTreeMap::new(),
+            requests: RequestRegistry::default(),
             handler_path: DEFAULT_HANDLER_PATH.to_string(),
             publisher: Publisher::default(),
             requester: Requester::default(),
@@ -329,6 +333,19 @@ impl Echoes {
         self
     }
 
+    /// Check an API's request handlers at [`Self::start`], before connecting to Pulse.
+    /// Call once per API or once for a group of APIs, before or after registering handlers.
+    /// Each method must have the declared input type and accept Protobuf by default,
+    /// JSON for `, json` methods, or both formats for `, dual` methods.
+    ///
+    /// Extra methods are allowed for gradual migration. Strict mode rejects duplicate
+    /// declarations and duplicate handlers anywhere on this endpoint, including extra
+    /// methods. Without strict mode the last handler wins.
+    pub fn strict_requests<A: EchoApi>(mut self) -> Self {
+        self.requests.require::<A>();
+        self
+    }
+
     /// Handles binary Protobuf requests for [`EchoRequest::METHOD`] without Serde.
     /// Use [`Self::dual_request`] to accept JSON on the same method.
     pub fn request<P, F, Fut>(mut self, handler: F) -> Self
@@ -339,7 +356,7 @@ impl Echoes {
         Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
     {
         let echo = RequestEcho { json: None, protobuf: Some(echo::proto_request(Arc::new(handler))) };
-        self.requests.insert(P::METHOD.to_string(), echo);
+        self.requests.insert::<P>(echo);
         self
     }
 
@@ -364,7 +381,7 @@ impl Echoes {
         Fut: Future<Output = Result<P::Response, Error>> + Send + 'static,
     {
         let echo = RequestEcho { json: Some(echo::json_request(Arc::new(handler))), protobuf: None };
-        self.requests.insert(P::METHOD.to_string(), echo);
+        self.requests.insert::<P>(echo);
         self
     }
 
@@ -383,14 +400,14 @@ impl Echoes {
             json: Some(echo::json_request(handler.clone())),
             protobuf: Some(echo::proto_request(handler)),
         };
-        self.requests.insert(P::METHOD.to_string(), echo);
+        self.requests.insert::<P>(echo);
         self
     }
 
     /// The methods of its request echoes ([`EchoRequest::METHOD`]), sorted: to check a service
     /// answers the same requests as its Orionjs app.
     pub fn request_names(&self) -> Vec<String> {
-        self.requests.keys().cloned().collect()
+        self.requests.names()
     }
 
     /// The topics of its event echoes ([`EchoEvent::TOPIC`]), sorted.
@@ -413,11 +430,12 @@ impl Echoes {
     /// echoes at the handler path, and is empty without request echoes. Request echoes need a
     /// password ([`Echoes::password`]).
     pub async fn start(self) -> orionrs_core::Result<(axum::Router, EchoesHandle)> {
-        let router = if self.requests.is_empty() {
+        let handlers = self.requests.into_handlers()?;
+        let router = if handlers.is_empty() {
             axum::Router::new()
         } else {
             let signature = self.requester.signature()?;
-            let state = requests::RequestsState { echoes: self.requests, signature };
+            let state = requests::RequestsState { echoes: handlers, signature };
             let mut router = requests::router(&self.handler_path, Arc::new(state));
             for layer in self.layers {
                 router = layer(router);

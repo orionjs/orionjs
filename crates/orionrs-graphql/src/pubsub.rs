@@ -23,7 +23,7 @@ const CAPACITY: usize = 1024;
 
 /// Publishes and subscribes the events of subscriptions. In memory (the default, like the
 /// `PubSub` of `graphql-subscriptions`), or with the `redis` feature through Redis
-/// ([`PubSub::redis`]), compatible with the `RedisPubSub` of `graphql-redis-subscriptions`.
+/// (`PubSub::redis`), compatible with the `RedisPubSub` of `graphql-redis-subscriptions`.
 /// Cheap to clone; put it in the schema's data and in whatever publishes.
 ///
 /// ```no_run

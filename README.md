@@ -13,7 +13,7 @@ For a new Orionrs v5 app, start with **Protobuf and ConnectRPC**. Define `Catalo
 
 Use [HTTP routes](https://orionrs.dev/http/json-catalog) for webhooks and existing JSON clients. You can also serve [GraphQL](https://orionrs.dev/graphql/overview) in the same app.
 
-On `master`, [Rust Echoes](https://orionrs.dev/async/echoes) uses binary Protobuf by default for calls and events. For Node services, select JSON requests and BSON events explicitly. These are the defaults in published versions 5.8 and 5.9.
+In Orionrs 5.10, [Rust Echoes](https://orionrs.dev/async/echoes) uses binary Protobuf by default for calls and events. For Node services, select JSON requests and BSON events explicitly. Orionrs 5.8 and 5.9 use JSON and BSON by default.
 
 Already running Orionjs? The [migration guide](https://orionrs.dev/guides/migrating-from-v4) walks through comparing responses, reading existing records and rolling out workers alongside Node.
 

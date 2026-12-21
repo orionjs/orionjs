@@ -16,7 +16,7 @@ In a second terminal in the same directory, run `bun run client` to call `Catalo
 
 ## Connect Rust services
 
-On `master`, [Echoes](https://orionrs.dev/async/echoes) uses binary Protobuf by default for internal requests and Pulse events. Published versions 5.8 and 5.9 default to JSON requests and BSON events. The [Orders and Payments example](https://github.com/orionjs/orionjs/tree/master/examples/echoes-monorepo) uses the local crates and shows typed clients, JSON compatibility and an event round trip.
+In Orionrs 5.10, [Echoes](https://orionrs.dev/async/echoes) uses binary Protobuf by default for internal requests and Pulse events. Versions 5.8 and 5.9 default to JSON requests and BSON events. The [Orders and Payments example](https://github.com/orionjs/orionjs/tree/master/examples/echoes-monorepo) uses the local crates and shows typed clients, JSON compatibility and an event round trip.
 
 ## Serve a health check
 
@@ -25,7 +25,7 @@ For a standalone HTTP service, create a Rust project.
 ```bash
 cargo new catalog
 cd catalog
-cargo add orionrs@5.8
+cargo add orionrs@5.10
 cargo add tokio@1 --features macros,rt-multi-thread
 ```
 

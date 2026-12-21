@@ -1,6 +1,6 @@
 use orders_api::OrdersClient;
 use orionrs::prelude::*;
-use payments_api::{GetPayment, PaymentDetails};
+use payments_api::{GetPayment, PaymentDetails, PaymentsClient};
 use shop_types::Money;
 
 pub fn orders_client(echoes: &Echoes, protobuf: Option<&str>) -> OrdersClient {
@@ -9,7 +9,7 @@ pub fn orders_client(echoes: &Echoes, protobuf: Option<&str>) -> OrdersClient {
 }
 
 pub fn register(echoes: Echoes, orders: OrdersClient) -> Echoes {
-    echoes.dual_request(move |query: GetPayment| {
+    echoes.strict_requests::<PaymentsClient>().dual_request(move |query: GetPayment| {
         let orders = orders.clone();
         async move {
             // The example has a single payment of USD 5.00 against order o1.

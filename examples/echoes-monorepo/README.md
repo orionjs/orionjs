@@ -38,7 +38,7 @@ The order total is 1290 and the payment is 500, both in USD cents. Try `missing`
 
 ## Keep a JSON caller or receiver
 
-[Checkout](src/lib.rs) and [Payments](services/payments/server/src/lib.rs) use `Client::new(requester)`, which sends Protobuf by default in this checkout. Both API crates mark their methods `, dual` so callers can choose JSON with `.with_json()`. Both servers use `dual_request` to accept either format.
+[Checkout](src/lib.rs) and [Payments](services/payments/server/src/lib.rs) use `Client::new(requester)`, which sends Protobuf by default in Orionrs 5.10. Both API crates mark their methods `, dual` so callers can choose JSON with `.with_json()`. Both servers use `dual_request` to accept either format.
 
 When a destination only accepts JSON, including a Node service using `@orion-js/echoes`, disable Protobuf on the caller for that hop.
 
@@ -66,5 +66,9 @@ The example calls `publish` and registers `event` without a format flag. Wait fo
 Define a distinct input type for each method in the owning API crate. Derive `prost::Message` on the input and response types. For Protobuf, leave the `fn` entry in `echo_api!` unmarked and register the handler with `request`.
 
 For an operation that also needs JSON, add `Serialize` and `Deserialize`, mark the method `, dual` and use `dual_request`. For JSON only, use `, json` and `json_request`. Keep the method string, event topic, Serde field names and Protobuf tags stable across releases.
+
+Orders sets `#[echo(retries = 3, timeout_ms = 5000)]` on the read-only `get_order` call. A caller can disable retries with `OrdersClient::new(echoes.requester().retries(0))`. Both servers use `strict_requests` to check their own API at startup. Remove `.dual_request(get_order)` in the [Orders server](services/orders/server/src/lib.rs) to see the missing handler error.
+
+The [client tests](../../crates/orionrs-echoes/tests/clients.rs) show how to group clients with `echo_clients!`, route calls through an `EchoDispatcher` and check for conflicting registrations across modules.
 
 Other services depend on the API crate through [workspace dependencies](Cargo.toml). Keep the dependency graph acyclic. Put a type in `shop-types` only when it has the same meaning across services.
