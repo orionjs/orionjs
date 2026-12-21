@@ -16,7 +16,7 @@ Orionrs is the Rust edition of Orion. For a new app API, start with **Protobuf a
 
 Writing the server in TypeScript? Open the [Orionjs v4 documentation](/v4/overview/introduction).
 
-Upgrading from Orionrs 5.9 or earlier? Echoes now sends binary Protobuf by default. [Check your handlers and callers](/async/echoes#support-existing-callers-and-workers) before deploying Orionrs 5.10 alongside older services.
+The 5.10 source on GitHub changes the Echoes default to binary Protobuf. [Check your handlers and callers](/async/echoes#support-existing-callers-and-workers) before deploying Orionrs 5.10 alongside older services.
 
 ## Choose what runs in your service
 
@@ -42,7 +42,7 @@ Use a current stable Rust toolchain on Linux or macOS. The v5 workspace declares
 The [quickstart](/overview/quickstart) includes the ConnectRPC dependencies. To add just the Orion server to an existing Cargo project, run these commands.
 
 ```bash
-cargo add orionrs@5.10
+cargo add orionrs@5.9
 cargo add tokio@1 --features macros,rt-multi-thread
 ```
 
