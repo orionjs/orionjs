@@ -25,7 +25,7 @@ For a standalone HTTP service, create a Rust project.
 ```bash
 cargo new catalog
 cd catalog
-cargo add orionrs@5.9
+cargo add orionrs@5.10
 cargo add tokio@1 --features macros,rt-multi-thread
 ```
 

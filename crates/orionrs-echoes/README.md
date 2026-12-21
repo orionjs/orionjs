@@ -5,8 +5,7 @@ Echoes 5.10 uses binary Protobuf by default for HTTP requests and Pulse events. 
 **Breaking change in 5.10.** Cargo can resolve a `"5.9"` requirement to 5.10. [Check existing callers and workers](https://orionrs.dev/async/echoes#support-existing-callers-and-workers) before updating the lockfile.
 
 ```sh
-cargo add orionrs-echoes --git https://github.com/orionjs/orionjs --rev 39cdf6212a4fa9855752c7bc9939173101119a7a
-cargo add prost@0.14
+cargo add orionrs-echoes@5.10 prost@0.14
 ```
 
 - **Requests.** Define an `EchoRequest`, register `Echoes::request` and call `Requester::send`. Set the same `ECHOES_PASSWORD` on both services and choose a timeout for the operation.

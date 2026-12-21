@@ -6,7 +6,7 @@ description: "Send Protobuf requests and events by default in Rust and select JS
 In Orionrs 5.10, Echoes uses **binary Protobuf by default** for requests, generated clients and events. Send a request over HTTP when you need an answer. Publish an event through [Pulse](/async/pulse) when other services can react later.
 
 <Warning>
-  **Breaking change in 5.10.** The examples use the [5.10.0 source on GitHub](https://github.com/orionjs/orionjs/commit/39cdf6212a4fa9855752c7bc9939173101119a7a). The published 5.9.0 crates default to JSON requests and BSON events. Once 5.10 is on crates.io, Cargo can select it for a dependency declared as `"5.9"`. Before updating, [check both ends of each call and event](#support-existing-callers-and-workers). Serde-only types need explicit JSON or BSON methods.
+  **Breaking change in 5.10.** Cargo can select 5.10 for a dependency declared as `"5.9"`. Earlier releases default to JSON requests and BSON events. Before updating, [check both ends of each call and event](#support-existing-callers-and-workers). Serde-only types need explicit JSON or BSON methods.
 </Warning>
 
 The [Orders and Payments example](https://github.com/orionjs/orionjs/tree/master/examples/echoes-monorepo) makes two Protobuf calls without a database. Its optional event example uses MongoDB. If you already have Node services or queued BSON events, start with [dual handlers](#support-existing-callers-and-workers).
@@ -22,10 +22,10 @@ The default methods need only Protobuf types. No format flag or Serde derive is 
 | JSON request | `send_json`, `request_json` or `call_json` | `json_request` |
 | BSON event | `publish_bson` | `bson_event` |
 
-Install the 5.10.0 revision in your app and add `prost` to the crate that owns the messages. Use the same Git revision for every Orionrs dependency in your workspace.
+Install Orionrs in your app and add `prost` to the crate that owns the messages.
 
 ```bash
-cargo add orionrs --git https://github.com/orionjs/orionjs --rev 39cdf6212a4fa9855752c7bc9939173101119a7a
+cargo add orionrs@5.10
 cargo add prost@0.14
 ```
 
@@ -148,14 +148,7 @@ shop-types = { path = "crates/shop-types" }
 
 Orders owns `Order`, `GetOrder` and `OrderCreated`. Payments includes `orders_api::Order` in its own `PaymentDetails` response. Both APIs use `shop_types::Money`. Only Orders has access to its private storage model.
 
-In the [API crate that defines the request and event types](https://github.com/orionjs/orionjs/blob/master/examples/echoes-monorepo/services/orders/api/src/lib.rs), add the Echoes crate and Protobuf.
-
-```bash
-cargo add orionrs-echoes --git https://github.com/orionjs/orionjs --rev 39cdf6212a4fa9855752c7bc9939173101119a7a
-cargo add prost@0.14
-```
-
-The `echo_api!` macro generates a typed client and implements `EchoRequest` and `EchoEvent` on those local types. A Protobuf-only method needs no format marker.
+In the [API crate that defines the request and event types](https://github.com/orionjs/orionjs/blob/master/examples/echoes-monorepo/services/orders/api/src/lib.rs), run `cargo add orionrs-echoes@5.10 prost@0.14`. The `echo_api!` macro generates a typed client and implements `EchoRequest` and `EchoEvent` on those local types. A Protobuf-only method needs no format marker.
 
 ```rust
 use orionrs_echoes::echo_api;
